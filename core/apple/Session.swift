@@ -1,0 +1,182 @@
+#if os(macOS)
+import ApplicationServices
+#endif
+import Foundation
+import Security
+
+func argument(_ flag: String) -> String? {
+  let args = CommandLine.arguments
+  guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
+  return args[i + 1]
+}
+
+typealias LiveSettings = Settings
+
+final class Session {
+  let handle: OpaquePointer
+  var settings = Settings()
+  /// A further monitor's window: the computer said that it has no picture for it.
+  var refused = false
+  let query: [String: Any]
+  var paired: Bool { settings.length > 0 }
+  /// Paired before per-viewer ids: it can never take a session from
+  /// another device, so a busy host means pairing again.
+  var legacy: Bool { live_legacy(&settings) > 0 }
+
+  static func key(_ account: String) -> [String: Any] {
+    #if os(macOS) && VIEWER
+    let service = "Laminar.Viewer.1" // Never enumerate the Mac host’s credentials.
+    #else
+    let service = "Laminar.1"
+    #endif
+    return [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service, kSecAttrAccount as String: account,
+    ]
+  }
+  static func forget(_ account: String) -> Bool {
+    let result = SecItemDelete(key(account) as CFDictionary)
+    return result == errSecSuccess || result == errSecItemNotFound
+  }
+  /// Keeps a pairing that a paired device brought, in place of an older one.
+  static func store(_ account: String, _ data: Data) -> Bool {
+    store(key(account), data)
+  }
+  private static func store(_ query: [String: Any], _ data: Data) -> Bool {
+    let rc = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    guard rc == errSecItemNotFound else { return rc == errSecSuccess }
+    var item = query
+    item[kSecValueData as String] = data
+    item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+  }
+  static func saved(_ account: String) -> Settings? {
+    var query = key(account)
+    query[kSecReturnData as String] = true
+    var value: CFTypeRef?
+    guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess, let data = value as? Data else { return nil }
+    return credentials(data)
+  }
+  static func credentials(_ data: Data) -> Settings? {
+    guard !data.isEmpty, data.count <= 8192 else { return nil }
+    var settings = Settings()
+    settings.length = data.count
+    withUnsafeMutablePointer(to: &settings) {
+      data.copyBytes(to: live_credentials($0), count: data.count)
+    }
+    return settings
+  }
+  static func savedID(_ data: Data) -> String? {
+    guard var settings = credentials(data) else { return nil }
+    let handle = live_new(0)!
+    defer { live_free(handle) }
+    var bytes = [CChar](repeating: 0, count: 33)
+    guard live_discovery_id(handle, &settings, &bytes) > 0 else { return nil }
+    return String(cString: bytes)
+  }
+  /// `keep`: never forgets the saved pairing, even with --forget (a fresh
+  /// dial's second session beside the running one).
+  init(host: Bool, account: String, keep: Bool = false) {
+    handle = live_new(host ? 1 : 0)!
+    query = Self.key(account)
+    #if FIXTURE
+      defer { settings.relay = CommandLine.arguments.contains("--relay-test") ? 1 : 0 }
+    #endif
+    if !keep && CommandLine.arguments.contains("--forget") { SecItemDelete(query as CFDictionary) }
+    var read = query
+    read[kSecReturnData as String] = true
+    var value: CFTypeRef?
+    let result = SecItemCopyMatching(read as CFDictionary, &value)
+    if result == errSecItemNotFound { return }
+    guard result == 0, let data = value as? Data, let restored = Self.credentials(data) else {
+      fatalError("Keychain read failed (\(result))")
+    }
+    settings = restored
+  }
+  deinit { live_free(handle) }
+
+  var discoveryID: String? {
+    var bytes = [CChar](repeating: 0, count: 33)
+    guard live_discovery_id(handle, &settings, &bytes) > 0 else { return nil }
+    return String(cString: bytes)
+  }
+  var path: String { String(cString: live_path(handle)) }
+  func connect(_ address: String, code: String, stun: String, rendezvous: String = "") -> Bool {
+    // A typed code pairs anew, even where a pairing is saved (the computer
+    // forgot this device): the saved one stays until the new one succeeds.
+    let existing = paired
+    let previous = settings
+    if !code.isEmpty && existing { settings.length = 0 }
+    guard live_open(handle, address, code, stun, rendezvous, &settings) > 0 else {
+      settings = previous
+      return false
+    }
+    #if FIXTURE
+      if argument("--trial-pipe") != nil { return true }
+    #endif
+    if live_new_pairing(handle) { saveCredentials(update: existing) }
+    return true
+  }
+  private var credentials: Data {
+    let n = settings.length
+    return withUnsafeMutablePointer(to: &settings) { Data(bytes: live_credentials($0), count: n) }
+  }
+  /// Saves these pairings and goes on with them, or changes nothing.
+  func keep(_ changed: Settings) -> Bool {
+    let before = settings
+    settings = changed
+    if Self.store(query, credentials) { return true }
+    settings = before
+    return false
+  }
+  func saveCredentials(update: Bool) {
+    let data = credentials
+    let rc: OSStatus
+    if update {
+      rc = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    } else {
+      var item = query
+      item[kSecValueData as String] = data
+      item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+      rc = SecItemAdd(item as CFDictionary, nil)
+    }
+    guard rc == 0 else { fatalError("Keychain save failed (\(rc))") }
+  }
+}
+
+#if os(macOS)
+/// The permission to type, click and move windows. Apple has renamed it twice.
+/// Its old name now belongs to a page only for screen readers and the like.
+enum ControlAccess {
+  static let title = name(ProcessInfo.processInfo.operatingSystemVersion)
+  /// The link kept its name: on 27.3 it still opens this permission's page.
+  static let page = "Privacy_Accessibility"
+  /// From 27.3 macOS asks which apps may be controlled. A desktop needs all.
+  static let asksWhichApps = asks(ProcessInfo.processInfo.operatingSystemVersion)
+
+  static func name(_ v: OperatingSystemVersion) -> String {
+    if asks(v) { return T("System & App Protection Override") }
+    return v.majorVersion < 27 ? T("Accessibility") : T("Device Control and Data Access")
+  }
+  static func asks(_ v: OperatingSystemVersion) -> Bool { (v.majorVersion, v.minorVersion) >= (27, 3) }
+
+  /// Allowed for every app. AXIsProcessTrusted is also true for just one.
+  static var whole: Bool {
+    if #available(macOS 27.3, *) { return check(prompt: false) }
+    return AXIsProcessTrusted()
+  }
+  /// Allowed, but only for apps the person chose. Seldom: macOS keeps such an
+  /// entry as it is, so it has to be removed before the app can be added again.
+  static var limited: Bool { asksWhichApps && AXIsProcessTrusted() && !whole }
+  /// Lets macOS ask the person at this Mac. The answer comes later.
+  @discardableResult static func request() -> Bool { check(prompt: true) }
+
+  private static func check(prompt: Bool) -> Bool {
+    var options: [CFString: Any] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): prompt]
+    if #available(macOS 27.3, *) {
+      options[kAXTrustedCheckOptionTargetBundleIdentifier] = kAXTrustedCheckTargetAllApplications
+    }
+    return AXIsProcessTrustedWithOptions(options as CFDictionary)
+  }
+}
+#endif

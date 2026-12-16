@@ -1,0 +1,65 @@
+[package]
+name = "laminar-live"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+laminar-laminar = { path = "../engine" }
+laminar-net = { path = "../net" }
+laminar-code = { path = "../code" }
+laminar-rendezvous = { path = "../rendezvous" }
+serde.workspace = true
+serde_json = "1"
+anyhow = "1"
+aes-gcm = "0.11"
+hkdf = "0.12"
+base64ct = { version = "1", features = ["alloc"] }
+sha2 = "0.10"
+rand = "0.8"
+crc32fast = "1"
+zstd = "0.13"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+libc = "0.2"
+if-addrs = "0.15"
+# The versions the DTLS code already brings.
+laminar-locked = { path = "../locked" }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "alloc"] }
+qrcodegen = "1.8"
+audio = { path = "../audio" }
+laminar-web = { path = "../../clients/web" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+laminar-trace = { path = "../../tests/harness/trace" }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSBitmapImageRep", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDate", "NSDictionary", "NSValue", "NSEnumerator", "NSObjCRuntime", "NSObject", "NSRunLoop", "NSString", "NSURL"] }
+tempfile = "3"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSValue", "NSObject", "NSString", "NSUserDefaults"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIPasteboard"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["xfixes"] }
+# Opened when it is needed: a computer without Wayland has no libwayland.
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_Registry", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Console", "Win32_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell", "Win32_System_RemoteDesktop", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_StationsAndDesktops", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-core = "0.62" # what #[implement] writes names it
+tempfile = "3"
+png = "0.18"
+
+[dev-dependencies]
+laminar-harness = { path = "../../tests/harness" }
+proptest = { version = "1", default-features = false, features = ["std"] }
+tempfile = "3"

@@ -1,0 +1,13 @@
+[package]
+name = "laminar-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+# Patched in vendor/: `choose` picks the DTLS version when the handshake begins.
+str0m-rust-crypto = "0.7"

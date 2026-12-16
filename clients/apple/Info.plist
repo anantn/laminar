@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Laminar</string>
+<key>CFBundleExecutable</key><string>Laminar</string>
+<key>NSBonjourServices</key><array><string>_laminar._tcp</string></array>
+<key>CFBundleIdentifier</key><string>in.kix.laminar.live</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0</string>
+<key>MinimumOSVersion</key><string>27.0</string>
+<key>LSRequiresIPhoneOS</key><true/>
+<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+<key>UIRequiresFullScreen</key><false/>
+<key>UISupportedInterfaceOrientations~ipad</key><array>
+<string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string>
+<string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string>
+</array>
+<key>CADisableMinimumFrameDurationOnPhone</key><true/>
+<key>UIFileSharingEnabled</key><true/>
+<key>LSSupportsOpeningDocumentsInPlace</key><true/>
+<key>UILaunchScreen</key><dict/>
+<key>NSCameraUsageDescription</key><string>Scan the code on a new device to let it use your computers. Pictures are never kept.</string>
+<key>NSMicrophoneUsageDescription</key><string>Send your voice to the paired computer when you turn on the mic, or type what you say when you dictate.</string>
+<key>NSFaceIDUsageDescription</key><string>Make sure it’s you before this device unlocks one of your computers.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Find and connect to computers running Laminar on your local network.</string>
+<key>UISupportedInterfaceOrientations</key><array>
+<string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string>
+</array>
+</dict></plist>
