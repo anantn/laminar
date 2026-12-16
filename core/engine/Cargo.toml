@@ -1,0 +1,10 @@
+[package]
+name = "laminar-laminar"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+serde.workspace = true
+zstd = "0.13"
+crc32fast = "1"
