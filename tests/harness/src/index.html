@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Laminar · Matrix</title>
+<style>
+/*STYLE*/
+h1{margin-top:18px}
+.cell{display:flex;align-items:center;text-align:left;gap:10px;padding:6px;color:var(--dim);border-radius:6px;font-size:12px;line-height:1.45}
+.cell:hover{background:#283749;text-decoration:none}
+.cell b{font-size:15px;color:var(--ink)}
+.cell img{width:clamp(65px,6vw,100px);height:58px;object-fit:contain;background:#000;border-radius:4px}
+td{padding:3px}
+td:nth-child(even){background:#161f2b}
+th:first-child{position:sticky;left:0;background:#101721;max-width:190px;white-space:normal;overflow-wrap:anywhere}
+tbody th:first-child{font-size:14px;text-transform:none;letter-spacing:normal}
+thead th{text-align:left}
+#summary th:not(:first-child){text-align:right}
+#controls{margin-top:12px}
+#pair .screen{overflow:hidden;background:#000}
+#pair.client video{width:300%;transform:translateX(-33.333333%)}
+#pair.diff video{width:300%;transform:translateX(-66.666667%)}
+#pair.host video{width:300%}
+#pair .screen video{cursor:pointer}
+#compare .cols{margin-top:14px}
+#compare h3{margin:6px 0}
+#compare img{width:100%;max-height:240px;object-fit:contain;background:#000}
+#aggregates td{padding:6px 12px}
+</style>
+<main>
+<header><b>Laminar</b><span class="muted">Benchmark matrix</span><a class="end" href="#summary">Seed statistics</a><a href="matrix.json">JSON ↗</a></header>
+<h1>Display fidelity &amp; wire cost</h1>
+<p id="counts"></p>
+<section id="compare" hidden>
+<div class="row"><h3>Compare engines</h3><select id="left" aria-label="First engine"></select> vs <select id="right" aria-label="Second engine"></select><select class="end" id="cell" aria-label="Workload, profile and seed"></select></div>
+<div class="cols client" id="pair"></div>
+<div id="controls" class="row"><select id="mode" aria-label="Comparison panels"><option value="client">Clients</option><option value="diff">Differences</option><option value="host">Hosts</option><option value="all">All panels</option></select><button id="play">Play both</button><input type="range" aria-label="Seek both movies" id="position" step=".001" min="0" value="0"><output id="clock">0.00 s</output></div>
+</section>
+<div class="row" style="margin-top:16px"><p>Each thumbnail shows the worst RGB difference. Rates combine both links. V is total normalized gate violation. Select a seed to inspect it.</p><label class="end" id="thumbToggle" hidden><input type="checkbox" id="skipStartup"> Exclude first 500 ms from thumbnails</label></div>
+<!--GRID-->
+<section id="summary"><h3>Seed statistics</h3><p>Mean and worst score per workload and profile. Lower violation wins, then fewer wire bytes.</p>
+<div class="scroll"><table><thead><tr><th>Engine</th><th>Workload</th><th>Profile</th><th>Seeds</th><th>Mean V</th><th>Mean B</th><th>Worst V</th><th>Worst B</th><th>Worst seed</th></tr></thead><tbody id="aggregates"></tbody></table></div>
+</section>
+</main>
+<script>
+'use strict';
+const {cells,aggregates}=/*DATA*/;
+const $=id=>document.getElementById(id);
+const engines=[...new Set(cells.map(c=>c.engine))];
+const count=(n,noun)=>n+' '+noun+(n===1?'':'s');
+$('counts').textContent=count(cells.length,'run')+' · '+count(new Set(cells.map(c=>c.source)).size,'workload')+' · '+count(new Set(cells.map(c=>c.profile)).size,'profile')+' · '+cells.filter(c=>c.pass).length+' passed';
+if(cells.some(c=>c.after_startup_ns!=null)){
+  $('thumbToggle').hidden=false;
+  const moments=new Map(cells.map(c=>[c.id,c.after_startup_ns]));
+  $('skipStartup').onchange=ev=>{
+    for(const img of document.querySelectorAll('a.cell img')){
+      const id=img.parentNode.getAttribute('href').split('/')[0],t=moments.get(id);
+      if(t!=null)img.src=id+'/'+(ev.target.checked?t+'-diff.png':'worst.png');
+    }
+  };
+}
+for(const a of aggregates){
+ const row=$('aggregates').insertRow();
+ for(const s of [a.engine,a.source.split('/').pop(),a.profile,a.count,a.mean[0].toFixed(5),a.mean[1].toLocaleString('en-US'),a.worst[0].toFixed(5),a.worst[1].toLocaleString('en-US'),a.worst_seed])row.insertCell().textContent=s;
+}
+if(engines.length>1){
+ $('compare').hidden=false;
+ const left=$('left'),right=$('right'),cell=$('cell'),pos=$('position'),play=$('play');
+ for(const engine of engines)for(const sel of [left,right])sel.add(new Option(engine,engine));
+ if(engines.includes('raw'))left.value='raw';
+ right.selectedIndex=left.selectedIndex===0?1:0;
+ $('mode').onchange=ev=>$('pair').className='cols '+ev.target.value;
+ let pairs=[],videos=[],playing=false;
+ const key=c=>JSON.stringify([c.source,c.profile,c.seed]);
+ function choose(ev){
+   if(left.value===right.value){
+     const other=ev.target===left?right:left;
+     other.selectedIndex=(other.selectedIndex+1)%engines.length;
+   }
+   const old=cell.value;cell.replaceChildren();
+   const lookup=new Map(cells.filter(c=>c.engine===right.value).map(c=>[key(c),c]));
+   pairs=cells.filter(c=>c.engine===left.value&&lookup.has(key(c))).map(c=>[c,lookup.get(key(c))]);
+   for(const [c] of pairs)cell.add(new Option(c.source.split('/').pop()+' · '+c.profile+' · seed '+c.seed,key(c)));
+   if(pairs.some(([c])=>key(c)===old))cell.value=old;
+   show();
+ }
+ function stop(){playing=false;videos.forEach(v=>v.pause());play.textContent='Play both'}
+ function show(){
+   stop();videos=[];$('pair').replaceChildren();pos.value=0;$('clock').textContent='0.00 s';
+   const pair=pairs[cell.selectedIndex];
+   $('controls').style.display=pair?.every(c=>c.video)?'flex':'none';
+   if(!pair){$('pair').textContent='No shared cells';return}
+   for(const c of pair){
+     const panel=document.createElement('div');$('pair').append(panel);
+     const title=document.createElement('h3'),link=document.createElement('a');
+     link.href=c.id+'/report.html';link.textContent=c.engine+' ↗';title.append(link,' · '+c.kbps.toFixed(1)+' kbps · V '+c.score[0].toFixed(4));panel.append(title);
+     const el=document.createElement(c.video?'video':'img'),screen=document.createElement('div');
+     screen.className='screen';panel.append(screen);screen.append(el);
+     if(c.video){
+        videos.push(el);el.onclick=()=>play.click();el.muted=true;el.playsInline=true;el.onended=stop;
+        el.onloadedmetadata=()=>{if(videos.every(v=>v.duration))pos.max=Math.min(...videos.map(v=>v.duration))};
+        el.src=c.id+'/comparison.mp4';
+     }else{el.alt='Worst difference';el.src=c.id+'/worst.png'}
+   }
+ }
+ function tick(){
+   if(!playing)return;
+   const [a,b]=videos;pos.value=a.currentTime;$('clock').textContent=a.currentTime.toFixed(2)+' s';
+   if(Math.abs(a.currentTime-b.currentTime)>.075 && !b.seeking)b.currentTime=a.currentTime;
+   requestAnimationFrame(tick);
+ }
+ play.onclick=async()=>{
+   if(playing){stop();return}
+   try{
+     await Promise.all(videos.map(v=>v.play()));playing=true;play.textContent='Pause both';tick()
+   }catch{stop();$('clock').textContent='H.264 playback unavailable'}
+ };
+ pos.oninput=()=>{stop();for(const v of videos)v.currentTime=+pos.value;$('clock').textContent=(+pos.value).toFixed(2)+' s'};
+ left.onchange=right.onchange=choose;cell.onchange=show;choose();
+}
+</script>
+</html>

@@ -1,0 +1,25 @@
+# Initial WP3 thresholds. Unlisted profiles use the cell class.
+[default]
+text_exactness = 0.99
+time_to_exact_ms = 1500
+p95_timeliness_ms = 250
+freeze_fraction = 0.02
+delivered_fraction = 0.9
+
+[lan]
+time_to_exact_ms = 500
+p95_timeliness_ms = 100
+
+[wifi]
+time_to_exact_ms = 500
+p95_timeliness_ms = 100
+
+[cell-good]
+time_to_exact_ms = 1000
+
+[cell-choppy]
+delivered_fraction = 0.6
+time_to_exact_ms = 1500
+
+[cell-severe]
+delivered_fraction = 0

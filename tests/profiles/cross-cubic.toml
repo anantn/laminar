@@ -1,0 +1,39 @@
+# Rates in bits/s. Loss in ppm, mean_burst_ms = 0 selects random loss.
+# Each optional stage is either an inline table or explicitly disabled.
+inject_p0 = true
+strict_priority = false
+
+[down]
+rate_bps = 10000000
+delay_ms = 25
+queue_ms = 50
+loss = {ppm=2000, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+# Historical name only. Synthetic competitor, no congestion controller.
+cross = {rate_bps=6000000, payload=1120, on_ms=500, off_ms=0}
+burst = false
+trace = false
+policer = false
+path_change = false
+
+[up]
+rate_bps = 3000000
+delay_ms = 25
+queue_ms = 50
+loss = {ppm=2000, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = false
+trace = false
+policer = false
+path_change = false
+cross = false

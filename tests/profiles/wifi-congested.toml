@@ -1,0 +1,38 @@
+inject_p0 = true
+strict_priority = false
+
+[down]
+wireguard = true
+rate_bps = 30000000
+delay_ms = 4
+queue_bytes = 125000
+loss = {ppm=5000, mean_burst_ms=8}
+steps = [{at_ms=17000, rate_bps=2000000}, {at_ms=26000, rate_bps=30000000}, {at_ms=40000, rate_bps=2000000}, {at_ms=48000, rate_bps=30000000}]
+outage_mode = "drop"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = false
+trace = false
+policer = false
+path_change = false
+cross = false
+
+[up]
+wireguard = true
+rate_bps = 30000000
+delay_ms = 4
+queue_bytes = 125000
+loss = {ppm=5000, mean_burst_ms=8}
+steps = [{at_ms=17000, rate_bps=2000000}, {at_ms=26000, rate_bps=30000000}, {at_ms=40000, rate_bps=2000000}, {at_ms=48000, rate_bps=30000000}]
+outage_mode = "drop"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = false
+trace = false
+policer = false
+path_change = false
+cross = false

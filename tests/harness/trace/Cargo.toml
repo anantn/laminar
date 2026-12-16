@@ -1,0 +1,18 @@
+[package]
+name = "laminar-trace"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde.workspace = true
+serde_json = "1"
+zstd = "0.13"
+sha2 = "0.10"
+blake3 = "1"
+png = "0.18"
+
+[dev-dependencies]
+tempfile = "3"

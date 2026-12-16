@@ -1,0 +1,38 @@
+# Rates in bits/s. Loss in ppm, mean_burst_ms = 0 selects random loss.
+# Each optional stage is either an inline table or explicitly disabled.
+inject_p0 = false
+strict_priority = false
+
+[down]
+rate_bps = 10000000
+delay_ms = 25
+queue_ms = 50
+loss = {ppm=0, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+path_change = {at_ms=25000, rate_bps=10000000, delay_ms=5, loss={ppm=0, mean_burst_ms=0}}
+burst = false
+trace = false
+policer = false
+cross = false
+
+[up]
+rate_bps = 3000000
+delay_ms = 25
+queue_ms = 50
+loss = {ppm=0, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+path_change = {at_ms=25000, rate_bps=3000000, delay_ms=5, loss={ppm=0, mean_burst_ms=0}}
+burst = false
+trace = false
+policer = false
+cross = false

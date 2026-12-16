@@ -1,0 +1,42 @@
+# Home Wi-Fi LAN: 100 Mb/s, ~4 ms RTT, 2% random loss each way, and a
+# power-saving client radio that holds the reverse path (feedback) for up
+# to ~100 ms at a time. A collapse we saw: a quiet screen on this kind
+# of link dragged the estimate from tens of Mb/s to about 1 Mb/s.
+inject_p0 = false
+strict_priority = false
+
+[down]
+rate_bps = 100000000
+delay_ms = 2
+jitter_ms = 2
+queue_ms = 50
+loss = {ppm=20000, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = false
+trace = false
+policer = false
+path_change = false
+cross = false
+
+[up]
+rate_bps = 100000000
+delay_ms = 2
+jitter_ms = 20
+queue_ms = 400
+loss = {ppm=20000, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = {period_ms=330, duty=70}
+trace = false
+policer = false
+path_change = false
+cross = false

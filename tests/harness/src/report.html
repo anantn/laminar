@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Laminar · Display report</title>
+<style>
+/*STYLE*/
+#summary{display:flex;align-items:center;flex-wrap:wrap;gap:14px;padding:14px 0}
+#summary span{padding-left:14px;border-left:1px solid var(--line)}
+#movie{max-height:51vh}
+#plots{position:relative;cursor:crosshair;touch-action:none}
+canvas{display:block;width:100%;height:204px}
+#head{pointer-events:none;position:absolute;width:1px;top:0;bottom:0;background:#fff}
+#legend{gap:12px;font-size:12px;margin-bottom:8px}
+#legend span:before{display:inline-block;content:"";background:var(--swatch);width:9px;height:9px;margin-right:5px;border-radius:2px}
+#clock{font:600 16px ui-monospace,monospace;color:var(--green)}
+#readout{min-height:24px;margin-top:5px}
+.triad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.crop{position:relative;overflow:hidden;aspect-ratio:var(--ratio);background:#090c10;cursor:grab;touch-action:none}
+.crop img{display:block;width:100%;position:absolute;transform-origin:0 0;image-rendering:pixelated;pointer-events:none}
+.crop:active{cursor:grabbing}
+figcaption{margin-bottom:6px}
+#zoom{max-width:180px}
+#stats{padding:6px 0}
+#stats span{white-space:nowrap}
+#snapshot{max-width:min(100%,360px)}
+</style>
+<main>
+<header><b>Laminar</b><span class="muted">Display report</span><a class="end" href="#inspect">Frame inspector</a><a href="#scores">Gate results</a><a href="report.json">JSON ↗</a></header>
+<div id="summary"><h1 id="title"></h1><strong id="badge"></strong></div>
+<div class="row" id="panel-labels" style="display:grid;grid-template-columns:repeat(3,1fr);padding-bottom:6px"><span class="eyebrow">Host · Ground truth</span><span class="eyebrow">Client · Display</span><span class="eyebrow">RGB difference ×4</span></div>
+<!--MOVIE-->
+<section>
+<div class="row"><output id="clock"></output><input id="seek" type="range" min="0" step="any" value="0" aria-label="Seek timeline"><span id="length"></span></div>
+<div class="row" id="readout"></div>
+<div class="row" id="legend"></div>
+<div id="plots"><canvas aria-label="Downlink by class, timeliness, text exactness and text SSIM"></canvas><div id="head"></div></div>
+<p id="hint">Click or drag across a chart to seek. Text exactness compares with the current host. SSIM follows the aligned frame. Gaps indicate no detected text.</p>
+</section>
+<section id="inspect">
+<div class="row"><h3>Frame inspector</h3><span class="muted" id="dimensions"></span><button id="prev" class="end" aria-label="Previous snapshot">←</button><select id="snapshot" aria-label="Nearest snapshot"></select><button id="next" aria-label="Next snapshot">→</button></div>
+<div class="row" style="margin-top:10px"><label for="zoom">Zoom</label><input type="range" id="zoom" min="1" max="16" step=".25" value="1"><output id="scale">1×</output><button id="native">1:1</button><button id="fit">Fit</button><p>Nearest saved frame · Drag to pan all panels. Open a label for the lossless PNG.</p></div>
+<div class="triad" id="panels"></div>
+</section>
+<div class="cols" id="scores">
+<section class="scroll"><h3>Gate results</h3><table><thead><tr><th>Gate</th><th>Actual</th><th>Limit</th><th>Violation</th><th>Result</th></tr></thead><tbody id="gates"></tbody></table><p id="score"></p></section>
+<section class="scroll"><h3>Engine traffic at ingress</h3><table><thead><tr><th>Link</th><th>Wire bytes</th><th>kbps</th></tr></thead><tbody id="traffic"></tbody></table><div id="stats" class="row"></div><p id="outages"></p></section>
+</div>
+</main>
+<script>
+'use strict';
+const data=/*DATA*/;
+const $=id=>document.getElementById(id), {inputs:i,rates,metrics:m,evaluation:e,timeline,shots}=data;
+const video=$('movie'),end=(i.duration_ms+i.settle_ms)/1000;
+const fmt=(x,d=2)=>x==null?'—':x.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const pct=x=>x==null?'—':fmt(100*x,3)+'%';
+function add(parent,tag,text,cls=''){
+  let el=document.createElement(tag); el.textContent=text; el.className=cls; parent.append(el);return el;
+}
+const workload=i.source.split('/').pop();
+document.title=$('title').textContent=workload+' · '+i.engine;
+$('badge').textContent=e.pass?'PASS':'FAIL';$('badge').className=e.pass?'ok':'bad';
+const total=rates.down.kbps+rates.up.kbps;
+for(const s of [i.profile+' / seed '+i.seed,fmt(total,1)+' kbps','p95 '+fmt(m.p95_timeliness_ms,1)+' ms','Text '+pct(m.settled_text_exactness),'Violation '+fmt(e.score[0],4)])add($('summary'),'span',s);
+if(data.reference) {
+  const r=data.reference;
+  const match=r.overhead==null?'outside measured range':fmt(r.reference,3)+' Mbps · '+fmt(r.overhead)+'×';
+  add($('summary'),'span','Video VMAF '+fmt(r.vmaf)+' · wire '+fmt(r.mbps,3)+' Mbps · reference '+match);
+}
+function row(id,items){
+  const tr=add($(id),'tr','');for (const s of items)add(tr,'td',s);return tr;
+}
+// Render archived reports with the gate that produced their saved score.
+const motionGate=e.gates.delivered_fraction
+  ? ['delivered_fraction','Delivered fraction',pct]
+  : ['motion_fps','Motion fps',v=>fmt(v,1)];
+for(const [k,label,format] of [
+ ['text_exactness','Settled text',pct],['time_to_exact_ms','Time to exact',v=>fmt(v,1)+' ms'],
+ ['p95_timeliness_ms','p95 timeliness',v=>fmt(v,1)+' ms'],['freeze_fraction','Frozen time',pct],motionGate]){
+  const g=e.gates[k],na=g.pass==null;
+  const bound=k==='time_to_exact_ms'&&m.unresolved_settles>0?'≥ ':'';
+  row('gates',[label,na?'—':bound+format(g.actual),g.limit?(g.minimum?'≥ ':'≤ ')+format(g.limit):'Off',fmt(g.violation,4),na?'N/A':g.pass?'Pass':'Fail']).lastChild.className=na?'muted':g.pass?'ok':'bad';
+}
+$('score').textContent='Score ('+fmt(e.score[0],6)+', '+fmt(e.score[1],0)+' B) · Lower violation wins, then fewer wire bytes.';
+for(const dir of ['down','up'])row('traffic',[dir==='down'?'Downlink':'Uplink',fmt(rates[dir].bytes,0),fmt(rates[dir].kbps)]);
+row('traffic',['Total',fmt(e.score[1],0),fmt(total)]);
+const cadence=['Host '+fmt(m.source_fps)+' fps','Display changes '+fmt(m.motion_fps)+' fps','Jitter '+fmt(m.jitter_ms)+' ms'];
+if(m.delivered_fraction!=null)cadence.push('Delivered '+fmt(m.delivered_fps)+' fps ('+pct(m.delivered_fraction)+')');
+for(const text of [...cadence,m.freezes.count+' freezes',fmt(m.freezes.total_ms,1)+' ms frozen','Longest '+fmt(m.freezes.longest_ms,1)+' ms',m.unresolved_settles+' unresolved settle'+(m.unresolved_settles===1?'':'s')])add($('stats'),'span',text);
+$('outages').textContent=m.outages.map(o=>'Outage '+o.start_ms/1000+'–'+o.end_ms/1000+' s · '+(o.recovery_ms==null?'No recovery observed':fmt(o.recovery_ms,1)+' ms to recover')).join(' · ');
+$('length').textContent=fmt(end,2)+' s';$('seek').max=end;
+if(!video)$('panel-labels').style.display='none';
+if(!video || end>120)$('hint').textContent+=video?' Movie capped at 120 s.':' Video disabled.';
+const seconds=rates.down.seconds,classes=[...new Set(seconds.flatMap(v=>Object.keys(v.kbps)))].sort();
+const colors=['#6aa4ec','#70d6b2','#d394fc','#f1bb71','#7897ad','#df70af','#c9d999','#f59668','#76e2f5','#dda7a0','#beb6fe'];
+const traces=[['Timeliness','#f7c56d'],['Exactness','#60e2bd'],['Text SSIM','#b5a1ff']];
+for(const [name,color] of [...classes.map((v,i)=>[v,colors[i]]),...traces,['Freeze','#984849'],['Outage','#735195']])
+  add($('legend'),'span',name).style.setProperty('--swatch',color);
+const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d'),pad=104;
+let width=1,now=0;
+function plot(){
+  const ratio=devicePixelRatio||1,w=canvas.clientWidth;
+  canvas.width=w*ratio;canvas.height=204*ratio;ctx.scale(ratio,ratio);width=w-pad;
+  const X=t=>pad+width*t/end;
+  const peak=seconds.reduce((n,v)=>Math.max(n,v.total_kbps),1);
+  ctx.font='12px system-ui';
+  for (let k=0;k<3;k++){
+    const y=60+62*k;
+    ctx.fillStyle='#0f1620';ctx.fillRect(pad,y-56,width,56);
+    ctx.fillStyle='#a2b2c6';ctx.fillText(['Downlink','Timeliness','Text'][k],0,y-33);
+    ctx.fillText([fmt(peak,0)+' kbps','0–500 ms','0–100%'][k],0,y-14);
+    for(const [a,b] of m.freezes.ranges_ns){ctx.fillStyle='#98484988';ctx.fillRect(X(a/1e9),y-56,(b-a)/1e9*width/end,56)}
+    for(const o of m.outages){ctx.fillStyle='#735195bb';ctx.fillRect(X(o.start_ms/1000),y-56,(o.end_ms-o.start_ms)/1000*width/end,56)}
+  }
+  seconds.forEach((v,i)=>{
+    let y=60;
+    classes.forEach((name,k)=>{
+      const h=(v.kbps[name]||0)*54/peak;
+      ctx.fillStyle=colors[k];ctx.fillRect(X(i),y-h,Math.max(.6,width/end-.75),h);y-=h;
+    });
+  });
+  for(const k of [1,2,3]){
+    ctx.beginPath();ctx.strokeStyle=traces[k-1][1];ctx.lineWidth=1.6;ctx.setLineDash(k===3?[5,3]:[]);
+    let move=true;
+    for(const p of timeline){
+      if(p[k]==null){move=true;continue}
+      let y=k===1?121-p[k]/500*54:183-Math.max(0,p[k])*54;
+      ctx[move?'moveTo':'lineTo'](X(p[0]/1e9),y);move=false;
+    }
+    ctx.stroke();
+  }
+  const ticks=Math.max(1,Math.floor(width/100));
+  ctx.fillStyle='#a2b2c6';
+  for(let j=0;j<=ticks;j++){
+    ctx.textAlign=j===ticks?'right':j?'center':'left';
+    ctx.fillText(fmt(end*j/ticks,end<10?2:1)+' s',X(end*j/ticks),201);
+  }
+  update(now);
+}
+let z=1,cx=.5,cy=.5,selected=-1;
+$('dimensions').textContent=data.width+' × '+data.height;
+$('panels').style.setProperty('--ratio',data.width+'/'+data.height);
+const panels=['host','client','diff'].map((name,i)=>{
+  const f=add($('panels'),'figure',''),a=add(add(f,'figcaption',''),'a',['Host','Client','RGB difference ×4'][i]+' ↗');
+  const crop=add(f,'div','','crop'),img=add(crop,'img','');
+  img.alt=name;a.target='_blank';return {a,crop,img,name};
+});
+shots.forEach((s,k)=>$('snapshot').add(new Option(fmt(s.at_ns/1e9,3)+' s · '+s.reasons.join(', '),k)));
+const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
+function zoom(v){
+  z=clamp(v,1,Number($('zoom').max));$('zoom').value=z;$('scale').textContent=fmt(z,2)+'×';
+  cx=clamp(cx,.5/z,1-.5/z);cy=clamp(cy,.5/z,1-.5/z);
+  for(const p of panels)p.img.style.transform='translate('+((.5-cx*z)*100)+'%,'+((.5-cy*z)*100)+'%) scale('+z+')';
+}
+$('zoom').oninput=ev=>zoom(+ev.target.value);$('fit').onclick=()=>zoom(1);
+$('native').onclick=()=>zoom(data.width/panels[0].crop.clientWidth);
+for(const {crop} of panels){
+  crop.onpointerdown=ev=>crop.setPointerCapture(ev.pointerId);
+  crop.onpointermove=ev=>{if(crop.hasPointerCapture(ev.pointerId)){cx-=ev.movementX/crop.clientWidth/z;cy-=ev.movementY/crop.clientHeight/z;zoom(z)}};
+}
+function inspect(k){
+  if(k===selected||!shots[k])return;
+  selected=k;$('snapshot').selectedIndex=k;$('prev').disabled=k===0;$('next').disabled=k===shots.length-1;
+  for(const {a,img,name} of panels)img.src=a.href=shots[k].at_ns+'-'+name+'.png';
+}
+function update(t){
+  now=clamp(t,0,end);$('seek').value=now;$('clock').textContent=fmt(now,3)+' s';
+  $('head').style.left=(pad+width*now/end)+'px';
+  const p=timeline[clamp(Math.floor(now*i.hz+1e-6),0,timeline.length-1)];
+  if(p)$('readout').textContent=fmt(seconds[Math.floor(now)]?.total_kbps,1)+' kbps  ·  '+fmt(p[1],1)+' ms  ·  Text '+pct(p[2])+(p[6]?' settled':'')+'  ·  Text SSIM '+fmt(p[3],4)+'  ·  RGB SSIM '+fmt(p[4],4)+'  ·  PSNR '+(p[5]==='inf'?'∞':fmt(p[5]))+' dB';
+  let k=0;while(k+1<shots.length && (shots[k].at_ns+shots[k+1].at_ns)/2<now*1e9)k++;
+  inspect(k);
+}
+function seek(t){
+  update(t);
+  if(video){video.pause();if(now<=120)video.currentTime=now;}
+}
+$('snapshot').onchange=ev=>seek(shots[+ev.target.value].at_ns/1e9);
+$('prev').onclick=()=>seek(shots[selected-1].at_ns/1e9);
+$('next').onclick=()=>seek(shots[selected+1].at_ns/1e9);
+$('seek').oninput=ev=>seek(+ev.target.value);
+const jump=ev=>seek((ev.clientX-canvas.getBoundingClientRect().left-pad)/width*end);
+canvas.onpointerdown=ev=>{canvas.setPointerCapture(ev.pointerId);jump(ev)};
+canvas.onpointermove=ev=>{if(canvas.hasPointerCapture(ev.pointerId))jump(ev)};
+if(video){
+  const sync=()=>{if(!video.paused||now<=120)update(video.currentTime)};
+  video.onseeked=sync;video.ontimeupdate=sync;
+  video.onerror=()=>{$('hint').textContent='H.264 playback unavailable. Use the charts and PNG inspector below.'};
+  video.onplay=function tick(){sync();if(!video.paused)requestAnimationFrame(tick)};
+}
+new ResizeObserver(plot).observe(canvas);plot();
+</script>
+</html>
