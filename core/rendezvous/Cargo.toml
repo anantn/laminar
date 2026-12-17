@@ -1,0 +1,12 @@
+[package]
+name = "laminar-rendezvous"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+rand = "0.8"
+ed25519-dalek = "2"
+sha2 = "0.10"
+base64ct = { version = "1", features = ["alloc"] }
