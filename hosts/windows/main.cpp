@@ -1,0 +1,1340 @@
+#define _WIN32_WINNT 0x0A00
+#define WINDOWS_FOUNDATION_UNIVERSALAPICONTRACT_VERSION 0x130000 // the list of changes in a capture
+#define NOMINMAX
+#include <winsock2.h>
+#include <windows.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <windns.h>
+#include <bcrypt.h>
+#include <algorithm>
+#include <fstream>
+#include <future>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <vector>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include "Feel.h"
+#include "share.h"
+#include <shellapi.h>
+#include <shlobj.h>
+#include <process.h>
+#include "display.h"
+#include "again.h"
+#include "boost.h"
+#include "audio.h"
+#include "mic.h"
+#include "capture.h"
+#include "transaction.h"
+#include "monitors.h"
+#include "scale.h"
+#include "shepherd.h"
+#include "apps.h"
+#include "drivers.h"
+#include "lan.h"
+#include "discovery.h"
+#include "input.h"
+#include "cursor.h"
+#include "pad.h"
+#include "locked.h"
+#include "asking.h"
+#include "playing.h"
+
+// Never unwind a C++ exception through the Rust session owner.
+struct WindowsIO {
+  std::function<bool()> running, ready;
+  std::function<bool(Action)> input;
+  std::function<bool(Pad)> controller;
+  std::function<bool(bool)> cursor;
+  std::function<int(uint64_t)> service;
+  std::exception_ptr failure;
+  template<auto member, class T, class... Args>
+  static T call(void *p, T stop, Args... args) noexcept {
+    auto &io = *static_cast<WindowsIO *>(p);
+    if (!io.failure) {
+      try { return (io.*member)(args...); }
+      catch (...) { io.failure = std::current_exception(); }
+    }
+    return stop;
+  }
+  static bool inject(void *p, Action a) { return call<&WindowsIO::input>(p, false, a); }
+  static void pad(void *p, Pad state) { call<&WindowsIO::controller>(p, false, state); }
+  static void report(void *p, bool position) { call<&WindowsIO::cursor>(p, false, position); }
+  void run(Live *live) {
+    // The session owner pumps WGC, encoding and input on this thread.
+    HANDLE thread = GetCurrentThread();
+    int previous = GetThreadPriority(thread);
+    bool raised = previous < THREAD_PRIORITY_ABOVE_NORMAL &&
+                  SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+    live_host_run(live, this,
+      [](void *p) { return call<&WindowsIO::running>(p, false); },
+      [](void *p) { return call<&WindowsIO::ready>(p, false); },
+      [](void *p, uint64_t now, uint64_t) { return call<&WindowsIO::service>(p, -1, now); });
+    if (raised) SetThreadPriority(thread, previous);
+    if (failure) std::rethrow_exception(failure);
+  }
+};
+
+static std::atomic<bool> interrupted{false};
+// Blocked waiting for a viewer with no display kept (see the watcher).
+static std::atomic<bool> idleWait{false};
+static BOOL WINAPI interrupt(DWORD event) {
+  interrupted = true;
+  DesktopInput::shutdown();
+  return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT;
+}
+
+// Install only while serving. During blocking pairing there's no display
+// lease or power request, and the default Ctrl-C behaviour is appropriate.
+struct Serving {
+  Serving() {
+    if (!SetConsoleCtrlHandler(interrupt, TRUE))
+      throw std::runtime_error("Console handler");
+    timeBeginPeriod(1);
+  }
+  ~Serving() {
+    timeEndPeriod(1);
+    SetConsoleCtrlHandler(interrupt, FALSE);
+  }
+};
+
+// Preserve teardown order even when capture or negotiation throws.
+struct PhoneSession {
+  std::unique_ptr<ccd::Transaction> session;
+  std::unique_ptr<Shepherd> shepherd;
+
+  void disconnect() {
+    if (shepherd)
+      shepherd->stop();
+    bool restored = !session || session->finish();
+    // Windows refuses display changes while a permission prompt is up, and
+    // the monitors may still be off ("Viewer only"). Wait for an answer, at
+    // the keyboard there, then put them back.
+    if (!restored && session && asking()) {
+      fprintf(stderr, "A permission prompt blocks restoring the displays; waiting for it\n");
+      if (waitForPrompt(30 * 60 * 1000))
+        restored = session->restoreAgain();
+    }
+    shepherd.reset();
+    session.reset();
+    monitors::hold(false);
+    if (!restored) {
+      fprintf(stderr, "Topology recovery failed. Retaining journal and stopping host.\n");
+      std::exit(1);
+    }
+  }
+  ~PhoneSession() { disconnect(); }
+};
+
+void vault(Settings &s, const char *name, bool save);
+// --remove-viewer runs as its own process: pick up its change before the
+// next session, and while serving, so a removed viewer cannot take over.
+struct Pairings {
+  const char *name;
+  FILETIME seen = {};
+  bool changed() {
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExA(name, GetFileExInfoStandard, &a)) return false;
+    bool c = CompareFileTime(&a.ftLastWriteTime, &seen) != 0;
+    seen = a.ftLastWriteTime;
+    return c;
+  }
+  void reload(Settings &s, Live *l) {
+    if (!changed()) return;
+    try {
+      vault(s, name, false);
+      if (l) live_pairings(l, &s);
+    } catch (const std::exception &e) {
+      fprintf(stderr, "Pairings unchanged: %s\n", e.what());
+    }
+  }
+};
+void vault(Settings &s, const char *name, bool save) {
+  DATA_BLOB a = {}, b = {};
+  if (save) {
+    a = {DWORD(s.length), s.saved};
+    if (!CryptProtectData(&a, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &b))
+      throw std::runtime_error("DPAPI save");
+    std::string pending = std::string(name) + ".new";
+    std::ofstream out(pending, std::ios::binary);
+    out.write((char *)b.pbData, b.cbData);
+    out.close();
+    LocalFree(b.pbData);
+    if (!out || !MoveFileExA(pending.c_str(), name, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+      throw std::runtime_error("vault write");
+  } else {
+    std::ifstream in(name, std::ios::binary);
+    if (!in)
+      return;
+    std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), {});
+    a = {DWORD(data.size()), data.data()};
+    if (!CryptUnprotectData(&a, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
+                            &b) ||
+        b.cbData > sizeof(s.saved))
+      throw std::runtime_error("Invalid vault");
+    memcpy(s.saved, b.pbData, s.length = b.cbData);
+    LocalFree(b.pbData);
+  }
+}
+// A paired device lets a new one in: onto the list on file, and only then yes.
+// On whichever thread waits in live_open or runs the session. The main loop
+// reads the file again when it changes.
+static const char *pairingsFile = nullptr;
+static bool letsIn = false;
+// Held from reading the list to writing it, as several threads change it.
+static std::mutex listOnFile;
+static int32_t letIn(const char *added) {
+  if (!letsIn || !pairingsFile) return 0;
+  try {
+    std::lock_guard one(listOnFile);
+    Settings onFile = {};
+    vault(onFile, pairingsFile, false);
+    if (live_add_viewer(&onFile, added) != 1) return 0;
+    vault(onFile, pairingsFile, true);
+    auto &sh = share::state();
+    std::string who;
+    {
+      std::lock_guard l(sh.m);
+      who = sh.viewer;
+    }
+    sh.list(onFile, who);
+    return 1;
+  } catch (const std::exception &e) {
+    fprintf(stderr, "A new device wasn't saved: %s\n", e.what());
+    return -1;
+  }
+}
+// Devices removed on the app's This PC page go off the list on file, and `s`
+// is that list. False: none were, or it can't be written now, and they stay
+// asked for. `idle`: on the pipe's thread, and only while the host waits.
+// Otherwise the session's loop takes them, so that it ends their session.
+static bool takeRemovals(Settings &s, bool idle) {
+  auto &sh = share::state();
+  Settings list = s;
+  std::string who;
+  {
+    // First this lock: a device that connects now is either checked against
+    // the new file, or finds the removal still asked for.
+    std::lock_guard one(listOnFile);
+    std::map<std::string, bool> gone;
+    {
+      std::lock_guard l(sh.m);
+      if (sh.removals.empty() || (idle && !sh.waiting) || GetTickCount64() < sh.retry) return false;
+      gone.swap(sh.removals);
+      who = sh.viewer;
+    }
+    try {
+      // As it is on file: a device may have been let in since.
+      vault(list, pairingsFile, false);
+      // Those a device let in go along, unless the person kept them.
+      for (auto &[id, only] : gone) only ? live_remove_viewer_only(&list, id.c_str()) : live_remove_viewer(&list, id.c_str());
+      vault(list, pairingsFile, true);
+    } catch (const std::exception &e) {
+      fprintf(stderr, "A device isn't removed yet: %s\n", e.what());
+      std::lock_guard l(sh.m);
+      sh.removals.merge(gone);
+      sh.retry = GetTickCount64() + 1000;
+      return false;
+    }
+  }
+  s = list;
+  sh.list(s, who);
+  return true;
+}
+// Open the actual console. Redirecting stdout or stderr must never persist a code.
+int32_t pairing(int32_t event, const char *text, uint32_t seconds) {
+  if (!event)
+    return 1;
+  if (event == 6) return letIn(text);
+  // Typing its code needs the app or --pair, which need --share.
+  if (event == 5) return 0;
+  HANDLE out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+  std::string message = event == 4   ? std::string("Host ID ") + text + "\r\n"
+                        : event == 1 ? std::string("Pair ") + text + " (two minutes)\r\n"
+                        : event == 2 ? std::string("Compare on viewer: ") + text +
+                                           "\r\nPress Y to pair, any other key to decline.\r\n"
+                                     : "Too many attempts. Pairing locked for 30 seconds.\r\n";
+  DWORD written = 0;
+  BOOL shown = WriteConsoleA(out, message.data(), DWORD(message.size()), &written, nullptr);
+  if (out != INVALID_HANDLE_VALUE)
+    CloseHandle(out);
+  if (!shown || written != message.size())
+    return 0;
+  if (event != 2)
+    return 1;
+  HANDLE input =
+      CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                  nullptr, OPEN_EXISTING, 0, nullptr);
+  if (input == INVALID_HANDLE_VALUE)
+    return 0;
+  FlushConsoleInputBuffer(input);
+  auto end = GetTickCount64() + seconds * 1000;
+  bool approve = false;
+  for (;;) {
+    INPUT_RECORD r;
+    auto now = GetTickCount64();
+    if (now >= end || WaitForSingleObject(input, DWORD(end - now)) != WAIT_OBJECT_0 ||
+        !ReadConsoleInputW(input, &r, 1, &written))
+      break;
+    if (r.EventType == KEY_EVENT && r.Event.KeyEvent.bKeyDown) {
+      approve = r.Event.KeyEvent.wVirtualKeyCode == 'Y';
+      break;
+    }
+  }
+  CloseHandle(input);
+  return approve;
+}
+// `laminar.exe --stop` asks the running host to end its session as
+// "restarting" and exit, so viewers dial again at once: an install then waits
+// for it to go before forcing anything. A file beside the program, because
+// the installer runs in another logon session than the host.
+static std::wstring stopRequest() {
+  wchar_t path[MAX_PATH];
+  DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+  std::wstring dir(path, n);
+  return dir.substr(0, dir.find_last_of(L'\\') + 1) + L"stop.request";
+}
+
+// To the console and the log beside the sessions.
+template <class... A> static void logged(const char *format, A... args) {
+  fprintf(stderr, format, args...);
+  note(format, args...);
+}
+
+static bool displayOpens() try { return bool(openVirtualDisplay()); } catch (const std::exception &) { return false; }
+// Started by the app: a start that fails leaves its reason in this file, in the
+// folder it was started in, for the This PC page. Nobody sees this program's output.
+static bool forApp = false;
+constexpr const char *whyNot = "why-not.txt";
+
+int main(int argc, char **argv) try {
+  if (int done = live_recognize(); done >= 0)
+    return done;
+  setvbuf(stderr, nullptr, _IONBF, 0);
+  bool control = false, viewOnly = false, noAudio = false;
+  bool outputSelected = false, extended = false, primary = false, av1 = true, audio = false;
+  // Sessions still require the rotating console code.
+  bool showCode = false, listViewers = false, shared = false;
+  const char *removeViewer = nullptr;
+#ifndef FIXTURE
+  constexpr
+#endif
+  bool window = false, quality = false, play = false, probe = false;
+  unsigned height = 1080, index = 0;
+  std::string listen;
+  bool lanToo = false;
+  // --beside MONITOR: started by another host here, for one more of this PC's monitors in
+  // the same viewer. It changes no display, sound, clipboard or file: those are the first one's.
+  const char *beside = nullptr;
+  int page = -1;
+  for (int i = 1; i < argc; i++) {
+    std::string a = argv[i];
+    if (a == "--stop") {
+      HANDLE f = CreateFileW(stopRequest().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+      if (f == INVALID_HANDLE_VALUE) return 1;
+      CloseHandle(f);
+      return 0;
+    } else if (a == "--lan")
+      lanToo = true;
+    else if (a == "--lan-public")
+      lanToo = lan::publicToo = true;
+    else if (a == "--page" && i + 1 < argc)
+      page = std::stoi(argv[++i]); // the web client's page for browsers; 0: its usual port
+    else if (a == "--ask-nvidia")
+      return !Display::nvidia(); // again.h
+    else if (a == "--firewall")
+      return lan::firewall();
+    else if (a == "--drivers") {
+      // The same administrator step, so Windows asks once. 1: the firewall still keeps
+      // viewers out. 2: a driver isn't in. 4: they work after this PC's next start.
+      auto in = drivers::install();
+      // A new one takes a moment to answer.
+      for (int i = 0; in == drivers::In && !displayOpens(); Sleep(250))
+        if (++i == 12) in = drivers::AfterRestart;
+      return (lanToo ? lan::firewall() : 0) | (in == drivers::NotIn ? 2 : in == drivers::AfterRestart ? 4 : 0);
+    }
+    else if (a == "--remove-setup") { // what --drivers did, for the uninstaller
+      drivers::remove();
+      intptr_t left = 0;
+      // The service for locked screens, if a device was ever let in. It knows how to go.
+      wchar_t folder[MAX_PATH];
+      if (SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, 0, folder) == S_OK)
+        if (auto allow = std::wstring(folder) + L"\\Laminar\\laminar-allow.exe"; GetFileAttributesW(allow.c_str()) != INVALID_FILE_ATTRIBUTES)
+          left = _wspawnl(_P_WAIT, allow.c_str(), L"laminar-allow", L"remove", nullptr);
+      return lan::firewall(false) | (left ? 8 : 0); // 8: that service is still there
+    }
+    else if (a == "--missing")
+      // For the app, before sharing starts. 1: the firewall keeps viewers out. 2: no drivers,
+      // or not for us.
+      return (lanToo && !lan::open(nullptr) ? 1 : 0) | (drivers::there() && displayOpens() ? 0 : 2);
+    else if (a == "--bind" && i + 1 < argc)
+      listen = argv[++i];
+    else if (a == "--control")
+      control = true;
+    else if (a == "--view-only")
+      viewOnly = true;
+    else if (a == "--virtual")
+      extended = true;
+    else if (a == "--output" && i + 1 < argc) {
+      outputSelected = true;
+      index = std::stoul(argv[++i]);
+    }
+    else if (a == "--primary")
+      primary = true;
+    else if (a == "--beside" && i + 1 < argc) {
+      beside = argv[++i];
+      primary = noAudio = true;
+    }
+    else if (a == "--hevc")
+      av1 = false;
+    else if (a == "--pair-code") {
+      // A PC without a screen (over SSH): the sharing engine's fresh code.
+      char code[16]{};
+      uint32_t seconds = 0;
+      if (live_share_pair_code(code, sizeof code, &seconds) != 1) return 1;
+      std::string c = code;
+      printf("Pairing code: %s %s. Type it on the viewer within %u minutes.\n", c.substr(0, 4).c_str(),
+             c.substr(4).c_str(), (seconds + 59) / 60);
+      return 0;
+    } else if (a == "--install-mic")
+      return ok(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), Cable::find() || Cable::install() ? 0 : 1;
+    else if (a == "--audio")
+      audio = true;
+    else if (a == "--no-audio")
+      noAudio = true;
+    else if (a == "--pair" && i + 1 < argc && isdigit(uint8_t(*argv[i + 1])))
+      // The code that a new device shows, typed over SSH or in a session.
+      return live_share_type_code(argv[i + 1], i + 2 < argc ? uint32_t(atoi(argv[i + 2])) : 0) == 1 ? 0 : 1;
+    else if (a == "--pair")
+      showCode = true;
+    else if (a == "--list-viewers")
+      listViewers = true;
+    else if (a == "--remove-viewer" && i + 1 < argc)
+      removeViewer = argv[++i];
+    else if (a == "--pair-auto")
+      ; // what every host here does: the code alone pairs. Older start-up files still say it
+    else if (a == "--share")
+      shared = forApp = true; // started by the Laminar app: codes show on its This PC page
+#ifdef FIXTURE
+    else if (a == "--reel" && i + 1 < argc) {
+      play = true;
+      height = std::stoul(argv[++i]);
+    } else if (a == "--window")
+      window = true;
+    else if (a == "--probe")
+      probe = true;
+    else if (a == "--quality")
+      quality = true;
+#endif
+    else
+      throw std::runtime_error("Usage: laminar.exe --bind LAN_IP:PORT "
+                               "[--pair] [--list-viewers | --remove-viewer ID] "
+                               "[--primary | --output N] [--no-audio] [--view-only] "
+                               "[--hevc] [--pair-auto] "
+                               "[--share] [--lan | --lan-public] [--page PORT] | --firewall | --stop | --pair-code");
+  }
+  // `--bind auto:PORT`, what the Laminar app starts: Tailscale's address when
+  // Tailscale runs, with --lan this network's too, and always this PC itself.
+  // The core follows them as they come and go (listen.rs), so none is needed yet.
+  const bool follows = listen.rfind("auto:", 0) == 0;
+  if (follows) listen = "127.0.0.1:" + listen.substr(5);
+  // The app keeps the one address an earlier host was set to. Once this PC no
+  // longer has it, Tailscale's is used, so moving the PC locks nobody out.
+  std::string kept;
+  if (auto colon = listen.rfind(':'); shared && !follows && colon != std::string::npos) {
+    IN_ADDR ip{};
+    std::string host = listen.substr(0, colon);
+    if (InetPtonA(AF_INET, host.c_str(), &ip) == 1 && ip.S_un.S_addr && ip.S_un.S_un_b.s_b1 != 127) {
+      kept = host;
+      listen = "127.0.0.1" + listen.substr(colon);
+    }
+  }
+  Settings s = {};
+  const char *file = extended && play ? "virtual-test.dpapi"
+                     : play           ? "test-lan.dpapi"
+                                      : "phone.dpapi";
+  // Open the log before anything can fail: under the logon task it is all that is ever seen.
+  if (!listViewers && !removeViewer && !play && live_reports(std::unique_ptr<Live, decltype(&live_free)>(live_new(1), live_free).get(), ".") < 1)
+    throw std::runtime_error("The log can't be opened");
+  if (!beside) vault(s, file, false);
+  if (listViewers || removeViewer) {
+    if (removeViewer) {
+      if (live_remove_viewer(&s, removeViewer) != 1) return 1;
+      vault(s, file, true);
+    }
+    char names[2048];
+    if (live_viewers(&s, names) != 1) return 1;
+    fputs(names, stdout);
+    return 0;
+  }
+  // A stop asked of an earlier host that had no session must not end this one's.
+  if (!beside) DeleteFileW(stopRequest().c_str());
+  // While waiting for a viewer nothing else looks for a stop request.
+  if (!beside) std::thread([] {
+    for (;;) {
+      Sleep(500);
+      if (idleWait && DeleteFileW(stopRequest().c_str())) {
+        fprintf(stderr, "Stop requested while waiting for a viewer\n");
+        ExitProcess(0);
+      }
+    }
+  }).detach();
+  // The same defaults as every host: control, sound and a display at the
+  // viewer's size, each with one way to turn it off. --control, --audio and
+  // --virtual are still accepted. Diagnostics choose for themselves.
+  if (!play && !probe) {
+    control = true;
+    audio = !noAudio;
+    extended = extended || (!primary && !outputSelected);
+  }
+  audio = audio && !noAudio;
+  control = control && !viewOnly;
+  if ((control && (play || probe)) ||
+      (extended && (primary || window || outputSelected || quality)) ||
+      (primary && window) ||
+      (window && !probe && !play) || (primary && play) || (probe && play) ||
+      (quality && (!play || height != 1080)) ||
+      (play && height != 1080 && height != 1440) ||
+      (!probe && listen.empty()))
+    throw std::runtime_error("Invalid options");
+  if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) &&
+      !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),
+                                    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+    throw std::runtime_error("Per-monitor DPI awareness required");
+  std::atexit(DesktopInput::shutdown);
+  ok(RoInitialize(RO_INIT_MULTITHREADED));
+  if (play || probe)
+    std::thread([] {
+      Sleep(60000);
+      ExitProcess(124);
+    }).detach();
+  if (!beside) {
+    idleWait = true; // it can be stopped while it waits for another host
+    ccd::recover();
+    idleWait = false;
+    SpeakerMute::recover();
+    DefaultInput::putBack();
+  }
+  // Keep diagnostic capture separate from paired desktop policy.
+  // No virtual display driver: share the real screen instead, and say so.
+  if (extended && !probe && !play && !openVirtualDisplay()) {
+    fprintf(stderr, "No virtual display driver: sharing this PC's screen\n");
+    extended = false;
+    primary = true;
+  }
+  const bool selectable = extended && !probe && !play;
+  bool virtualScreen = extended;
+#ifdef FIXTURE
+  if (extended && !selectable && !openVirtualDisplay()) {
+    virtualScreen = false;
+    fprintf(stderr, "No supported driver. Using physical primary display.\n");
+    primary = !play;
+    window = play; // Never expose the desktop in a physical reel trial.
+  }
+#endif
+  PhoneSession phone;
+  auto &session = phone.session;
+  auto &shepherd = phone.shepherd;
+  Display display(play, height, index, primary || virtualScreen);
+  if (display.refused)
+    askLater([] { return idleWait.load(); }, [] {
+      logged("The NVIDIA card encodes now, starting again\n");
+      ExitProcess(1);
+    });
+  std::unique_ptr<capture::Source> source;
+  HMONITOR monitor = nullptr;
+  // again: a new capture during a session, which may wait only briefly.
+  auto captureMonitor = [&](HMONITOR target, bool again = false) {
+    monitor = target;
+    source = std::make_unique<capture::Source>(monitor, nullptr, !session ? 0u : again ? 500u : 5000u);
+    source->configure(display);
+  };
+  if (!virtualScreen && !window && !play) {
+    DXGI_OUTPUT_DESC d = {};
+    if (!primary)
+      ok(display.output->GetDesc(&d));
+    captureMonitor(beside ? monitors::find(beside, true) : primary ? MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY) : d.Monitor);
+  }
+  auto grab = [&] { return source->next(display); };
+#ifdef FIXTURE
+  if (probe) {
+    Serving serving;
+    std::unique_ptr<DisplayAwake> awake;
+    if (virtualScreen) {
+      session = std::make_unique<ccd::Transaction>();
+      captureMonitor(session->attach(GUID{}, 1920, 1080, 60, false));
+    } else
+      awake = std::make_unique<DisplayAwake>();
+    if (audio) {
+      Loopback a(false);
+    }
+    DXGI_OUTPUT_DESC d = {};
+    if (monitor) {
+      MONITORINFO info{};
+      info.cbSize = sizeof(info);
+      if (!GetMonitorInfoW(monitor, &info))
+        throw std::runtime_error("test monitor");
+      d.DesktopCoordinates = info.rcMonitor;
+    } else {
+      ok(display.output->GetDesc(&d));
+    }
+    HWND patch = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC",
+                                 L"Laminar capture check", WS_POPUP | WS_VISIBLE,
+                                 d.DesktopCoordinates.left + 8, d.DesktopCoordinates.top + 8, 256,
+                                 128, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!patch)
+      throw std::runtime_error("test window");
+    if (window) {
+      source = std::make_unique<capture::Source>(nullptr, patch);
+      source->configure(display);
+    }
+    // Local diagnostics only. Never open a socket or persist pixels.
+    unsigned received = 0;
+    auto begin = live_clock();
+    for (int i = 0; i < 150 && !interrupted; i++) {
+      HDC dc = GetDC(patch);
+      RECT r = {0, 0, 256, 128};
+      FillRect(dc, &r, (HBRUSH)GetStockObject(DKGRAY_BRUSH));
+      r.left = (i * 3) % 240;
+      r.right = r.left + 16;
+      FillRect(dc, &r, (HBRUSH)GetStockObject(LTGRAY_BRUSH));
+      ReleaseDC(patch, dc);
+      if (grab()) {
+        if (!received && !window) {
+          std::vector<uint8_t> sample(display.w * display.h * 4 + 65536);
+          uint8_t qp;
+          VideoSettings options{};
+          options.max_qp = 48;
+          options.pts = live_clock();
+          options.hz = 60;
+          options.bps = 3240000;
+          options.reset = true;
+          options.generation = 1;
+          auto n = Display::encode(&display, display.w, display.h, av1, &options,
+                                   sample.data(), sample.size(), &qp);
+          if (!n || n > sample.size())
+            throw std::runtime_error("encoder probe");
+        }
+        ++received;
+      }
+      Sleep(15);
+    }
+    DestroyWindow(patch);
+    source.reset();
+    phone.disconnect();
+    fprintf(stderr, "Capture acquired %u frames in %.2f seconds\n", received,
+            (live_clock() - begin) * 1.e-9);
+    if (received)
+      return 0;
+    throw std::runtime_error("No desktop frame");
+  }
+  if (play)
+    display.load();
+#endif
+  s.width = display.w;
+  s.height = display.h;
+  s.scale = 1;
+  s.mirror = !virtualScreen;
+  bool first = !s.length;
+  std::unique_ptr<Live, decltype(&live_free)> live(live_new(1), live_free);
+  if (!play && live_reports(live.get(), ".") < 1)
+    throw std::runtime_error("The log can't be opened");
+  note("Encoder: %s\n", display.said.c_str());
+  // A virtual display can be drawn at 200%: a viewer that asks for 2x (a
+  // phone's sharp text) then sends its size in pixels and scale 2. The
+  // host's own screen is never scaled (scale arrives as 1 there).
+  if (virtualScreen && !play) live_desktop_scale(live.get(), 2);
+  av1 &= display.av1; // D3D12 codes HEVC only here
+  fprintf(stderr, control ? "Control enabled. Windows blocks elevated apps and UAC. "
+                          : "View only. ");
+  if (!listen.empty())
+    fprintf(stderr, "Listening %s\n", follows           ? "wherever this PC is reachable"
+                                       : kept.size() ? kept.c_str()
+                                                     : listen.c_str());
+  if (lanToo && !listen.empty())
+    live_listen_lan(live.get(), 1, lan::allow);
+  if (follows)
+    live_listen_tailnet(live.get(), 1);
+  if (kept.size() && live_listen_kept(live.get(), kept.c_str()) != 1)
+    throw std::runtime_error("--bind: not a private or Tailscale address");
+  std::unique_ptr<Advertisement> service;
+  if (!beside) service = std::make_unique<Advertisement>(live.get(), s, listen, kept, lanToo);
+  pairingsFile = file;
+  letsIn = control;
+  live_pairing(live.get(), beside ? +[](int32_t event, const char *, uint32_t) { return event ? 0 : 1; } : pairing, 1);
+  if (shared) {
+    if (!share::serve(live.get(), audio, page)) {
+      forApp = false; // the other one is fine
+      throw std::runtime_error("Sharing is already running");
+    }
+    remove(whyNot);
+    live_pairing(live.get(), [](int32_t e, const char *t, uint32_t sec) {
+      auto &sh = share::state();
+      if (e == 6) return sh.allowed() ? letIn(t) : 0;
+      return sh.pairing(e, t, sec);
+    },
+                 1);
+    share::state().micCheck = [] {
+      // Called on the pipe's thread.
+      (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+      return Cable::find() != nullptr;
+    };
+    share::state().mic = Cable::find() != nullptr;
+    share::state().display = virtualScreen;
+    if (lanToo && !listen.empty()) {
+      share::state().firewallCheck = [] { return lan::open(nullptr); };
+      share::state().watchFirewall();
+    }
+    share::state().removeNow = [] {
+      // The wait has its own copy of the list. A device that connects is
+      // checked against the file (live_settle_pairings) before it is served.
+      Settings onFile = {};
+      takeRemovals(onFile, true);
+    };
+    share::state().list(s, "");
+  }
+  if (showCode) live_show_code(live.get());
+  Adapter adapter{};
+  if (control) adapter.inject = WindowsIO::inject;
+  if (control && !beside) {
+    const char *why = "";
+    if (pads::connect(&why)) {
+      share::state().pads = true;
+      adapter.controller = WindowsIO::pad;
+      adapter.playing = [] { return playing(); };
+    } else {
+      fprintf(stderr, "Controllers unavailable: %s\n", why);
+      adapter.playing = [] { return false; };
+    }
+  }
+  if (!play) adapter.cursor = WindowsIO::report;
+  // A permission prompt takes the screen and input as the lock screen does:
+  // viewers show the computer as locked until someone answers it.
+  adapter.locked = [] { return locked() || asking(); };
+  adapter.asking = [] { return !locked() && asking(); };
+  DesktopInput::promptUp = askingNow;
+  adapter.surface = Display::encode;
+  live_adapter(live.get(), adapter);
+  if (control && !play && !probe && !beside)
+    live_apps({[](char *out, size_t size) { return apps::list(out, size); }, apps::show, apps::again, apps::back});
+  if (selectable || beside) live_monitors(monitors::tell);
+  if (beside) {
+    live_screens(live.get(), 2);
+    if (live_beside_serve(live.get(), &s, [] {
+          if (idleWait) ExitProcess(0);
+          interrupted = true;
+        }) < 0)
+      return 1;
+  } else {
+    live_recognizer(live.get(), nullptr);
+    if (selectable)
+      live_beside(control ? "--bind\n%at\n--beside\n%monitor" : "--bind\n%at\n--beside\n%monitor\n--view-only", [](Settings *s) {
+        try {
+          vault(*s, pairingsFile, false);
+          return true;
+        } catch (const std::exception &e) {
+          fprintf(stderr, "Pairings unreadable: %s\n", e.what());
+          return false;
+        }
+      });
+  }
+  // Devices removed on the app's This PC page. Forgotten at once, so they
+  // can't take over. Whether that took the connected viewer `id` along: by
+  // itself, or with the device that let it in. Its session ends then.
+  auto removedNow = [&](const std::string &id) {
+    if (!takeRemovals(s, false)) {
+      // Not written yet, but this one goes all the same.
+      auto &sh = share::state();
+      std::lock_guard l(sh.m);
+      return sh.removals.count(id) != 0;
+    }
+    live_pairings(live.get(), &s);
+    char names[2048] = {};
+    Settings copy = s;
+    return live_viewers(&copy, names) != 1 || ("\n" + std::string(names)).find("\n" + id) == std::string::npos;
+  };
+  Pairings pairings{file};
+  pairings.changed();
+  uint64_t pairingsChecked = 0;
+  std::string current; // the connected viewer's id, when sharing
+  // How long the display outlives a session that ended without the viewer
+  // leaving on purpose (live_left).
+  unsigned keep = 750;
+  auto waits = [&](bool now) {
+    std::lock_guard l(share::state().m);
+    share::state().waiting = now;
+  };
+  for (;;) {
+    waits(true);
+    // Those asked for as the last session ended.
+    if (shared) share::state().removeNow();
+    if (!beside) pairings.reload(s, nullptr);
+    const Settings before = s;
+    const char *address = listen.c_str();
+    auto negotiate = [&] {
+      if (selectable) {
+        s.phone_session = 1;
+        if (session) {
+          auto physical = session->primarySize();
+          s.width = physical.width;
+          s.height = physical.height;
+        } else {
+          s.width = GetSystemMetrics(SM_CXSCREEN);
+          s.height = GetSystemMetrics(SM_CYSCREEN);
+        }
+      }
+      bool cable = !play && !beside && Cable::find();
+      live_microphone(live.get(), cable ? 2 : 0);
+      if (shared) share::state().mic = cable;
+#ifndef FIXTURE
+      if (control && !play && !beside && live_clipboard(live.get(), nullptr) < 0) fprintf(stderr, "No clipboard\n");
+#endif
+      auto open = [&] { return live_open(live.get(), address, "", "", "", &s); };
+      // Waiting with nothing to put back: a stop request ends the host at
+      // once (the watcher thread), instead of restart.ps1 forcing it.
+      struct Idle {
+        Idle() { idleWait = true; }
+        ~Idle() { idleWait = false; }
+      };
+      if (!session) {
+        Idle idle;
+        return open();
+      }
+      // A kept display waits only so long: a resize KEEP_MS (a slow link may
+      // need more than a moment to dial again), a lost link or
+      // a takeover 20 s, even when the next accept blocks.
+      // A stop request meanwhile puts the display back and ends the host.
+      auto reconnect = std::async(std::launch::async, open);
+      auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(keep);
+      while (reconnect.wait_for(std::chrono::milliseconds(250)) != std::future_status::ready) {
+        if (DeleteFileW(stopRequest().c_str())) {
+          fprintf(stderr, "Stop requested while keeping the display: putting it back\n");
+          phone.disconnect();
+          ExitProcess(0);
+        }
+        if (std::chrono::steady_clock::now() >= until) {
+          phone.disconnect();
+          Idle idle;
+          return reconnect.get();
+        }
+      }
+      return reconnect.get();
+    };
+    while (negotiate() < 1) {
+      if (beside && !live_listening(live.get())) return 0; // nobody came
+      phone.disconnect();
+      if (!first && listen.empty())
+        return 1;
+      Sleep(500);
+    }
+    // live_open waited with its own copy of the list. Take removals saved
+    // meanwhile (--remove-viewer) before serving or saving: a removed viewer
+    // never connects, and a new pairing adds only itself to what is on file.
+    // A file that can't be read or a check that fails refuses this session:
+    // never carry on with the list from before the wait.
+    waits(false);
+    std::unique_lock one(listOnFile);
+    if (!beside) try {
+      Settings onFile = before;
+      onFile.length = 0;
+      vault(onFile, file, false);
+      if (live_settle_pairings(live.get(), &s, &onFile) < 1) throw std::runtime_error("settle failed");
+    } catch (const std::exception &e) {
+      fprintf(stderr, "Pairings unreadable after the wait, session refused: %s\n", e.what());
+      s = before;
+      live_close(live.get());
+      continue;
+    }
+    if (live_pairings(live.get(), &s) < 1) {
+      fprintf(stderr, "Refused a viewer removed while waiting\n");
+      live_end(live.get(), 3);
+      live_close(live.get());
+      continue;
+    }
+    if (!beside && live_new_pairing(live.get())) {
+      vault(s, file, true);
+      first = false;
+    }
+    one.unlock();
+    if (shared) {
+      // Removals made while no one was connected: the viewer that just
+      // authenticated is listed first; if it was removed, end it now.
+      auto &sh = share::state();
+      char names[2048] = {};
+      Settings copy = s;
+      std::string contact = live_viewers(&copy, names) == 1 ? std::string(names).substr(0, std::string(names).find('\n')) : "";
+      std::string id = contact.size() >= 18 ? contact.substr(0, 16) : "", who = contact.size() >= 18 ? contact.substr(18) : "";
+      current = id;
+      if (removedNow(id)) {
+        live_end(live.get(), 3);
+        live_close(live.get());
+        phone.disconnect();
+        sh.list(s, "");
+        continue;
+      }
+      sh.disconnect = false;
+      {
+        std::lock_guard l(sh.m);
+        sh.state = "streaming";
+        sh.viewer = who;
+        sh.controlling = control;
+        sh.stats = std::to_string(s.width) + "\u00d7" + std::to_string(s.height);
+      }
+      sh.list(s, who);
+    }
+    Serving serving;
+    std::unique_ptr<DisplayAwake> awake;
+    std::unique_ptr<Player> player;
+    unsigned movieW = 0, movieH = 0;
+    bool disconnected = false;
+    // While a permission prompt is up, Windows refuses display changes:
+    // end only this session, with a reason the viewer shows, and keep
+    // serving. The viewer dials again later.
+    auto refuseForPrompt = [&](const char *why) {
+      fprintf(stderr, "Session refused: %s while a permission prompt is up\n", why);
+      live_end(live.get(), 5);
+      live_close(live.get());
+      if (shared) {
+        auto &sh = share::state();
+        {
+          std::lock_guard l(sh.m);
+          sh.state = "ready";
+          sh.viewer.clear();
+          sh.stats.clear();
+        }
+        sh.list(s, "");
+      }
+    };
+    // A capture that won't start ends this session, not the host: the
+    // displays go back, the host keeps listening and the viewer dials again.
+    // (Windows can refuse a new display for over a second, 22 Dec 2026.)
+    try {
+    if (selectable && !s.phone_session) {
+      phone.disconnect();
+      display.hz = 60;
+      char wanted[256] = {};
+      live_showing(live.get(), wanted);
+      captureMonitor(beside ? monitors::find(beside, true) : monitors::find(wanted));
+      MONITORINFO at{sizeof(at), {}, {}, 0};
+      if (GetMonitorInfoW(monitor, &at))
+        fprintf(stderr, "Showing this PC's monitor at %ld,%ld\n", at.rcMonitor.left, at.rcMonitor.top);
+      if (display.w != s.width || display.h != s.height)
+        throw std::runtime_error("The monitor changed during negotiation");
+    } else if (virtualScreen && session &&
+               session->isolation() != (selectable && s.phone_session == 2)) {
+      // A kept display can't switch between alone and beside the real
+      // monitors: put everything back, then start again.
+      phone.disconnect();
+      monitors::hold(true);
+      session = std::make_unique<ccd::Transaction>();
+    } else if (virtualScreen && !session) {
+      monitors::hold(true);
+      session = std::make_unique<ccd::Transaction>();
+    }
+    live_surface(live.get(), &display, av1, &movieW, &movieH);
+    if (session && asking()) {
+      refuseForPrompt("before attaching");
+      phone.disconnect();
+      continue;
+    }
+    if (session) {
+      const int game = live_game(live.get(), -1);
+      display.hz = game == 120 ? 120 : 60;
+      // The virtual screen refreshes at 240 while we send 60 to a desktop viewer: what answers a
+      // key or the mouse is drawn after 4 ms at most, not 17. And a 60 a second film in a browser
+      // on a 60 Hz screen loses a picture whenever it slips past a refresh
+      // (558 of 600 drawn on the Windows PC, 598 at 120). A game asked at 60 keeps a 60 Hz screen, so its
+      // vertical sync draws no pictures that nobody sees. LAMINAR_SCREEN_HZ sets it by hand.
+      const char *asked = getenv("LAMINAR_SCREEN_HZ");
+      // A full-screen game already in front keeps the viewer's rate too. Only checked as the
+      // session begins: a game started later runs on the faster screen.
+      const bool full = fullScreen();
+      // Tried on the Windows PC at 3440x1440: film page 600 of 600 drawn (558 at 60 Hz).
+      display.screenHz = std::max(display.hz, asked && atoi(asked) >= 30 ? unsigned(atoi(asked))
+                                  : game || full ? 60u : 240u);
+      note("Screen at %u Hz for a stream at %u%s\n", display.screenHz, display.hz, full ? " (a full-screen program is in front)" : "");
+      // Don't stall ICE and clock sync while Windows enumerates the
+      // new display. Initialize NVENC at the first measured rate.
+      auto attach = std::async(std::launch::async, [&] {
+        GUID guid{};
+        // The rate it's made with: with a full-screen program in front, another display.
+        if (live_display_id(&s, display.screenHz, reinterpret_cast<uint8_t *>(&guid)) != 1)
+          throw std::runtime_error("Missing paired display identity");
+        return session->attach(guid, s.width, s.height, display.screenHz, !play, selectable && s.phone_session == 2);
+      });
+      auto warm = std::async(std::launch::async, [&] {
+        display.w = s.width;
+        display.h = s.height;
+        display.frame = display.texture(display.w, display.h);
+      });
+      auto pending = [](auto &job) {
+        return job.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready;
+      };
+      while (!interrupted && (pending(attach) || pending(warm))) {
+        if (live_step(live.get()) < 0) {
+          disconnected = true;
+          break;
+        }
+      }
+      warm.get();
+      HMONITOR attachedMonitor = nullptr;
+      try {
+        attachedMonitor = attach.get();
+      } catch (const std::exception &e) {
+        if (!asking())
+          throw;
+        fprintf(stderr, "Attach failed: %s\n", e.what());
+        refuseForPrompt("attach failed");
+        phone.disconnect();
+        continue;
+      }
+      // Windows may refuse the new display's capture for seconds. The wait goes on
+      // beside the session, as attach does: a viewer that hears nothing for 5 s
+      // takes the host for gone and dials again (23 Dec 2026, a Mac viewer to
+      // the Windows PC: two dials, the monitors dark for one that had left).
+      // The display is looked up anew at every try. Once the viewer has left, 5 s are enough:
+      // the monitors are dark meanwhile.
+      std::atomic<bool> gone = false;
+      const auto waiting = GetTickCount64();
+      auto itemJob = std::async(std::launch::async, [&, attachedMonitor] {
+        return std::make_unique<capture::Source>(
+            attachedMonitor, nullptr, 15000u,
+            [&] {
+              if (gone && GetTickCount64() - waiting > 5000)
+                throw std::runtime_error("the viewer left while Windows refused the capture");
+              session->stayAlone();
+              return session->monitorNow();
+            },
+            ABI::Windows::Graphics::SizeInt32{int(s.width), int(s.height)});
+      });
+      while (!interrupted && !disconnected && pending(itemJob)) {
+        if (live_step(live.get()) < 0)
+          disconnected = true;
+      }
+      gone = true; // or the item is there
+      source = itemJob.get();
+      monitor = source->monitor;
+      source->configure(display);
+      // Ours alone: 200% for a dense viewer, else 100%, since Windows
+      // remembers a display's scaling by its identity. A Mac sends its size
+      // in pixels with scale 2, a phone its points doubled (Hello::scaled):
+      // both see text as large as on their own desktop, as the Mac and Linux
+      // hosts draw it. The display goes with the session; this PC's own
+      // monitors are never scaled.
+      {
+        unsigned want = s.scale >= 2 ? 200 : 100;
+        unsigned got = scale::get(monitor);
+        if (got != want)
+          got = scale::set(monitor, want);
+        if (!got)
+          fprintf(stderr, "Could not set the virtual display's scaling\n");
+        else
+          note(got == want ? "Virtual display at %u%%\n" : "Virtual display at %u%%, the most Windows allows at this size\n", got);
+      }
+      if (selectable) {
+        if (shepherd)
+          shepherd->resized(monitor);
+        else
+          shepherd = std::make_unique<Shepherd>(monitor, *session);
+      }
+      if (display.w != s.width || display.h != s.height)
+        throw std::runtime_error("WGC and negotiated display sizes differ");
+    } else if (!play || window) {
+      if (!source && !window)
+        captureMonitor(monitor);
+      awake = std::make_unique<DisplayAwake>();
+    }
+    } catch (const std::exception &e) {
+      if (play || !(virtualScreen || !listen.empty()))
+        throw;
+      logged("Session ended: the capture didn't start: %s\n", e.what());
+      live_end(live.get(), 5);
+      live_close(live.get());
+      source.reset();
+      display.encoder.reset();
+      display.d3d12.reset();
+      display.software.reset();
+      phone.disconnect();
+      if (shared) {
+        auto &sh = share::state();
+        {
+          std::lock_guard l(sh.m);
+          sh.state = "ready";
+          sh.viewer.clear();
+          sh.stats.clear();
+        }
+        sh.list(s, "");
+      }
+      continue;
+    }
+    if (quality && live_quality(live.get(), "source.bin") < 1)
+      return 1;
+    std::unique_ptr<Loopback> sound;
+    std::unique_ptr<Cable> mic;
+    std::unique_ptr<Listeners> apps;
+    DefaultInput defaults;
+    std::unique_ptr<SpeakerMute> mute;
+    std::unique_ptr<ccd::Guard> pointerGuard;
+    std::unique_ptr<DesktopInput> input;
+    pads::Pads controllers;
+    uint64_t start = 0, next = 0;
+    unsigned count = 0, captured = 0;
+    display.pending = false; // the last session's picture
+    uint64_t phase = 0;
+    Cursor cursor;
+    Boost boost(display);
+    bool reelFinished = false;
+    WindowsIO io;
+    io.running = [&] {
+      if (interrupted || disconnected) return false;
+      // The viewer is told why, so it doesn't dial straight back.
+      if (share::state().disconnect.exchange(false)) {
+        live_end(live.get(), 2);
+        return false;
+      }
+      if (shared && removedNow(current)) {
+        live_end(live.get(), 3);
+        return false;
+      }
+      if (session) session->check(), session->stayAlone();
+      if (shepherd) shepherd->pump();
+      apps::pump(shepherd.get(), monitor);
+      return true;
+    };
+    auto heard = [&] { return shared ? share::state().audio.load() : audio; };
+    uint64_t soundAgain = 0; // when to try the speakers next, after they couldn't be opened
+    auto startSound = [&] {
+      try {
+        sound = std::make_unique<Loopback>(play);
+      } catch (const std::exception &e) {
+        // No speakers, or they can't be opened: the session goes on without sound.
+        if (!soundAgain) fprintf(stderr, "No sound: %s. Trying again every 5 s\n", e.what());
+        soundAgain = live_clock() + 5000000000ull;
+        return;
+      }
+      soundAgain = 0;
+      // By default the session is heard only on the viewer: mute the
+      // speakers here until it ends, unless the viewer asked to keep them.
+      if (!play && live_speakers(live.get(), -1) == 0)
+        mute = std::make_unique<SpeakerMute>();
+    };
+    io.ready = [&] {
+      if (control) {
+        if (!session && !beside)
+          pointerGuard = std::make_unique<ccd::Guard>(true);
+        input = std::make_unique<DesktopInput>(monitor);
+      }
+      if (heard()) startSound();
+      if (live_microphone(live.get(), -1)) mic = std::make_unique<Cable>();
+      if (live_mic_use(live.get(), -1) >= 0) apps = std::make_unique<Listeners>();
+      if (session && play) {
+        player = std::make_unique<Player>(display, monitor);
+        source->start(display.device.Get());
+      } else if (window) {
+        player = std::make_unique<Player>(display);
+        source = std::make_unique<capture::Source>(nullptr, player->window);
+        if (source->size.Width != int(display.w) || source->size.Height != int(display.h))
+          throw std::runtime_error("test window geometry");
+        source->start(display.device.Get());
+      }
+      start = next = live_clock();
+      boost.touched(start);
+      return bool(input);
+    };
+    io.input = [&](Action action) {
+      if (interrupted || !input) return false;
+      if (action.kind == 10) {
+        if (shepherd) shepherd->active();
+        return false;
+      }
+      if (!input->apply(action)) return false;
+      boost.touched(live_clock());
+      if (source) {
+        bool stroke = action.kind == 8 || (action.kind == 1 && (action.x || action.y));
+        source->tail.input(action.kind, live_clock(), stroke && input->dragging());
+      }
+      if (action.kind == 1 || action.kind == 8) input->report(live.get());
+      return true;
+    };
+    io.controller = [&](Pad p) {
+      controllers.sample(p);
+      return true;
+    };
+    io.cursor = [&](bool position) {
+      cursor.report(live.get(), monitor, position, input.get());
+      return true;
+    };
+    io.service = [&](uint64_t now) {
+      boost.pump(now);
+      if (now - pairingsChecked > 1000000000ull) {
+        pairingsChecked = now;
+        if (!beside) pairings.reload(s, live.get());
+        if (!beside && DeleteFileW(stopRequest().c_str())) {
+          fprintf(stderr, "Stop requested: ending the session as restarting\n");
+          interrupted = true;
+          return -1;
+        }
+      }
+      controllers.service([&](Feel f) { deliver(live.get(), f); });
+      if (!heard()) {
+        if (sound) mute.reset(), sound.reset();
+        soundAgain = 0;
+      } else if (!sound && now >= soundAgain) startSound();
+      if (sound)
+        sound->pump(live.get());
+      if (mic) mic->pump(live.get());
+      if (apps) live_mic_use(live.get(), apps->on);
+      if (mic) defaults.follow(live_mic_wanted(live.get()) == 1);
+      if (player && grab()) {
+        display.submit(live.get(), source->stamp, -2, count <= 90);
+        captured++;
+      }
+      display.check(live.get());
+      if (now >= next) {
+        if (play) {
+          if (count < 450) {
+            // Pre-roll under a separate scene so signalling, clock sync,
+            // first paint and codec initialization precede the scored reel.
+            if (player)
+              player->present(display, (count + 270) % 360);
+            else
+              display.submit(live.get(), now, (count + 270) % 360, count < 90);
+            ++count;
+            next = start + count * 1000000000ull / 60;
+          } else if (now - start > 9000000000ull) {
+            reelFinished = true;
+            return -1;
+          }
+        } else if (display.waiting(now, 1000000000ull / display.hz)) {
+          // An encode is running: look again in a moment. The picture taken then is the newest,
+          // and the card copies none that would wait behind it.
+          next = now + 1000000;
+        } else {
+          if (grab()) {
+            bool changed = display.submit(live.get(), source->stamp, -1);
+            source->picked(changed);
+            count++;
+            const auto interval = 1000000000ull / display.hz;
+            if (phase == 0)
+              phase = start;
+            // After a quick second look, now can still be before phase.
+            if (now >= phase)
+              phase += ((now - phase) / interval + 1) * interval;
+            // A screen faster than the stream: the next look comes one interval after this
+            // picture was drawn, so what we take is a fresh refresh, not one up to 8 ms old.
+            // But hardly sooner than an interval after this look: a game at 80 on a screen at 240
+            // would otherwise have each of its pictures sent.
+            if (display.screenHz > display.hz && source->stamp + interval > now)
+              phase = std::max(source->stamp + interval + 500000, now + interval - 500000);
+            // Nothing new in it: look again soon, so the real answer to an input doesn't wait.
+            next = changed ? phase : now + 1000000;
+          } else {
+            if (!count && now - start > 5000000000ull)
+              throw std::runtime_error(
+                  "No frames. Check display power and try --primary");
+            // Windows closed the monitor's capture item: a new one for it.
+            if (source->lost && monitor) {
+              note("Capture started again on the same monitor\n");
+              unsigned w = display.w, h = display.h;
+              captureMonitor(monitor, true);
+              // Session and encoder keep the size they began with.
+              if (display.w != w || display.h != h)
+                throw std::runtime_error("Capture size changed, reconnect");
+            }
+            next = now + 1000000;
+          }
+        }
+      }
+      return !play && next > now + 800000 ? 1000 : 0;
+    };
+    // Whatever a session's capture or encoder throws ends that session,
+    // not the host: it keeps listening and the viewer dials again.
+    try {
+      io.run(live.get());
+    } catch (const std::exception &e) {
+      if (play)
+        throw;
+      logged("Session ended: %s\n", e.what());
+      live_end(live.get(), 5);
+    }
+    mute.reset();
+    input.reset();
+    pointerGuard.reset();
+    if (player) {
+      note("presented %u frames\n", count);
+      count = captured;
+    }
+    note("submitted %u frames\n", count);
+    bool resizing = shepherd && !interrupted && live_reconfigure(live.get());
+    // The viewer left on purpose (1): everything goes back at once. A lost
+    // link (0) or a takeover (2) keeps the display, so a quick reconnect or
+    // the new viewer moves nothing but its size. Same on every host.
+    int left = live_left(live.get());
+    // Ctrl-C or a stop request (an install or restart): the viewer dials
+    // again at once instead of waiting out its timeout.
+    // A further monitor ends with the first one.
+    if (interrupted) live_end(live.get(), beside ? 2 : 4);
+    live_close(live.get());
+    // Save the rate onto the list as it is on file now: our copy may still
+    // hold a viewer removed during the session.
+    if (!beside) {
+      Settings onFile = s;
+      onFile.length = 0;
+      std::lock_guard one(listOnFile);
+      try {
+        vault(onFile, file, false);
+        if (onFile.length) {
+          s = onFile;
+          if (live_save_rate(live.get(), &s) == 1) vault(s, file, true);
+        }
+      } catch (const std::exception &e) {
+        fprintf(stderr, "Pairings unreadable, rate not saved: %s\n", e.what());
+      }
+    }
+    bool done = (!virtualScreen && listen.empty()) || reelFinished || interrupted;
+    // Hinge, orientation and game-rate changes are authenticated reconnects.
+    // Preserve the Rust session inventory, releasing all per-mode resources.
+    source.reset();
+    player.reset();
+    display.encoder.reset();
+    display.d3d12.reset();
+    display.software.reset();
+    // A lost viewer is waited for KEEP_MS from its last sign of life, not
+    // from when the session noticed.
+    uint64_t silent = live_silent_ms(live.get());
+    unsigned wait = left == 0 ? unsigned(silent < KEEP_MS ? KEEP_MS - silent : 0) : KEEP_MS;
+    bool kept = session && !interrupted && !done && (resizing || (left != 1 && wait >= 1000));
+    if (kept) {
+      keep = resizing ? KEEP_MS : wait;
+      if (shepherd) shepherd->beforeDisplayChange();
+      fprintf(stderr, "Keeping the display for %u ms (%s)\n", keep,
+              resizing ? "resize" : left == 2 ? "takeover" : "link lost");
+    } else
+      phone.disconnect();
+    if (shared) {
+      auto &sh = share::state();
+      {
+        std::lock_guard l(sh.m);
+        sh.state = "ready";
+        sh.viewer.clear();
+        sh.stats.clear();
+      }
+      sh.list(s, "");
+    }
+    if (done)
+      return count || interrupted ? 0 : 1;
+  }
+} catch (const std::exception &e) {
+  // Under the logon task stderr goes nowhere: the log keeps it too.
+  logged("Fatal: %s\n", e.what());
+  if (forApp)
+    if (FILE *f = fopen(whyNot, "w")) {
+      fputs(e.what(), f);
+      fclose(f);
+    }
+  return 1;
+}
