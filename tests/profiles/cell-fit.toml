@@ -1,0 +1,51 @@
+# Slow LTE. 59 ms unloaded RTT rounded to 60 ms. The downlink
+# cycles through ~1.4 Mbps on average over the 10 s reel, then
+# settles at that rate. Count the tunnel against that budget.
+# Variation, loss and holds are stress assumptions.
+# Rates in bits/s. Loss in ppm, mean_burst_ms = 0 selects random loss.
+# Each optional stage is either an inline table or explicitly disabled.
+inject_p0 = true
+strict_priority = false
+
+[down]
+rate_bps = 1400000
+wireguard = true
+delay_ms = 30
+queue_ms = 55
+loss = {ppm=5000, mean_burst_ms=0}
+steps = [
+  {at_ms=1800, rate_bps=950000},
+  {at_ms=2900, rate_bps=1850000},
+  {at_ms=4000, rate_bps=1400000},
+  {at_ms=6200, rate_bps=800000},
+  {at_ms=7000, rate_bps=1800000},
+  {at_ms=8200, rate_bps=1400000},
+]
+outage_mode = "hold"
+outages = [{start_ms=3300,end_ms=3340},{start_ms=7100,end_ms=7140}]
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = {period_ms=14, duty=30}
+trace = false
+policer = false
+path_change = false
+cross = false
+
+[up]
+rate_bps = 28000000
+wireguard = true
+delay_ms = 30
+queue_ms = 55
+loss = {ppm=5000, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = {period_ms=14, duty=30}
+trace = false
+policer = false
+path_change = false
+cross = false

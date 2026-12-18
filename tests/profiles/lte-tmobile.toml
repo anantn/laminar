@@ -1,0 +1,41 @@
+# Fetch the paired opportunity traces with python3 tests/harness/cellular.py
+# Rates in bits/s. Loss in ppm, mean_burst_ms = 0 selects random loss.
+# Each optional stage is either an inline table or explicitly disabled.
+inject_p0 = true
+strict_priority = false
+
+[down]
+rate_bps = 10000000
+wireguard = true
+delay_ms = 40
+queue_ms = 100
+loss = {ppm=2000, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = false
+trace = {file="../../out/cellular/TMobile-LTE-short.down"}
+policer = false
+path_change = false
+cross = false
+
+[up]
+rate_bps = 3000000
+wireguard = true
+delay_ms = 40
+queue_ms = 100
+loss = {ppm=2000, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = false
+trace = {file="../../out/cellular/TMobile-LTE-short.up"}
+policer = false
+path_change = false
+cross = false
