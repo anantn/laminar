@@ -1,0 +1,1524 @@
+//! One SDL window for the computer list, pairing and the session.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[macro_use]
+extern crate laminar_live;
+mod base;
+mod bridge;
+mod past;
+mod sessions;
+#[cfg(any(not(target_vendor = "apple"), test))]
+mod coverage;
+#[cfg(not(any(windows, target_vendor = "apple")))]
+mod decode;
+mod flowmark;
+#[cfg(not(target_vendor = "apple"))]
+mod gpu;
+/// Present, counting it where the display's own count is read back.
+fn present(c: &mut sdl3::render::WindowCanvas) -> bool {
+    if let Some(out) = OVER.get() {
+        let _ = c.read_pixels(None).and_then(|s| s.save_bmp(out));
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    return gpu::present(c);
+    #[cfg(target_vendor = "apple")]
+    c.present()
+}
+mod hud;
+mod input;
+mod locked;
+mod mic;
+mod options;
+mod panel;
+mod shell;
+mod stream;
+#[cfg(any(target_os = "linux", all(unix, test)))]
+mod trackpad;
+#[cfg(any(windows, target_os = "linux", test))]
+mod turns;
+mod ui;
+#[cfg(windows)]
+mod windows;
+
+use anyhow::{Result, ensure};
+use laminar_live::viewer::Viewer;
+use sdl3::{
+    event::{Event, WindowEvent},
+    keyboard::Keycode as Key,
+    render::FRect,
+    render::WindowCanvas,
+};
+use std::{
+    cell::RefCell,
+    ffi::{CStr, c_char},
+    fs,
+    io::ErrorKind,
+    time::Duration,
+};
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
+struct Computer {
+    address: String,
+    name: String,
+    saved: Vec<u8>,
+}
+
+/// The code to type on the computer.
+struct Code {
+    digits: String,
+    until: std::time::Instant,
+    /// The one before it was typed wrong.
+    again: bool,
+    /// The commands for SSH show, and the one just copied.
+    ssh: bool,
+    copied: Option<usize>,
+    /// Cancel, Pair over SSH, then Copy for each command, where they were drawn.
+    buttons: Vec<FRect>,
+}
+
+struct App {
+    sdl: sdl3::Sdl,
+    canvas: WindowCanvas,
+    events: sdl3::EventPump,
+    pads: input::Pads,
+    /// While a computer is shown.
+    #[cfg(target_os = "linux")]
+    trackpad: Option<trackpad::Trackpad>,
+    #[cfg(target_os = "linux")]
+    news: input::News,
+    /// While streaming: a dial again beside a silent or stuck session (the
+    /// core's viewer::Redial, the same rule on every viewer), and a session
+    /// it connected, which the next pass streams instead.
+    redial: Option<laminar_live::viewer::Redial<(laminar_live::viewer::Dialed, Vec<u8>)>>,
+    switch: Option<std::sync::mpsc::Receiver<Result<(laminar_live::viewer::Dialed, Vec<u8>)>>>,
+    quit: bool,
+    /// Files dropped on the window, and whether the host got the click.
+    dropped: (Vec<std::path::PathBuf>, bool),
+    /// The click that goes before them, last event first.
+    drop_click: Vec<Event>,
+    #[cfg(windows)]
+    placement: windows::Placement,
+    /// Ctrl as Command on Mac hosts, once chosen (`input::mac_keys`). Windows
+    /// keeps it with the window's placement.
+    #[cfg(not(windows))]
+    keys: Keys,
+    v1_host: String,
+    /// The address being dialled, for plain words when it can't be reached.
+    v1_address: String,
+    v1_toasted: bool,
+    /// A line to show when the next stream starts.
+    v1_notice: Option<String>,
+    /// When the link went quiet; Lost after 10 s.
+    v1_since: Option<std::time::Instant>,
+    /// The computer didn't answer and was sent the packet that wakes it.
+    v1_waking: bool,
+    /// Whether a computer that is lost only waits for someone to sign in.
+    v1_look: Option<locked::Look>,
+    /// Someone signed in from here: its host starts within this time.
+    v1_signed: Option<std::time::Instant>,
+    /// Pair again was pressed on a forgotten computer's Lost sheet: the list
+    /// opens its pairing screen.
+    v1_pair_again: bool,
+    /// Pairing words are on screen while the connect runs.
+    v1_showing_words: bool,
+    /// The code this device shows while it pairs.
+    v1_code: Option<Code>,
+    /// The person left the code: Some(true) to type the computer's own.
+    v1_left: bool,
+    /// The last picture before a stall: pixels, width, height, pitch, format.
+    frozen: Option<(Vec<u8>, u32, u32, u32, sdl3::pixels::PixelFormat)>,
+    /// Open only while the microphone is on or dictating.
+    mic: Option<mic::Mic>,
+    /// The microphone goes to the host's apps. Survives a resize or reconnect,
+    /// off when the session ends. Kept for a computer that says when its apps
+    /// listen: there the microphone is open only while one does.
+    voice: bool,
+}
+
+/// The picture `over_shot` makes, saved as it is presented.
+static OVER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// --ui-over=NAME: what stands over the picture, or in place of it, while a
+/// session starts, is in trouble or has ended.
+fn over_shot(app: &mut App, what: &str, out: &str) -> Result<()> {
+    let _ = OVER.set(out.into());
+    (app.v1_host, app.v1_address) = ("Workshop".into(), "workshop.local:49761".into()); // English
+    let first = ["wait", "waking", "unreachable", "words", "code", "code-again", "code-ssh"].contains(&what);
+    if !first
+        && let Ok(bg) = std::env::var("LAMINAR_BAR_BG")
+        && let Ok(s) = sdl3::surface::Surface::load_bmp(bg)
+        && let Ok(s) = s.convert_format(sdl3::pixels::PixelFormat::ARGB8888)
+    {
+        app.frozen = Some((s.with_lock(<[u8]>::to_vec), s.width(), s.height(), s.pitch(), sdl3::pixels::PixelFormat::ARGB8888));
+    }
+    app.v1_waking = what == "waking";
+    let ago = if ["lost", "unreachable"].contains(&what) { 90 } else { 3 };
+    app.v1_since = std::time::Instant::now().checked_sub(Duration::from_secs(ago));
+    let cause = match what {
+        "taken" => laminar_live::TAKEN_OVER,
+        "ended" => laminar_live::DISCONNECTED,
+        "removed" => laminar_live::REMOVED,
+        "busy" => laminar_live::BUSY,
+        _ => "timed out",
+    };
+    if let Some(kind) = what.strip_prefix("code") {
+        let until = std::time::Instant::now() + Duration::from_secs(178);
+        app.v1_code = Some(Code { digits: "4827".into(), until, again: kind == "-again", ssh: kind == "-ssh", copied: None, buttons: vec![] });
+        return app.v1_show_code();
+    }
+    if what == "words" {
+        return app.v1_words("oak snow train star sea wave");
+    }
+    if ["taken", "ended", "removed", "busy", "away"].contains(&what) {
+        let creator = app.canvas.texture_creator();
+        let mut p = ui::Painter::new(&creator, ui_scale(app.canvas.window()));
+        let (w, h) = app.v1_frame(&mut p)?;
+        hud::lost(&mut app.canvas, &mut p, w, h, &app.v1_host, &app.v1_address, cause, true, what == "away")?;
+        ensure!(present(&mut app.canvas), "SDL present failed");
+        return Ok(());
+    }
+    app.v1_connecting(!first, cause)
+}
+
+fn bar_shot(app: &mut App, out: &str) -> Result<()> {
+    if let Some(what) = std::env::args().find_map(|a| a.strip_prefix("--ui-over=").map(str::to_owned)) {
+        return over_shot(app, &what, out);
+    }
+    let bg = std::env::var("LAMINAR_BAR_BG").ok();
+    let creator = app.canvas.texture_creator();
+    let picture = bg
+        .and_then(|b| sdl3::surface::Surface::load_bmp(b).ok())
+        .and_then(|s| creator.create_texture_from_surface(&s).ok());
+    let mut p = ui::Painter::new(&creator, ui_scale(app.canvas.window()));
+    let mut hud = hud::Hud::new();
+    // The computer every viewer's pictures show.
+    *shell::CURRENT.lock().unwrap() = "workshop:49761".into();
+    shell::called("workshop:49761", "Workshop"); // English
+    // --ui-mic-none: that computer has no use for one.
+    hud.mic = (!std::env::args().any(|a| a == "--ui-mic-none")).then(|| std::env::args().any(|a| a == "--ui-mic-on"));
+    hud.mic_waits = std::env::args().any(|a| a == "--ui-mic-waits");
+    hud.dictating = std::env::args().find_map(|a| a.strip_prefix("--ui-dictate=").map(|v| v == "on"));
+    // As a Windows PC, or one of the other two.
+    let mac = std::env::args().any(|a| a == "--ui-mac");
+    hud.there(&shell::bar_of(&shell::settings(), "workshop:49761"), (mac, !mac && !std::env::args().any(|a| a == "--ui-linux")));
+    hud.toast_until = if std::env::args().any(|a| a == "--ui-toast") { 9. } else { 0. };
+    let (pw, ph) = app.canvas.output_size()?;
+    let (w, h) = (pw as f32 / p.k, ph as f32 / p.k);
+    // --ui-stream=WxH: a picture of that shape, fitted as the stream fits it,
+    // instead of filling the window.
+    let place = std::env::args().find_map(|a| {
+        let (sw, sh) = a.strip_prefix("--ui-stream=")?.split_once('x')?;
+        let (sw, sh): (f32, f32) = (sw.parse().ok()?, sh.parse().ok()?);
+        let k = (pw as f32 / sw).min(ph as f32 / sh);
+        let (dw, dh) = (sw * k, sh * k);
+        Some(sdl3::render::FRect::new((pw as f32 - dw) / 2., (ph as f32 - dh) / 2., dw, dh))
+    });
+    for i in 1..=60 {
+        hud.frame(i as f64 / 60.);
+    }
+    // --ui-ring=X,Y: the menu there, or in the middle; --ui-lit=N.
+    if !std::env::args().any(|a| a == "--ui-closed") {
+        let at = std::env::args().find_map(|a| {
+            let (x, y) = a.strip_prefix("--ui-ring=")?.split_once(',')?;
+            Some((x.parse().ok()?, y.parse().ok()?))
+        });
+        hud.call(at, (w, h), std::env::args().any(|a| a == "--ui-pad"), 0.);
+        if let Some(i) = std::env::args().find_map(|a| a.strip_prefix("--ui-lit=")?.parse().ok()) {
+            hud.light(i);
+        }
+    }
+    // --ui-hover=X,Y: the pointer there.
+    for a in std::env::args() {
+        if let Some((x, y)) = a.strip_prefix("--ui-hover=").and_then(|xy| xy.split_once(',')) {
+            let (x, y) = (x.parse().unwrap_or(0.), y.parse().unwrap_or(0.));
+            let e = sdl3::event::Event::MouseMotion {
+                timestamp: 0, window_id: 0, which: 0, mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
+                x: x * p.k, y: y * p.k, xrel: 0., yrel: 0.,
+            };
+            hud.event(&e, p.k, w, h);
+        }
+    }
+    // As in a session that shows one of the example computer's monitors.
+    let set = shell::settings();
+    if let Some((address, all)) = set.monitors.iter().next() {
+        let shown = shell::monitor(&set, address);
+        shell::can_show(&all.iter().filter(|m| m.id != shown).cloned().collect::<Vec<_>>());
+        shell::pretend(std::env::args().filter_map(|a| a.strip_prefix("--ui-open=")?.parse().ok()).next().unwrap_or(0));
+    }
+    // --ui-locked=asks|locked|says|prompt|again|signin, and the PC's own
+    // screen as a JPEG for the last three.
+    let mut locked = locked::Locked::new(&creator, "gamepc:49761", "gamepc");
+    if let Some(what) = std::env::args().find_map(|a| a.strip_prefix("--ui-locked=").map(str::to_owned)) {
+        locked.example(&what, std::env::args().find_map(|a| a.strip_prefix("--ui-locked-picture=").map(str::to_owned)))?;
+    }
+    for pass in 0..3 {
+        let now = 1.0 + 1.5 * pass as f64;
+        app.canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
+        app.canvas.clear();
+        if let Some(t) = &picture {
+            app.canvas.copy(t, None, place)?;
+        } else if let Some(r) = place {
+            app.canvas.set_draw_color(sdl3::pixels::Color::RGB(58, 64, 78));
+            app.canvas.fill_rect(r)?;
+        }
+        // LAMINAR_BAR_RTT: the delay the link goes to after a good start,
+        // and the mark with it.
+        let rtt = std::env::var("LAMINAR_BAR_RTT").ok().filter(|_| pass > 0).and_then(|r| r.parse().ok()).unwrap_or(9.);
+        hud.link(now, (rtt, 1 + pass as u64, if rtt > 200. { 0 } else { 2 - u8::from(rtt > 100.) }));
+        // The same example as every viewer's pictures; --ui-widest: the
+        // widest numbers, beside a long name.
+        let widest = std::env::args().find_map(|a| a.strip_prefix("--ui-widest=").map(str::to_owned));
+        hud.example(if widest.is_some() { (100.0, 120) } else { (3.1, 0) });
+        let rtt = if widest.is_some() { 125. } else { rtt };
+        // --ui-note=WORDS: the small line of a locked or view-only computer.
+        if let Some(words) = std::env::args().find_map(|a| a.strip_prefix("--ui-note=").map(str::to_owned)) {
+            hud::note(&mut app.canvas, &mut p, w, 16., &words, ui::MIST, false)?;
+        }
+        hud.draw(&mut app.canvas, &mut p, now, widest.as_deref().unwrap_or("Workshop"), rtt)?; // English
+        // --ui-say=WORDS: a short notice over the picture.
+        if let Some(words) = std::env::args().find_map(|a| a.strip_prefix("--ui-say=").map(str::to_owned)) {
+            hud.say(words);
+        }
+        // --ui-copying=WORDS: a file on its way.
+        if let Some(words) = std::env::args().find_map(|a| a.strip_prefix("--ui-copying=").map(str::to_owned)) {
+            hud.copying = Some(words);
+        }
+        if locked.open {
+            locked.draw(&mut app.canvas, &mut p, (w, h))?;
+        } else {
+            locked.notice(&mut app.canvas, &mut p, (w, h), hud.bar_rect)?;
+        }
+        if pass == 0 && std::env::args().any(|a| a == "--ui-more") {
+            hud.open_more(std::env::args().find_map(|a| a.strip_prefix("--ui-list=").map(str::to_owned)).as_deref());
+        }
+    }
+    eprintln!("frosted glass: {} us", p.frost_us);
+    app.canvas.read_pixels(None)?.save_bmp(out)?;
+    Ok(())
+}
+
+impl App {
+    /// The window hears no motion during a drag. The host gets the files after
+    /// this click, and pastes them there.
+    fn click_where_dropped(&mut self) {
+        let (mut x, mut y) = (0., 0.);
+        unsafe { sdl3::sys::mouse::SDL_GetGlobalMouseState(&mut x, &mut y) };
+        let (left, top) = self.canvas.window().position();
+        let (x, y, window_id) = (x - left as f32, y - top as f32, self.canvas.window().id());
+        let (timestamp, which, clicks, mouse_btn) = (0, 0, 1, sdl3::mouse::MouseButton::Left);
+        let down = Event::MouseButtonDown { timestamp, window_id, which, mouse_btn, clicks, x, y };
+        let up = Event::MouseButtonUp { timestamp, window_id, which, mouse_btn, clicks, x, y };
+        // Not through SDL's queue: what is put there now can come after a poll
+        // that finds nothing, and then the files would go before the click.
+        self.drop_click = vec![up, down];
+    }
+    fn event(&mut self) -> Option<Event> {
+        if let Some(click) = self.drop_click.pop() {
+            return Some(click);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let event = self.events.poll_event()?;
+        #[cfg(target_os = "linux")]
+        if !self.news.reading && !self.news.any() {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        let event = match self.events.poll_event() {
+            Some(event) => {
+                self.news.reading = true;
+                match (&event, &mut self.trackpad) {
+                    (Event::MouseMotion { .. }, Some(t)) => t.other(false),
+                    (Event::MouseButtonDown { .. }, Some(t)) => t.other(true),
+                    (Event::MouseWheel { .. }, Some(t)) => t.other_wheel(),
+                    (Event::KeyDown { which, .. }, Some(t)) if *which != input::PAD_KEYS => t.other_key(),
+                    _ => {}
+                }
+                event
+            }
+            None => {
+                self.news.reading = false;
+                let (m, (w, h)) = (self.events.mouse_state(), self.canvas.window().size());
+                let pad = self.trackpad.as_mut()?;
+                let event = pad.poll((m.x(), m.y()), (w as f32, h as f32), self.pads.first());
+                self.pads.5 = pad.taken();
+                self.pads.6 = pad.stick();
+                self.pads.4 = [pad.owns_stick(), pad.owns_triggers(), pad.owns_dpad()];
+                self.news.reading = event.is_some();
+                return event;
+            }
+        };
+        match event {
+            Event::Quit { .. } | Event::Window { win_event: WindowEvent::CloseRequested, .. } => {
+                self.quit = true
+            }
+            Event::DropBegin { .. } => self.dropped = Default::default(),
+            Event::DropFile { ref filename, .. } => self.dropped.0.push(filename.into()),
+            Event::GamepadAdded { which, .. } => self.pads.add(which),
+            Event::GamepadRemoved { .. } => self.pads.prune(),
+            _ => {}
+        }
+        Some(event)
+    }
+}
+
+// CORE1 asks synchronously on the SDL thread, while the connection borrows no UI state.
+/// Where the connecting thread sends pairing words for the window to show.
+/// Event 2: the words. 5: the code this device shows, until event 0.
+static WORDS: std::sync::Mutex<Option<std::sync::mpsc::Sender<(i32, String)>>> = std::sync::Mutex::new(None);
+/// Called on the connecting thread.
+extern "C" fn compare(event: i32, words: *const c_char, seconds: u32) -> i32 {
+    if !matches!(event, 0 | 2 | 5) {
+        return 1;
+    }
+    let words = if words.is_null() { "".into() } else { unsafe { CStr::from_ptr(words) }.to_string_lossy() };
+    match event {
+        2 => emit(serde_json::json!({"event": "words", "words": words})),
+        5 => {
+            let ssh = panel::over_ssh(&words);
+            emit(serde_json::json!({"event": "code", "code": words, "seconds": seconds,
+                "ssh": {"title": ssh.title, "note": ssh.note, "commands": ssh.commands}}));
+        }
+        _ => {}
+    }
+    let sent = WORDS.lock().ok().and_then(|w| w.as_ref().map(|tx| tx.send((event, words.into_owned())).is_ok()));
+    i32::from(sent == Some(true))
+}
+
+fn save(path: &std::path::Path, hosts: &[Computer]) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        file.write_all(&windows::vault(&serde_json::to_vec(hosts)?, true)?)?;
+    }
+    #[cfg(not(windows))]
+    serde_json::to_writer(&mut file, &hosts)?;
+    file.persist(path)?;
+    Ok(())
+}
+
+/// `--session=ADDRESS`: the Windows app runs one stream per process and reads
+/// JSON lines from stdout to follow it. Elsewhere this is silent.
+pub(crate) fn session() -> Option<String> {
+    std::env::args().find_map(|s| s.strip_prefix("--session=").map(str::to_owned))
+}
+/// `--beside=MONITOR`, with --session: one more monitor of the computer that another window
+/// of this viewer streams from. It has a picture, a mouse and a keyboard, and ends with that one.
+fn beside() -> Option<String> {
+    std::env::args().find_map(|s| s.strip_prefix("--beside=").map(str::to_owned))
+}
+/// Where to dial. For a further monitor that is a second host, which the first one starts
+/// when asked, each time anew.
+fn dial_at(address: &str, saved: &[u8]) -> Result<String> {
+    match beside() {
+        Some(monitor) => Ok(Viewer::beside(address, saved, &monitor)?.to_string()),
+        None => Ok(address.to_owned()),
+    }
+}
+/// One timestamped line in viewer.log (viewer-PROFILE.log with `--profile`),
+/// beside the exe on Windows: why sessions start, end and reconnect, which
+/// stderr alone loses. Kept under ~1 MB by starting over.
+pub(crate) fn trace(line: &str) {
+    use std::io::Write;
+    let line = &scrub(line);
+    eprintln!("{line}");
+    #[cfg(windows)]
+    let path = windows::file("viewer", "log");
+    #[cfg(not(windows))]
+    let path = sdl3::filesystem::get_pref_path("Laminar", "Desktop").map(|d| d.join("viewer.log")); // English
+    let Ok(path) = path else { return };
+    if fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
+        let _ = fs::rename(&path, path.with_extension("log.old"));
+    }
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{ms} {}", line.replace('\n', " | "));
+    }
+}
+/// The log never names a peer: any word that is an address becomes `ADDR`.
+fn scrub(line: &str) -> String {
+    let words = line.split(' ').map(|w| {
+        let t = w.trim_matches(|c| matches!(c, ',' | ':' | ';' | '(' | ')' | '"' | '\'' | '[' | ']'));
+        let bracketed = w.trim_matches(|c| matches!(c, ',' | ';' | '(' | ')' | '"' | '\''));
+        let addr = |s: &str| s.parse::<std::net::SocketAddr>().is_ok() || s.parse::<std::net::IpAddr>().is_ok();
+        if !t.is_empty() && (addr(t) || addr(bracketed.trim_end_matches(':'))) {
+            "ADDR".to_string()
+        } else {
+            w.to_string()
+        }
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+fn emit(event: serde_json::Value) {
+    use std::io::Write;
+    if session().is_some() {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{event}");
+        let _ = out.flush();
+    }
+}
+/// A per-launch override from the Windows app (`--NAME=0|1`), else the saved setting.
+fn flag(name: &str, saved: bool) -> bool {
+    let key = format!("--{name}=");
+    std::env::args().find_map(|s| s.strip_prefix(&key).map(|v| v == "1")).unwrap_or(saved)
+}
+#[cfg(not(windows))]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Keys {
+    #[serde(default)]
+    mac_keys: Option<bool>,
+}
+#[cfg(not(windows))]
+impl Keys {
+    fn path() -> Result<std::path::PathBuf> {
+        Ok(sdl3::filesystem::get_pref_path("Laminar", "Desktop")?.join("keys.json")) // English
+    }
+    fn load() -> Self {
+        let mut keys: Self = Self::path()
+            .ok()
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if std::env::args().any(|s| s == "--ctrl-cmd") {
+            keys.mac_keys = Some(true);
+        }
+        if std::env::args().any(|s| s == "--win-cmd") {
+            keys.mac_keys = Some(false);
+        }
+        keys
+    }
+    fn save(&self) -> Result<()> {
+        Ok(fs::write(Self::path()?, serde_json::to_vec(self)?)?)
+    }
+}
+fn computers_path() -> Result<std::path::PathBuf> {
+    #[cfg(windows)]
+    return windows::file("computers", "dpapi");
+    #[cfg(not(windows))]
+    Ok(sdl3::filesystem::get_pref_path("Laminar", "Desktop")?.join("computers.json")) // English
+}
+fn load(path: &std::path::Path) -> Result<Vec<Computer>> {
+    Ok(match fs::read(path) {
+        Ok(bytes) => {
+            #[cfg(windows)]
+            let bytes = windows::vault(&bytes, false)?;
+            serde_json::from_slice(&bytes)?
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e.into()),
+    })
+}
+/// First in the list, and saved.
+fn keep(host: &Computer, hosts: &mut Vec<Computer>, path: &std::path::Path) -> Result<()> {
+    // Another process (the app's bridge) may have changed the list meanwhile.
+    if session().is_some() {
+        *hosts = load(path)?;
+    }
+    if beside().is_none() {
+        hosts.retain(|c| c.address != host.address);
+        hosts.insert(0, host.clone());
+        save(path, hosts)?;
+    }
+    Ok(())
+}
+
+fn connect(
+    ui: &RefCell<App>,
+    mut host: Computer,
+    code: &str,
+    hosts: &mut Vec<Computer>,
+    path: &std::path::Path,
+) -> Result<()> {
+    let game_hz = std::env::args()
+        .find_map(|s| s.strip_prefix("--game-hz=").map(str::parse::<u32>))
+        .transpose()?;
+    let mut retry = 0;
+    let mut last = String::new();
+    // The first attempt and a Reconnect press are a person's own connect,
+    // which takes the session from another device. Automatic retries are not.
+    let mut person = true;
+    // Until a stream has run, failures read as Connecting, not Reconnecting.
+    let mut streamed = false;
+    // The host said it is restarting (an install): dial every 250 ms for a
+    // while instead of backing off, so the picture is back in seconds.
+    let mut restarting: Option<std::time::Instant> = None;
+    // When a stream that ran was lost: dial every REDIAL_MS for REDIAL_FOR_MS,
+    // the same on every viewer, then back off.
+    let mut lost: Option<std::time::Instant> = None;
+    ui.borrow_mut().v1_since = None;
+    ui.borrow_mut().v1_waking = false;
+    ui.borrow_mut().v1_look = None;
+    ui.borrow_mut().v1_signed = None;
+    ui.borrow_mut().v1_address = host.address.clone();
+    // Full screen or a window, as this computer's session was last left
+    // (before the dial: the window's size is the picture's).
+    if let Some(&full) = shell::settings().full_screen.get(&host.address)
+        && !deck()
+        && !std::env::args().any(|s| s == "--fullscreen" || s == "--windowed")
+    {
+        let mut app = ui.borrow_mut();
+        let window = app.canvas.window_mut();
+        if (window.fullscreen_state() != sdl3::video::FullscreenType::Off) != full {
+            window.set_fullscreen(full)?;
+            window.sync();
+        }
+    }
+    'dial: loop {
+        // Before any stream the wait counts from the first try, so Can't
+        // reach shows after about 5 s even while one attempt is slow.
+        if !streamed {
+            ui.borrow_mut().v1_since.get_or_insert_with(std::time::Instant::now);
+        }
+        if retry > 0 && ui.borrow().switch.is_none() {
+            let quick = restarting.is_some_and(|t| t.elapsed() < Duration::from_secs(30))
+                || ui.borrow().v1_signed.is_some_and(|t| std::time::Instant::now() < t);
+            let steady = lost.is_some_and(|t| t.elapsed() < Duration::from_millis(laminar_live::REDIAL_FOR_MS.into()));
+            let delay = Duration::from_millis(if quick || ui.borrow().v1_waking {
+                250
+            } else if steady {
+                laminar_live::REDIAL_MS.into()
+            } else {
+                250 << retry.min(5)
+            });
+            if !ui.borrow_mut().v1_wait(delay, &last, streamed)? {
+                // The computer doesn't know this device: the list offers
+                // pairing again (the saved pairing stays until that works).
+                if hud::forgotten(&last) {
+                    anyhow::bail!(laminar_live::FORGOTTEN);
+                }
+                return Ok(());
+            }
+            // v1_wait clears the count only for a Reconnect press.
+            // A person's own connect stays theirs until one succeeds.
+            person |= ui.borrow().v1_since.is_none();
+            // Nothing answered a person's own connect: it may sleep. The other
+            // computers paired here wake it too, for one that is on its network.
+            let mut app = ui.borrow_mut();
+            if app.v1_since.is_none() {
+                app.v1_waking = false;
+            }
+            if person && !streamed && !app.v1_waking && laminar_live::wake::silent(&last) {
+                app.v1_waking = laminar_live::wake::start(&host.saved, None);
+                if app.v1_waking {
+                    for by in hosts.iter().filter(|h| h.address != host.address && !h.saved.is_empty()) {
+                        laminar_live::wake::start(&host.saved, Some((by.address.clone(), by.saved.clone())));
+                    }
+                    trace("nothing answered: waking the computer");
+                    emit(serde_json::json!({ "event": "waking" }));
+                    app.v1_since = Some(std::time::Instant::now());
+                }
+            }
+        }
+        emit(
+            serde_json::json!({"event": if retry > 0 { "reconnecting" } else { "connecting" }, "cause": last}),
+        );
+        ui.borrow_mut().v1_connecting(streamed && retry > 0, &last)?;
+        // A fixed picture size chosen for this computer, or the window's.
+        let chosen = shell::size(&shell::settings(), &host.address);
+        *shell::CURRENT.lock().unwrap() = host.address.clone();
+        #[cfg(windows)]
+        let display = if chosen > 0 {
+            [chosen, shell::size_height(chosen), 1]
+        } else {
+            windows::display(ui.borrow().canvas.window())?
+        };
+        // Linux and the Deck: a separate display at the window's size, like Windows,
+        // so the host renders and encodes only the pixels this screen shows.
+        #[cfg(not(windows))]
+        let display = if chosen > 0 {
+            [chosen, shell::size_height(chosen), 1]
+        } else {
+            let (w, h) = ui.borrow().canvas.window().size_in_pixels();
+            [w.clamp(120, 3840), h.clamp(120, 2160), 1]
+        };
+        #[cfg(windows)]
+        let gpu = Some(gpu::Decoder::new(&ui.borrow().canvas)?);
+        // Linux: the GPU plane unless `--cpu-video` (the earlier BGRA path).
+        #[cfg(not(any(windows, target_vendor = "apple")))]
+        let gpu = if std::env::args().any(|a| a == "--cpu-video") {
+            None
+        } else {
+            gpu::Decoder::new(&ui.borrow().canvas).map_err(|e| eprintln!("GPU plane off: {e}")).ok()
+        };
+        // Connect on a thread of its own: the window keeps answering (no
+        // "Not responding"), shows pairing words, and can be closed.
+        let (address, code) = (host.address.clone(), if host.saved.is_empty() { code } else { "" }.to_string());
+        let mut saved = host.saved.clone();
+        let screen = if beside().is_some() { 1 } else { shell::screen_choice(&shell::settings(), &host.address) };
+        let start_in = shell::start_in(&shell::settings(), &host.address).to_owned();
+        let monitor = beside().unwrap_or_else(|| shell::monitor(&shell::settings(), &host.address).to_owned());
+        let speakers = beside().is_some() || flag("host-speakers", shell::settings().host_speakers.contains(&host.address));
+        let max_bps = std::env::args()
+            .find_map(|s| s.strip_prefix("--max-mbps=").and_then(|v| v.parse::<u32>().ok()))
+            .map_or_else(
+                // Automatic (0) is automatic: the old presets no longer cap it.
+                || shell::limit(&shell::settings(), &host.address).saturating_mul(1_000_000),
+                |m| m.saturating_mul(1_000_000),
+            );
+        #[cfg(windows)]
+        let decoder: Box<dyn laminar_live::viewer::VideoDecoder> = Box::new(gpu.clone().unwrap());
+        #[cfg(not(any(windows, target_vendor = "apple")))]
+        let decoder: Box<dyn laminar_live::viewer::VideoDecoder> = match &gpu {
+            Some(g) => Box::new(g.clone()),
+            None => Box::<decode::Decoder>::default(),
+        };
+        #[cfg(not(target_vendor = "apple"))]
+        let av1 = decoder.av1();
+        #[cfg(target_vendor = "apple")]
+        let av1 = false;
+        // The redial for this stream: automatic dials with what this one used.
+        let redial_to = address.clone();
+        let shown = monitor.clone();
+        let make_redial = move |saved: Vec<u8>| {
+            let (address, shown) = (redial_to.clone(), shown.clone());
+            laminar_live::viewer::Redial::new(move || {
+                let mut saved = saved.clone();
+                Viewer::dial(&dial_at(&address, &saved)?, "", &mut saved, Some(display), screen, speakers, max_bps, game_hz, false, "", &shown, compare, av1)
+                    .map(|d| (d, saved))
+            })
+        };
+        ui.borrow_mut().redial = (!host.saved.is_empty()).then(|| make_redial(host.saved.clone()));
+        let (words, heard) = std::sync::mpsc::channel();
+        *WORDS.lock().unwrap() = Some(words);
+        // What a failed connect leaves: the pairing, if the computer let this device in first.
+        let new = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        // A session the redial connected, or is about to: no new dial.
+        let switched = ui.borrow_mut().switch.take();
+        let switching = switched.is_some();
+        let result = if let Some(result) = switched {
+            result
+        } else {
+            let (done, result) = std::sync::mpsc::channel();
+            let new = new.clone();
+            std::thread::Builder::new().name("laminar-connect".into()).spawn(move || {
+                let dialed = dial_at(&address, &saved).and_then(|address| Viewer::dial(
+                    &address, &code, &mut saved, Some(display), screen, speakers, max_bps, game_hz, person, &start_in, &monitor, compare, av1,
+                ));
+                if dialed.is_err() {
+                    *new.lock().unwrap() = saved.clone();
+                }
+                let _ = done.send(dialed.map(|d| (d, saved)));
+            })?;
+            result
+        };
+        if switching {
+            trace("session moved to a fresh dial after an outage");
+        }
+        let attempt = loop {
+            match result.recv_timeout(Duration::from_millis(50)) {
+                Ok(dialed) => break dialed,
+                // The redial took too long.
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) if switching => continue 'dial,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err(anyhow::anyhow!("connect stopped")),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            let mut app = ui.borrow_mut();
+            let mut back = false;
+            while let Some(e) = app.event() {
+                app.v1_code_event(&e);
+                // A try takes seconds, so this can't wait for the pause after it.
+                back |= matches!(
+                    e,
+                    Event::KeyDown { keycode: Some(Key::Escape), .. }
+                        | Event::GamepadButtonDown { button: sdl3::gamepad::Button::East, .. }
+                );
+            }
+            if app.quit || back && app.v1_code.is_none() && !app.v1_showing_words {
+                laminar_live::viewer::stop_asking();
+                // The attempt finishes or fails on its own; nothing waits for it.
+                *WORDS.lock().unwrap() = None;
+                return Ok(());
+            }
+            match heard.try_recv() {
+                Ok((2, words)) => {
+                    app.v1_words(&words)?;
+                    app.v1_showing_words = true;
+                }
+                Ok((5, digits)) => {
+                    let until = std::time::Instant::now() + Duration::from_secs(180);
+                    let ssh = app.v1_code.as_ref().map_or_else(|| std::env::args().any(|a| a == "--ui-presses=x"), |c| c.ssh);
+                    app.v1_code = Some(Code { digits, until, again: app.v1_code.is_some(), ssh, copied: None, buttons: vec![] });
+                }
+                Ok(_) => app.v1_code = None,
+                Err(_) if app.v1_code.is_some() => app.v1_show_code()?,
+                Err(_) if !app.v1_showing_words => app.v1_connecting(streamed && retry > 0, &last)?,
+                Err(_) => {}
+            }
+        };
+        *WORDS.lock().unwrap() = None;
+        ui.borrow_mut().v1_showing_words = false;
+        ui.borrow_mut().v1_code = None;
+        let attempt = attempt.map(|(dialed, saved): (laminar_live::viewer::Dialed, Vec<u8>)| {
+            host.saved = saved;
+            dialed.viewer(
+                #[cfg(not(target_vendor = "apple"))]
+                decoder,
+            )
+        });
+        let new = std::mem::take(&mut *new.lock().unwrap());
+        if attempt.is_err() && !new.is_empty() && new != host.saved {
+            host.saved = new;
+            keep(&host, hosts, path)?;
+        }
+        let mut viewer = match attempt {
+            Ok(viewer) => {
+                person = false;
+                restarting = None;
+                lost = None;
+                // Just paired: the pairing it saved dials alongside from now
+                // on, so this first session also comes back from a silent host.
+                let mut app = ui.borrow_mut();
+                if app.redial.is_none() && !host.saved.is_empty() {
+                    app.redial = Some(make_redial(host.saved.clone()));
+                }
+                drop(app);
+                viewer
+            }
+            // The computer said no: the first window's session is over, or the monitor is gone.
+            Err(e) if beside().is_some() && e.to_string() == laminar_live::NO_FURTHER => {
+                return if streamed { Ok(()) } else { Err(e) };
+            }
+            // A paired host that restarts or is busy comes back: keep trying.
+            Err(e) if !host.saved.is_empty() && !ui.borrow().quit => {
+                trace(&format!("connect host: {e:#}"));
+                last = format!("{e:#}");
+                retry = (retry + 1).min(5);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        host.name = viewer.name().into();
+        if beside().is_none() {
+            shell::heard(&host.address, viewer.screens(), viewer.launchers(), viewer.monitors());
+        }
+        if viewer.windows_host() != shell::settings().windows.contains(&host.address) {
+            shell::flag(|s| &mut s.windows, &host.address, viewer.windows_host());
+        }
+        // Also show in another window: not from one of those, nor on the Deck, which shows one.
+        shell::can_show(if beside().is_some() || deck() { &[] } else { viewer.further() });
+        // The bar's Screen entry: only with more than one choice offered.
+        let choices = shell::screen_values(&shell::settings(), &host.address).len();
+        shell::CURRENT_SCREENS.store(choices > 1 && beside().is_none(), std::sync::atomic::Ordering::Relaxed);
+        // The host offers a display for this one but couldn't make it.
+        if viewer.screen_failed() {
+            ui.borrow_mut().v1_notice = Some(if viewer.mac_host() {
+                tr!("Showing the Mac’s own screen. Yours couldn’t be set up.").into()
+            } else {
+                tr!("Showing {name}’s own screen. Yours couldn’t be set up.", name = host.name)
+            });
+        }
+        keep(&host, hosts, path)?;
+        emit(serde_json::json!({
+            "event": "connected", "address": host.address, "name": host.name,
+        }));
+        streamed = true;
+        let mut app = ui.borrow_mut();
+        (app.v1_look, app.v1_signed) = (None, None);
+        app.canvas.window_mut().show();
+        app.canvas.window_mut().raise();
+        app.sdl.mouse().show_cursor(false);
+        trace(&format!("session host {} started", viewer.report_id()));
+        #[cfg(target_os = "linux")]
+        if deck() {
+            app.trackpad = trackpad::Trackpad::open();
+        }
+        let result = app.stream(
+            &mut viewer,
+            #[cfg(not(target_vendor = "apple"))]
+            gpu.as_ref(),
+            #[cfg(windows)]
+            display,
+        );
+        // Dictation ends with its connection, and nobody says any more
+        // whether an app listens. That switch was a yes to waiting for one:
+        // the next host may not be able to tell, and must not open it at once.
+        // One that can tell gets it back from the settings.
+        app.voice &= viewer.listening().is_none();
+        if !app.voice {
+            app.mic = None;
+        }
+        // Ended (End, a resize): no redial outlives the stream. One still on
+        // its way closes its session when it connects (Leave). After an
+        // error it may be why the host ended this session, so it goes on.
+        let redial = app.redial.take();
+        if result.as_ref().is_err_and(|e| !hud::ended(&format!("{e:#}"))) {
+            app.switch = redial.and_then(|r| r.take());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            (app.trackpad, app.pads.4) = (None, [false; 3]);
+        }
+        app.sdl.mouse().show_cursor(true);
+        if !deck() {
+            shell::left_full_screen(
+                &host.address,
+                app.canvas.window().fullscreen_state() != sdl3::video::FullscreenType::Off,
+            );
+        }
+        app.canvas.window_mut().set_keyboard_grab(false);
+        #[cfg(windows)]
+        {
+            app.sdl.mouse().set_relative_mouse_mode(app.canvas.window(), false);
+            app.canvas.window().set_title("Laminar")?;
+            app.remember()?;
+            if gpu.as_ref().is_some_and(|g| g.failed()) {
+                trace("session host: D3D11 video decode or composition failed");
+                anyhow::bail!("D3D11 video decode or composition failed");
+            }
+        }
+        match &result {
+            Ok(false) => trace("session host ended"),
+            Ok(true) => trace("session host resizes"),
+            Err(_) => {}
+        }
+        match result {
+            Ok(false) => {
+                // The person ended it: take the picture away now. Closing
+                // (when `viewer` goes) waits for the host to confirm.
+                app.canvas.set_draw_color(ui::ABYSS);
+                app.canvas.clear();
+                app.canvas.present();
+                return Ok(());
+            }
+            Ok(true) => retry = 0, // resize
+            // The window it stands beside has closed, or this one's computer ended both.
+            Err(e) if beside().is_some() && hud::ended(&format!("{e:#}")) => return Ok(()),
+            // A stream that ran ends only by the host going away: reconnect.
+            Err(e) if !app.quit => {
+                trace(&format!("stream host ended with an error, reconnecting: {e:#}"));
+                last = format!("{e:#}");
+                retry = 1;
+                lost.get_or_insert_with(std::time::Instant::now);
+                if last == laminar_live::RESTARTING {
+                    restarting = Some(std::time::Instant::now());
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl App {
+    fn remember(&mut self) -> Result<()> {
+        self.placement.remember(self.canvas.window())
+    }
+}
+
+/// What startup ignored, shown at the first session.
+static IGNORED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn main() -> Result<()> {
+    // An unknown option (an old shortcut, a typo) is ignored and said so,
+    // in the log and on screen. Test scripts pass --strict to refuse it.
+    if let Some(bad) = options::unknown(std::env::args()) {
+        if std::env::args().any(|a| a == "--strict") {
+            anyhow::bail!("unknown option {bad}");
+        }
+        trace(&format!("ignored an unknown option: {bad}"));
+        let _ = IGNORED.set(format!("Ignored the unknown option {bad}"));
+    }
+    // The person's language, before the first text shows. There is
+    // none yet but a made-up one, for pictures.
+    if let Some(file) = std::env::args().find_map(|a| a.strip_prefix("--texts=").map(str::to_owned)) {
+        ensure!(laminar_live::texts::set(&std::fs::read_to_string(file)?), "that language can't be read");
+    }
+    if std::env::args().any(|a| a == "--bridge") {
+        return bridge::run();
+    }
+    // "Keep session logs" in Settings, before the first session.
+    laminar_live::set_logs(!shell::settings().no_logs);
+    // Known before the first connect, so that one is logged too.
+    if let Ok(dir) = past::root() {
+        laminar_live::logs::folder(&dir);
+    }
+    let result = run();
+    if let Err(e) = &result {
+        emit(serde_json::json!({"event": "ended", "error": format!("{e:#}")}));
+    }
+    result
+}
+
+/// Steam Deck: full screen, controller first, a larger UI (`--deck`, or Steam's own
+/// SteamDeck=1 when launched from Game Mode).
+pub fn deck() -> bool {
+    static DECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DECK.get_or_init(|| {
+        std::env::args().any(|a| a == "--deck") || std::env::var("SteamDeck").is_ok_and(|v| v == "1")
+    })
+}
+
+/// UI scale: the display's, or 1.5 on the Deck's 7-inch 1280×800 panel; `--ui-scale=K` overrides.
+pub fn ui_scale(window: &sdl3::video::Window) -> f32 {
+    if let Some(k) = std::env::args().find_map(|a| a.strip_prefix("--ui-scale=").and_then(|v| v.parse::<f32>().ok())) {
+        return k.clamp(0.5, 4.);
+    }
+    if deck() { 1.5 } else { window.display_scale().max(1.) }
+}
+
+fn run() -> Result<()> {
+    // Text is unpacked on threads that soon end, and glibc keeps memory for each: 850 MB
+    // on a Deck while an article scrolled, 430 with one store for all, at the same speed.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn mallopt(what: i32, value: i32) -> i32;
+        }
+        const ARENA_MAX: i32 = -8;
+        unsafe { mallopt(ARENA_MAX, 1) };
+    }
+    #[cfg(windows)]
+    {
+        sdl3::hint::set("SDL_RENDER_DIRECT3D_THREADSAFE", "1");
+        // One taskbar button for the app and all its streams: the WinUI app sets the
+        // same AppUserModelID, so Windows groups their windows together.
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SetCurrentProcessExplicitAppUserModelID(id: *const u16) -> i32;
+        }
+        let id: Vec<u16> = "Laminar.App\0".encode_utf16().collect();
+        unsafe { SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
+        // The window and taskbar icon come from the exe's own Laminar.ico (resource 1),
+        // so each size matches the app's, small hinted frames included.
+        sdl3::hint::set("SDL_WINDOWS_INTRESOURCE_ICON", "1");
+        sdl3::hint::set("SDL_WINDOWS_INTRESOURCE_ICON_SMALL", "1");
+        sdl3::hint::set("SDL_ALLOW_ALT_TAB_WHILE_GRABBED", "0");
+        sdl3::hint::set("SDL_MOUSE_RELATIVE_SYSTEM_SCALE", "0");
+        // The click that focuses the window also reaches the host.
+        sdl3::hint::set("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+    }
+    // Linux: OpenGL on EGL, so the movie plane can import VAAPI surfaces
+    // (dma-bufs) without copying them through the CPU.
+    #[cfg(not(any(windows, target_vendor = "apple")))]
+    {
+        sdl3::hint::set("SDL_VIDEO_FORCE_EGL", "1");
+        sdl3::hint::set("SDL_RENDER_DRIVER", "opengl");
+    }
+    // Text input stays on for typing to the host, but on the Deck that alone
+    // raised Steam's on-screen keyboard at every launch. The shell has its
+    // own typing wheel; Steam + X still opens the keyboard when wanted.
+    if deck() {
+        sdl3::hint::set("SDL_ENABLE_SCREEN_KEYBOARD", "0");
+    }
+    let sdl = sdl3::init()?;
+    if beside().is_some() {
+        // The first window closes this one when its monitor is turned off in More, and when
+        // it's gone itself, however that came about.
+        let events = sdl.event()?.event_sender();
+        std::thread::spawn(move || {
+            std::io::stdin().lines().map_while(Result::ok).any(|line| line == "close");
+            let _ = events.push_event(Event::Quit { timestamp: 0 });
+        });
+    }
+    #[cfg_attr(any(windows, target_vendor = "apple"), expect(unused_mut))]
+    let mut video = sdl.video()?;
+    // --ui-size=WxH: the window's size in points, for pictures (1280x800 is the Deck).
+    let (ww, wh) = std::env::args()
+        .find_map(|a| a.strip_prefix("--ui-size=").and_then(|v| v.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+        .unwrap_or((1280, 720));
+    let shape = |video: &sdl3::VideoSubsystem| {
+        let mut window = video.window("Laminar", ww, wh);
+        // Without the last one Wayland would enlarge a small picture on a dense screen.
+        window.resizable().position_centered().high_pixel_density();
+        // A session from the Windows app shows its window once the stream starts;
+        // the app shows connecting and pairing itself.
+        if session().is_some() {
+            window.hidden();
+        }
+        // Screenshots (LAMINAR_UI_SHOT, which also has the pairing code, LAMINAR_WAIT_SHOT) never show a window.
+        if ["LAMINAR_UI_SHOT", "LAMINAR_WAIT_SHOT", "LAMINAR_BAR_SHOT"].iter().any(|v| std::env::var_os(v).is_some()) {
+            window.hidden();
+        }
+        #[cfg(not(windows))]
+        if deck() || std::env::args().any(|s| s == "--fullscreen") {
+            window.fullscreen();
+        }
+        window
+    };
+    #[cfg(any(windows, target_vendor = "apple"))]
+    let window = shape(&video);
+    #[cfg(target_vendor = "apple")]
+    let mut canvas = window.build()?.into_canvas();
+    // NVIDIA's EGL refuses windows under Xwayland. There the desktop's own Wayland opens
+    // one, else the usual way of X does. If neither works, SDL draws without the card.
+    #[cfg(not(any(windows, target_vendor = "apple")))]
+    let mut canvas = {
+        let open = |video: &sdl3::VideoSubsystem, name: Option<&std::ffi::CStr>| -> Result<_> { Ok(sdl3::render::create_renderer(shape(video).build()?, name)?) };
+        let mut made = open(&video, None);
+        if let Err(e) = &made
+            && video.current_video_driver() == "x11"
+            && std::env::var_os("WAYLAND_DISPLAY").is_some()
+        {
+            eprintln!("No window through EGL on X: {e}");
+            drop(video);
+            sdl3::hint::set("SDL_VIDEO_DRIVER", "wayland,x11");
+            video = sdl.video()?;
+            made = open(&video, None);
+        }
+        made.or_else(|e| {
+            eprintln!("No window through EGL: {e}");
+            sdl3::hint::set("SDL_VIDEO_FORCE_EGL", "0");
+            open(&video, None)
+        })
+        .or_else(|e| {
+            eprintln!("No window with OpenGL: {e}");
+            sdl3::hint::set("SDL_FRAMEBUFFER_ACCELERATION", "0");
+            open(&video, Some(c"software"))
+        })?
+    };
+    // Without a graphics card OpenGL costs more than decoding does, and SDL draws the same itself for less.
+    #[cfg(not(any(windows, target_vendor = "apple")))]
+    if gpu::slow_gl(&canvas) && video.current_video_driver() == "x11" && std::env::var_os("SDL_RENDER_DRIVER").is_none() {
+        eprintln!("No graphics card: drawing without OpenGL");
+        // Or SDL hands its finished picture to OpenGL again.
+        sdl3::hint::set("SDL_FRAMEBUFFER_ACCELERATION", "0");
+        canvas = sdl3::render::create_renderer(canvas.into_window(), Some(c"software"))?;
+    }
+    // Its clipboard is read through this window's connection there.
+    #[cfg(target_os = "linux")]
+    let _wayland = Wayland::of(canvas.window());
+    #[cfg(windows)]
+    let mut canvas = sdl3::render::create_renderer(window.build()?, Some(c"direct3d11"))?;
+    #[cfg(windows)]
+    // Present immediately by default: network receive shares this loop, and a
+    // vsync'd present blocking a refresh per frame backs up packets during motion
+    // (about 16 ms more latency and lower frame rates). --present=next waits
+    // for the next refresh without a queue (no tearing); --vsync blocks;
+    // --paced keeps vsync but presents just before each vblank.
+    gpu::set_show(&canvas, gpu::Show::from_args().unwrap_or(gpu::Show::Tear));
+    #[cfg(windows)]
+    if std::env::args().any(|arg| arg == "--probe-video") {
+        return gpu::probe(&mut canvas, &mut sdl.event_pump()?);
+    }
+    #[cfg(windows)]
+    let placement = windows::Placement::restore(canvas.window_mut())?;
+    canvas.window_mut().set_minimum_size(540, 300)?;
+    video.text_input().start(canvas.window());
+    let mut app = RefCell::new(App {
+        events: sdl.event_pump()?,
+        pads: input::Pads::new(sdl.gamepad()?),
+        #[cfg(target_os = "linux")]
+        trackpad: None,
+        #[cfg(target_os = "linux")]
+        news: input::News::new(),
+        canvas,
+        sdl,
+        redial: None,
+        switch: None,
+        quit: false,
+        dropped: Default::default(),
+        drop_click: vec![],
+        #[cfg(windows)]
+        placement,
+        #[cfg(not(windows))]
+        keys: Keys::load(),
+        v1_host: String::new(),
+        v1_address: String::new(),
+        v1_toasted: false,
+        v1_notice: IGNORED.get().cloned(),
+        v1_since: None,
+        v1_waking: false,
+        v1_look: None,
+        v1_signed: None,
+        v1_pair_again: false,
+        v1_showing_words: false,
+        v1_code: None,
+        v1_left: false,
+        frozen: None,
+        mic: None,
+        voice: false,
+    });
+    // LAMINAR_BAR_SHOT=OUT.bmp LAMINAR_BAR_BG=picture.bmp: the stream's bar
+    // over a still picture, for pictures of it without a host.
+    if let Ok(out) = std::env::var("LAMINAR_BAR_SHOT") {
+        return bar_shot(app.get_mut(), &out);
+    }
+    let path = computers_path()?;
+    let mut hosts = load(&path)?;
+    // Straight into one computer: the one named, or the first in the list.
+    // The one that is named counts, also beside a launcher's --computer without a name. --studio is the old word for it.
+    let named = session().or_else(|| {
+        let all: Vec<_> = std::env::args().skip(1).collect();
+        all.iter().find_map(|s| s.strip_prefix("--computer=").or(s.strip_prefix("--studio=")).map(str::to_owned))
+            .or_else(|| all.iter().any(|s| s == "--computer" || s == "--studio").then(String::new))
+    });
+    let launch = named.map(|s| if s.is_empty() { hosts.first().map(|h| h.address.clone()).unwrap_or_default() } else { s });
+    let launch = launch.filter(|s| !s.is_empty());
+    {
+        #[cfg(not(windows))]
+        {
+            let icon = include_bytes!("../ui/Laminar-64.rgba");
+            let mut pixels = icon.to_vec();
+            if let Ok(surface) = sdl3::surface::Surface::from_data(
+                &mut pixels,
+                64,
+                64,
+                256,
+                sdl3::pixels::PixelFormat::ABGR8888,
+            ) {
+                app.get_mut().canvas.window_mut().set_icon(surface);
+            }
+        }
+        // At least 480 by 320 of the UI's own units, so large text sizes still fit.
+        {
+            let window = app.get_mut().canvas.window_mut();
+            let k = ui_scale(window) / window.pixel_density().max(0.5);
+            window.set_minimum_size((480. * k).max(720.) as u32, (320. * k).max(480.) as u32)?;
+        }
+        #[cfg(windows)]
+        windows::dark_caption(app.get_mut().canvas.window());
+        shell::run(&app, &mut hosts, &path, launch)?;
+    }
+    #[cfg(windows)]
+    app.get_mut().remember()?;
+    Ok(())
+}
+
+/// The window's connection to a Wayland desktop, for the clipboard. SDL keeps
+/// it open for `video` in `run`, which is declared before this and so closes
+/// after it. The window itself may be gone by then.
+#[cfg(target_os = "linux")]
+struct Wayland;
+#[cfg(target_os = "linux")]
+impl Wayland {
+    fn of(window: &sdl3::video::Window) -> Self {
+        use sdl3::sys::{properties::SDL_GetPointerProperty, video::*};
+        // Safe: SDL's video closes the display, and `drop` runs before.
+        unsafe {
+            let display = SDL_GetPointerProperty(
+                SDL_GetWindowProperties(window.raw()),
+                SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
+                std::ptr::null_mut(),
+            );
+            laminar_live::viewer::wayland(display);
+        }
+        Self
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for Wayland {
+    fn drop(&mut self) {
+        if !unsafe { laminar_live::viewer::wayland(std::ptr::null_mut()) } {
+            std::process::exit(0);
+        }
+    }
+}
+
+impl App {
+    fn v1_frame(&mut self, p: &mut ui::Painter) -> Result<(f32, f32)> {
+        let (pw, ph) = self.canvas.output_size()?;
+        let (w, h) = (pw as f32 / p.k, ph as f32 / p.k);
+        self.canvas.set_draw_color(ui::ABYSS);
+        self.canvas.clear();
+        let creator = self.canvas.texture_creator();
+        if let Some((data, fw, fh, pitch, format)) = &self.frozen
+            && let Ok(mut t) = creator.create_texture_static(*format, *fw, *fh)
+            && t.update(None, data, *pitch as usize).is_ok()
+        {
+            self.canvas.copy(&t, None, FRect::new(0., 0., pw as f32, ph as f32))?;
+            hud::dim(&mut self.canvas, p, w, h)?;
+        }
+        Ok((w, h))
+    }
+
+    /// The first connect shows the mark; a reconnect keeps the frozen picture.
+    fn v1_connecting(&mut self, again: bool, cause: &str) -> Result<()> {
+        let creator = self.canvas.texture_creator();
+        let mut p = ui::Painter::new(&creator, ui_scale(self.canvas.window()));
+        let (w, h) = self.v1_frame(&mut p)?;
+        let host = self.v1_host.clone();
+        let secs = self.v1_since.map_or(0., |t| t.elapsed().as_secs_f64());
+        if secs >= self.v1_patience(again).as_secs_f64() {
+            // Retrying behind the Lost sheet: keep it up while this attempt runs.
+            let address = self.v1_address.clone();
+            hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, again, false)?;
+        } else if again {
+            hud::chip(&mut self.canvas, &mut p, w, h, &host, secs)?;
+        } else {
+            p.t = 0.4;
+            self.v1_connecting_mark(&mut p, w, h, &host)?;
+        }
+        ensure!(present(&mut self.canvas), "SDL present failed");
+        Ok(())
+    }
+
+    /// How long before Can't reach shows.
+    fn v1_patience(&self, streamed: bool) -> Duration {
+        if self.v1_waking && !streamed { laminar_live::wake::PATIENCE } else { hud::lost_after(streamed) }
+    }
+
+    fn v1_connecting_mark(&mut self, p: &mut ui::Painter, w: f32, h: f32, host: &str) -> Result<()> {
+        p.mark(&mut self.canvas, w / 2. - 30., h / 2. - 70., 45., ui::State::Connecting)?;
+        p.center_text(
+            &mut self.canvas,
+            &if self.v1_waking { tr!("Waking up {host}…", host = host) } else { tr!("Connecting to {host}…", host = host) },
+            w / 2.,
+            h / 2.,
+            ui::Font::Semi(17),
+            ui::MIST,
+        )?;
+        if self.v1_waking {
+            let key = if deck() { "B" } else { "Esc" }; // English
+            let line = tr!("This can take a minute. {key} stops it.", key = key);
+            p.center_text(&mut self.canvas, &line, w / 2., h / 2. + 30., ui::Font::Ui(13), ui::HAZE)?;
+        }
+        Ok(())
+    }
+
+    /// While the code shows: Cancel (Escape, B), or the commands for SSH (X).
+    fn v1_code_event(&mut self, e: &Event) {
+        use sdl3::gamepad::Button as B;
+        if self.v1_left {
+            return;
+        }
+        let Some(code) = &mut self.v1_code else { return };
+        let window = self.canvas.window();
+        let ek = ui_scale(window) / window.pixel_density().max(0.1);
+        let pressed = match *e {
+            Event::KeyDown { keycode: Some(Key::Escape), .. } | Event::GamepadButtonDown { button: B::East, .. } => Some(0),
+            Event::GamepadButtonDown { button: B::West, .. } => Some(1),
+            Event::MouseButtonDown { x, y, .. } => {
+                let (x, y) = (x / ek, y / ek);
+                let hit = |r: &FRect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+                code.buttons.iter().position(hit)
+            }
+            _ => None,
+        };
+        match pressed {
+            Some(0) => {
+                self.v1_left = true;
+                laminar_live::viewer::stop_asking();
+            }
+            Some(1) => code.ssh = !code.ssh,
+            Some(i) => {
+                if let Some((_, run)) = panel::over_ssh(&code.digits).commands.get(i - 2)
+                    && window.subsystem().clipboard().set_clipboard_text(run).is_ok()
+                {
+                    code.copied = Some(i - 2);
+                }
+            }
+            None => {}
+        }
+    }
+    /// The four digits to type on the computer.
+    fn v1_show_code(&mut self) -> Result<()> {
+        let creator = self.canvas.texture_creator();
+        let mut p = ui::Painter::new(&creator, ui_scale(self.canvas.window()));
+        let (w, h) = self.v1_frame(&mut p)?;
+        let host = shell::short(&self.v1_host);
+        let Some(code) = &mut self.v1_code else { return Ok(()) };
+        let c = &mut self.canvas;
+        let mid = w / 2.;
+        let mut y = ((h - if code.ssh { 460. } else { 300. }) / 2. - h * 0.04).max(24.);
+        p.center_text(c, &tr!("Pair with {host}", host = host), mid, y, ui::Font::Semi(28), ui::MIST)?;
+        y += 46.;
+        let (note, ink) = if code.again {
+            (tr!("That code didn’t match. Type this new one.").to_owned(), ui::CORAL)
+        } else {
+            (tr!("Type this code in Laminar on {host}.", host = host), ui::HAZE)
+        };
+        for line in hud::wrap(&mut p, &note, ui::Font::Ui(14), w - 48., 3)? {
+            p.center_text(c, &line, mid, y, ui::Font::Ui(14), ink)?;
+            y += 20.;
+        }
+        y += 20.;
+        let (bw, bh, gap) = (64., 80., 12.);
+        for (i, d) in code.digits.chars().enumerate() {
+            let r = FRect::new(mid - (4. * bw + 3. * gap) / 2. + i as f32 * (bw + gap), y, bw, bh);
+            p.card(c, r, 12., ui::RAISED, ui::LINE)?;
+            p.center_text(c, &d.to_string(), r.x + bw / 2., r.y + 16., ui::Font::Mono(36), ui::MIST)?;
+        }
+        y += bh + 18.;
+        let left = code.until.saturating_duration_since(std::time::Instant::now()).as_secs();
+        p.center_text(c, &tr!("Code expires in {time}", time = format!("{}:{:02}", left / 60, left % 60)), mid, y, ui::Font::Ui(13), ui::HAZE)?;
+        y += 34.;
+        let ssh = panel::over_ssh(&code.digits);
+        let mut copies = vec![];
+        if code.ssh {
+            let wide = (w - 48.).min(700.);
+            let x = mid - wide / 2.;
+            p.text(c, &ssh.note, x, y, ui::Font::Ui(13), ui::HAZE)?;
+            y += 26.;
+            for (i, (on, run)) in ssh.commands.iter().enumerate() {
+                p.text(c, on, x, y + 6., ui::Font::Ui(13), ui::HAZE)?;
+                let copy = FRect::new(x + wide - 72., y, 72., 28.);
+                shell::button(&mut p, c, copy, if code.copied == Some(i) { tr!("Copied") } else { tr!("Copy") }, shell::Btn::Secondary)?;
+                copies.push(copy);
+                let lines = hud::wrap(&mut p, run, ui::Font::Mono(12), wide - 72. - 72. - 12., 3)?;
+                for (n, line) in lines.iter().enumerate() {
+                    p.text(c, line, x + 72., y + 7. + 17. * n as f32, ui::Font::Mono(12), ui::MIST)?;
+                }
+                y += 36. + 17. * (lines.len() - 1) as f32;
+            }
+            y += 12.;
+        }
+        let mut buttons = vec![FRect::new(mid - 148., y, 120., 36.), FRect::new(mid - 12., y, 160., 36.)];
+        shell::button(&mut p, c, buttons[0], tr!("Cancel"), shell::Btn::Secondary)?;
+        shell::button(&mut p, c, buttons[1], &ssh.title, shell::Btn::Secondary)?;
+        buttons.extend(copies);
+        code.buttons = buttons;
+        if let Ok(shot) = std::env::var("LAMINAR_UI_SHOT")
+            && let Ok(surface) = self.canvas.read_pixels(None)
+        {
+            let _ = surface.save_bmp(&shot);
+        }
+        ensure!(present(&mut self.canvas), "SDL present failed");
+        Ok(())
+    }
+
+    /// Pairing by words: the six words to compare with the host's, in the
+    /// same look as connecting (the host is where they are approved).
+    fn v1_words(&mut self, words: &str) -> Result<()> {
+        let creator = self.canvas.texture_creator();
+        let mut p = ui::Painter::new(&creator, ui_scale(self.canvas.window()));
+        let (w, h) = self.v1_frame(&mut p)?;
+        p.center_text(
+            &mut self.canvas,
+            tr!("Choose Pair there only if it shows the same words"),
+            w / 2.,
+            h / 2. - 36.,
+            ui::Font::Semi(17),
+            ui::HAZE,
+        )?;
+        p.center_text(&mut self.canvas, words, w / 2., h / 2. + 8., ui::Font::Semi(24), ui::MIST)?;
+        ensure!(present(&mut self.canvas), "SDL present failed");
+        Ok(())
+    }
+
+    /// Reconnecting chip (Connecting before any stream ran), then after ~10 s
+    /// the Lost sheet, which stays up through the retries behind it until
+    /// Reconnect or Back. Returns false to go back to the computers; true to
+    /// try again (now or after `delay`).
+    fn v1_wait(&mut self, delay: Duration, cause: &str, streamed: bool) -> Result<bool> {
+        let creator = self.canvas.texture_creator();
+        let k = ui_scale(self.canvas.window());
+        let mut p = ui::Painter::new(&creator, k);
+        let since = *self.v1_since.get_or_insert_with(std::time::Instant::now);
+        let start = std::time::Instant::now();
+        let host = self.v1_host.clone();
+        let mut buttons = None;
+        // Another device took over: offer Reconnect and wait for the person,
+        // or two viewers would take the session from each other forever.
+        // A busy host likewise: retrying would never get in, and taking
+        // over is the person's choice.
+        // Disconnect or removal on the host is final too: say so and wait.
+        let taken = hud::ended(cause)
+            || (hud::busy(cause) && since.elapsed() >= laminar_live::BUSY_GRACE);
+        let patience = self.v1_patience(streamed);
+        let lost = |since: std::time::Instant| taken || since.elapsed() >= patience;
+        let address = self.v1_address.clone();
+        if !taken && !hud::forgotten(cause) && self.v1_look.is_none() {
+            self.v1_look = locked::Look::start(&address);
+        }
+        let mut page = locked::Locked::new(&creator, &address, &host);
+        while taken || page.open || start.elapsed() < delay {
+            // It answers, but no host does: nobody is signed in there.
+            let away = !taken && self.v1_look.as_mut().is_some_and(|l| l.poll());
+            page.poll(None);
+            if page.done {
+                self.v1_since = None;
+                self.v1_signed = Some(locked::signed_in());
+                return Ok(true);
+            }
+            while let Some(e) = self.event() {
+                let ek = k / self.canvas.window().pixel_density().max(0.1);
+                if page.event(&e, ek) {
+                    continue;
+                }
+                use sdl3::gamepad::Button as B;
+                match e {
+                    Event::KeyDown { keycode: Some(Key::Escape), .. }
+                    | Event::GamepadButtonDown { button: B::East, .. } => return Ok(false),
+                    Event::KeyDown { keycode: Some(Key::Return), .. }
+                    | Event::GamepadButtonDown { button: B::South | B::Start, .. } => {
+                        // Forgotten: Pair again opens pairing, never a dial.
+                        if hud::forgotten(cause) {
+                            self.v1_pair_again = true;
+                            return Ok(false);
+                        }
+                        if away {
+                            page.show();
+                            continue;
+                        }
+                        // Reconnect: the count starts again.
+                        self.v1_since = None;
+                        return Ok(true);
+                    }
+                    Event::MouseButtonDown { x, y, .. } => {
+                        let (x, y) = (x / ek, y / ek);
+                        let hit =
+                            |r: &FRect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+                        if let Some((again, back)) = buttons {
+                            if hit(&again) && hud::forgotten(cause) {
+                                self.v1_pair_again = true;
+                                return Ok(false);
+                            }
+                            if hit(&again) && away {
+                                page.show();
+                                continue;
+                            }
+                            if hit(&again) {
+                                self.v1_since = None;
+                                return Ok(true);
+                            }
+                            if hit(&back) {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if self.quit {
+                return Ok(false);
+            }
+            p.t = since.elapsed().as_secs_f32();
+            let (w, h) = self.v1_frame(&mut p)?;
+            if page.open {
+                page.draw(&mut self.canvas, &mut p, (w, h))?;
+                ensure!(present(&mut self.canvas), "SDL present failed");
+                page.presented();
+                std::thread::sleep(Duration::from_millis(16));
+                continue;
+            }
+            if !lost(since) && !away {
+                if streamed {
+                    hud::chip(&mut self.canvas, &mut p, w, h, &host, since.elapsed().as_secs_f64())?;
+                } else {
+                    self.v1_connecting_mark(&mut p, w, h, &host)?;
+                }
+            } else {
+                buttons = Some(hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, streamed, away)?);
+            }
+            page.notice(&mut self.canvas, &mut p, (w, h), FRect::new(0., 0., 0., 0.))?;
+            // LAMINAR_WAIT_SHOT=PREFIX: save PREFIX-wait.bmp and PREFIX-lost.bmp once each (Deck screenshots).
+            if let Ok(prefix) = std::env::var("LAMINAR_WAIT_SHOT") {
+                let name = format!("{prefix}-{}.bmp", if buttons.is_some() { "lost" } else { "wait" });
+                if !std::path::Path::new(&name).exists()
+                    && let Ok(surface) = self.canvas.read_pixels(None)
+                {
+                    let _ = surface.save_bmp(&name);
+                }
+                // LAMINAR_WAIT_PRESS=1 (with the shot): press the sheet's
+                // primary button once the Lost sheet is saved.
+                if buttons.is_some() && std::env::var_os("LAMINAR_WAIT_PRESS").is_some() {
+                    if hud::forgotten(cause) {
+                        self.v1_pair_again = true;
+                        return Ok(false);
+                    }
+                    self.v1_since = None;
+                    return Ok(true);
+                }
+            }
+            ensure!(present(&mut self.canvas), "SDL present failed");
+            std::thread::sleep(Duration::from_millis(33));
+        }
+        Ok(true)
+    }
+}
+
+#[test]
+fn the_log_never_names_a_peer() {
+    assert_eq!(scrub("connect 100.64.0.12:49873: timed out"), "connect ADDR timed out");
+    assert_eq!(scrub("to [fd7a:115c::1]:9, (os error 10055)"), "to ADDR (os error 10055)");
+    assert_eq!(scrub("session host 1797900000000001 started"), "session host 1797900000000001 started");
+}
