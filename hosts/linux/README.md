@@ -1,0 +1,169 @@
+# Linux host
+
+It shares the desktop you are signed in to, or a private one on a computer without a screen. Which program you need depends on the desktop:
+
+| `echo $XDG_SESSION_TYPE` says | You need |
+|---|---|
+| `x11` | [the X11 host](#an-x11-desktop), `laminar` |
+| `wayland` | [the Wayland host](#wayland-a-first-version), `laminar-wayland`. A `$DISPLAY` is set there too, but behind it are only older programs, not your desktop |
+| `tty`, or nothing | [a private desktop](#a-computer-without-a-screen) for the X11 host |
+
+## Build it
+
+On 64-bit Ubuntu or Debian. [Get the source and Rust](../../README.md#build-it) first, and run everything from the top folder. These are the packages for the X11 host:
+
+```sh
+sudo apt install build-essential cmake curl git pkg-config libx11-dev libxext-dev libxfixes-dev libxtst-dev libpulse-dev libva-dev
+sudo apt install x11-xserver-utils xcvt pulseaudio-utils
+bash hosts/linux/build.sh
+```
+
+The second line is for the running host: it changes the screen's size with `xrandr`, and with `pactl` it passes on a viewer's microphone. This computer's speakers go on playing: muting them would mute the stream too. The result is `target/linux/laminar`. `NVIDIA_ONLY=1` builds without `libva-dev`, and then the host refuses Intel and AMD cards.
+
+Then one of these, for what encodes the picture:
+
+- an NVIDIA card: its own driver, 570 or newer (`nvidia-smi` shows it; on Ubuntu `sudo ubuntu-drivers install` gets one), and `sudo apt install nvidia-settings`;
+- an Intel or AMD card: its VA-API driver, see below;
+- none: `sudo apt install libopenh264-7` on Ubuntu 24.04, `libopenh264-8` on Debian 13.
+
+## As a package
+
+`bash hosts/linux/package/deb.sh` makes a package for Ubuntu 24.04, Debian 13 and newer out of both hosts, X11 and Wayland. Build it on Ubuntu 24.04, after both build scripts. Install it with `sudo apt install ./out/linux/laminar-host_*.deb`, and run `laminar` in a terminal on the desktop you want to share. That picks the host for this desktop, shares now and after every sign-in, lists this computer's addresses and takes the four digits of a new device. `laminar --help` has the rest. Settings go into `~/.config/laminar.conf`, one a line: on a computer without a card that encodes, such as a virtual machine, write `LAMINAR_NO_HARDWARE=1` there, and in a container `LAMINAR_ADDRESS=` with the address that other devices reach it by. After `laminar off` and removing the package, the pairings are still in `~/.laminar`. It uses Tailscale's address too if Tailscale runs. The package also lets the person at the computer make the controllers that a viewer sends.
+
+On Arch and what is built on it, such as Omarchy, `makepkg -si` in [`package/arch`](package/arch) builds and installs the same host and the viewer from the newest commit. Then `laminar` shares this computer, and `laminar-viewer` opens another one.
+
+The page for browsers is in a package only if `bash clients/web/build.sh` ran before the host was built (what that needs is in [the main guide](../../README.md#build-it)).
+
+Without the package, start the host by hand:
+
+## An X11 desktop
+
+In a terminal on that desktop:
+
+```sh
+target/linux/laminar "$DISPLAY" --lan
+```
+
+It says "Sharing" with the computer's name, and stays running. `--lan` listens on this computer's own Ethernet and Wi-Fi addresses, port 8789, and needs no Tailscale. Viewers can find it there by name (DNS-SD). Over Tailscale give the computer's own Tailscale IPv4 address instead of `--lan`, or both. A home address without `--lan` is refused, and so is any public one. Another port goes after the address, like `100.64.0.5:49873`. Nothing is installed as a service.
+
+A new device shows four digits. Type them on this computer in a second terminal, also over SSH, as the user the host runs as:
+
+```sh
+target/linux/laminar --pair 1234
+```
+
+Up to eight viewers can reconnect without another code. Disconnect the active viewer before switching. Anyone approved can see and control everything on this desktop. The host stores credentials in a mode 0600 file under `~/.laminar` (0700), for each display and address. Treat it as a private key. To revoke access, stop the host and start it once with the same display and address and `--list-viewers`, then with `--remove-viewer ID`. Changing from a Tailscale address to `--lan` alone means pairing again.
+
+It listens again after a viewer leaves. `--once` ends it after one session.
+
+## A computer without a screen
+
+Xvfb is a screen in memory that only your user can reach. This starts one with a window manager and a terminal on it, so that there is something to see, and shares it:
+
+```sh
+sudo apt install xvfb xauth openbox xterm
+xvfb-run -a -s "-screen 0 1920x1080x24 -nolisten tcp" sh -c 'openbox & xterm & exec target/linux/laminar "$DISPLAY" --lan --no-audio'
+```
+
+Pair as above. `--no-audio` is for a computer without a sound server. Xvfb keeps the size it was started with, so start it with the size you want. It takes no other from `xrandr` (tried with 21.1.12 on Ubuntu 24.04), and the host then logs "Could not switch to".
+
+In a container, `--lan` needs the network of the computer around it (`docker run --network host`). In one with a network of its own, give the container's private address too: `10.0.0.2 --lan`. Publishing a container's port with Docker's `-p` opens it wherever that computer can be reached, which can include the internet. To pair, run the host's own program inside: `docker exec -u USER CONTAINER /path/to/laminar --pair 1234`.
+
+## Encoders
+
+The host picks its encoder when it starts. A card whose driver isn't ready ends it. Start it again then, or let whatever starts it for you do that. On a machine with both NVIDIA and other graphics, if the NVIDIA driver comes up late the host stays on VA-API until it restarts. An NVIDIA card that can't encode HEVC is passed over. If its driver said so by refusing, the host asks again between sessions, and ends once the card encodes, to be started again. The same binary runs on all of these:
+
+- **NVIDIA**: GPU 0, through a driver with CUDA and NVENC API 13 support. It sends AV1 if the card encodes it and the viewer accepts it, otherwise HEVC. Tested on an RTX 4090. On an RTX 2080 Super only the encoder was tested, in HEVC. Install `nvidia-settings`: the host uses it to switch page flipping off while a viewer is here. Without it every second picture stays unseen.
+- **Intel and AMD**: HEVC through VA-API, on the first `/dev/dri/renderD*` that encodes it. The user needs access to that device, usually through the `render` group. Intel needs Debian's `intel-media-va-driver-non-free` for that, because the free build has no HEVC encoder. A chip or a driver without HEVC encodes H.264 instead. Tested on Intel UHD (10th generation). Tested on AMD on a Steam Deck, with the viewer on the Deck itself: 1080p at 59 to 60 pictures a second, 1440p at 29.
+- **No card that encodes**, such as a virtual machine: the processor does it, in H.264, through OpenH264 2.4 to 2.7. That is `libopenh264-8` on Debian 13 and `libopenh264-7` on Ubuntu 24.04. At 1080p a picture takes 6 to 7 ms on four cores of a fast desktop processor. A screen larger than 4K moves at half its size. `LAMINAR_NO_HARDWARE=1` chooses this although there is a card, for one that is too old. The library is never part of Laminar: H.264 is patented.
+
+Sound comes from the default output. Set `PULSE_SOURCE` to another sink's `.monitor` source, or `PULSE_SERVER` to another PulseAudio or PipeWire-Pulse socket. Viewers show the computer's own name, or `LAMINAR_NAME` if it is set. `--no-audio` sends no sound, and `--view-only` takes no input.
+
+## Sizes, windows and programs
+
+A screen that a graphics card's driver runs takes the viewer's size for a session and goes back to its own afterwards: at once when the viewer disconnects, 30 seconds after a lost viewer's last sign of life, and at the next start after a crash. If that is another size than the screen has, and the screen lists it only at rates clearly below 60 Hz (59.94 is near enough) or not at all, the host adds a mode for it. A monitor or TV that takes such a mode but can't show it stays dark until the session ends; the stream is fine.
+
+For a viewer with a dense display the desktop is drawn at 200%, and goes back with the size. Open GTK programs, Firefox and Chrome follow at once. Programs that read `Xft.dpi` when they start get it from their next start. The panels of GNOME and KDE keep their size: on X11, KDE takes a new scale only at the next login, and GNOME was not tried.
+
+After a new size, windows larger than the screen or partly outside are brought inside it, and get their size and place back once the screen is as large as before. One that was resized by hand in the meantime stays that way. A game in full screen isn't touched, and a program with a minimum size keeps that.
+
+"Start in" in the viewers also lists the programs that are open here. The one picked comes to the front and fills the viewer's screen, maximized, with its title bar and any panels still there. It opens first if it was closed. Its window goes back when the size does. This needs a window manager that maximizes windows; tried with openbox and xfwm4. Programs from Flatpak or another container are listed and filled, but not opened when closed (by the code; not tried).
+
+## Wayland, a first version
+
+`laminar-wayland` is a program of its own, for the desktop you are signed in to. It uses parts of the X11 host, so [build that](#build-it) first, with all its packages. Then:
+
+```sh
+sudo apt install libwayland-dev libwayland-bin libxkbcommon-dev libpipewire-0.3-dev libsystemd-dev
+bash hosts/linux/wayland/build.sh
+```
+
+In a terminal on the desktop you want to share:
+
+```sh
+target/linux/wayland/laminar-wayland --lan
+```
+
+Over Tailscale give the computer's own Tailscale IPv4 address instead. A new device shows four digits. Type them in a second terminal:
+
+```sh
+target/linux/wayland/laminar-wayland --pair 1234
+```
+
+`--lan`, `--pair CODE`, `--pair`, `--list-viewers` and `--remove-viewer ID` do the same as in the X11 host. Without `--lan` nothing on the home network can reach it. With it the host is found there by its name, and a new device still has to show its four digits: type them with `laminar-wayland --pair CODE`. It never listens on a public address.
+
+`laminar-wayland --lan --check` says which of the two ways your desktop takes, and lists its monitors. It ends with an error code on KDE and GNOME, which is no fault. **Hyprland** gives the screen, mouse and keyboard directly. **KDE** and **GNOME** need their portal (`xdg-desktop-portal-kde` or `-gnome`) and PipeWire, which they bring along. They ask you once, in their own window, whether Laminar may share the screen and control it. On GNOME switch "Allow Remote Interaction" on there. `--output NAME` picks the monitor on Hyprland, on the others you pick it in that window. `--portal` takes the second way everywhere.
+
+Tried on 23 and 24 December 2026 with Hyprland 0.57.2, KDE Plasma 6.8.4 and GNOME 51.2, each on a hidden 1080p screen with an RTX 2080 Super: scrolling text came at 58 to 60 pictures a second, half of them encoded within 9 to 16 ms of the desktop drawing them. Clicks, typed text and the pointer were right on all three. `--lan` was tried on Hyprland, from a second computer on a network inside the test's container. Sound, Intel, AMD and a desktop on a real monitor weren't tried.
+
+It shows one monitor at the size it has. Not there yet: the viewer's own size and extra screens, the clipboard and files, the microphone, controllers, "Start in", locking the pointer for games, and 10-bit monitors on Hyprland. Sway should work like Hyprland, and wasn't tried either.
+
+## Tier 2 test, for developers
+
+This isn't needed to share a computer.
+
+Use Xvfb, xauth, FFmpeg, pulseaudio and pacat on the host. The fixture starts its own display and an isolated Pulse server with one null sink. Use an empty, private runtime directory.
+
+```sh
+g++ -O2 -std=c++20 tests/conform/pattern.cpp -lX11 -o target/linux/pattern
+ffmpeg -loglevel error -f lavfi -i sine=frequency=440:sample_rate=48000 \
+  -ac 2 -t 60 -f s16le -y target/linux/tone.pcm
+mkdir -m 700 -p target/linux/runtime
+XDG_RUNTIME_DIR="$PWD/target/linux/runtime" LINUX_ADDR="$HOST_TAILNET_IP:49873" bash tests/conform/linux.sh
+```
+
+`build.sh` also checks the comparison of captured pictures, which needs no display. Name one to time real captures on it. Add `draw` to cover that display with a test picture for half a minute and check that each new picture wakes the capture; use a private one. `video DIR` covers a private `Xvfb -fbdir DIR` with a video whose pictures appear some time after their reports, as on a graphics card, and types letters below it. On an NVIDIA screen `small` times small squares drawn on a still screen, read by the X server and by the card, `stuck` checks that a card showing an old picture never gets through, and `pointer` that a very large pointer is out of the pictures within two seconds. That one fails beside a full card, a known limit that blocks nothing. `still` counts how often a screen without changes is read, with and without a compositor. `half` instead of `draw` counts the pictures caught between a clear and the drawing that follows.
+
+```sh
+g++ -std=c++20 -O3 -Itarget/linux -Icore/live/include -I. tests/conform/linux_capture.cpp \
+  -lX11 -lXext -ldl -pthread -o target/linux/capture && target/linux/capture
+```
+
+On a Mac with hardware decoding, enter the host's eight digits when prompted by the shell below. The test sends a click and an A key to the private pattern window. Only run it against that fixture. The red square must turn blue and the viewer must decode the tone.
+
+```sh
+read -r LINUX_CODE
+LINUX_CODE="$LINUX_CODE" LINUX_ADDR="$HOST_TAILNET_IP:49873" \
+  cargo test --locked --release -p laminar-live --lib linux_session -- --ignored --nocapture
+unset LINUX_CODE
+```
+
+The test adds `tests/profiles/lan.toml` to the real UDP path. Frame rows record capture and decode times, clock offset, cumulative incoming IP bytes, RTT, movie dimensions and layer readout time. Times are in nanoseconds. Compare captures using `decode + offset - capture`. The viewer does not present to a screen.
+
+## Games
+
+The Windows desktop viewer accepts `laminar-viewer.exe --game-hz=60` or `--game-hz=120`. Pair with the Linux mirror at its numeric address. Lock mouse in the quick menu toggles relative motion. The Windows viewer can send held USB keyboard usages to the Linux host. Use a US XKB layout and turn off Ctrl/Cmd swapping for games. XTest targets the X server, including a grabbed pointer. Games that require a kernel mouse or raw HID need additional support. A controller on the viewer becomes a virtual Xbox 360 pad through /dev/uinput, which the host's user must be able to open. A PlayStation controller becomes a DualSense with touchpad, motion, lights and trigger effects through /dev/uhid, if the user can open that too and the kernel has its hid-playstation driver, and an Xbox pad otherwise. On a desktop its touchpad also moves the pointer, as a real one's does. For Steam and other games to read all of it, their user needs access to the new /dev/hidraw device, which Steam's own udev rules give. Neither device is open to ordinary users by default.
+
+The host samples at the negotiated refresh (60 by default). A paced worker owns the private root capture. One slot is being written, one holds the latest available image, one stays with the encoder and the engine, and one is kept until the engine has taken the next image. With an NVIDIA card, look for `CUDA MIT-SHM pinned 4/4`. The driver can transfer even-sized game frames directly from pinned XShm memory into the NVENC input buffer while the engine computes damage. Unpinned or odd-sized sources use a synchronous copy.
+
+On a screen that NVIDIA's X driver draws, the host reads it through OpenGL. The driver fetches a picture for XShmGetImage in pieces of 256 KB, and beside a game that fills the card each piece costs it about a millisecond: 63 ms for 2560x1440 on an RTX 2080 SUPER, so 15 new pictures a second. OpenGL has the card's copy engine fetch it in 1.1 ms, on a free and a full card. The X server confirms a few rows before each picture. `Screen read by the card` in the log says that it has confirmed enough of them, and `Screen read by the X server` that it didn't, or that another driver draws the screen. A pointer larger than the card can show is drawn into the screen by the X server, which then reads it. The host looks for such a pointer four times a second, so the first pictures can show it twice: about 0.1 s on a free card. Beside a full card it doesn't notice, and the viewer sees it twice all the time. Ordinary pointers aren't affected. Xvfb is a system-memory framebuffer, so the path still crosses PCIe. No NvFBC or CUDA toolkit required.
+
+For an accelerated 1080p fixture install EGL and GLES3 development headers alongside the Tier 2 dependencies. Compile on the Linux test host and use the private runtime, tone and address from above.
+
+```sh
+g++ -O3 -std=c++20 tests/conform/linux_gpu.cpp -lX11 -lXext -lEGL -lGLESv2 -o target/linux/gpu
+XDG_RUNTIME_DIR="$PWD/target/linux/runtime" LINUX_ADDR="$HOST_TAILNET_IP:49873" \
+  LINUX_APP=gpu LINUX_HZ=120 bash tests/conform/linux.sh
+```
+
+Set the same `LINUX_HZ` on the Mac test command. Optional viewer variables are `LINUX_SECONDS` (6–45, default 12) and `LINUX_DOWN_BPS` (override the LAN profile's downlink). The demo renders a procedural tunnel using NVIDIA device EGL, then reads it back to present to Xvfb. It turns blue only on a click at the expected coordinates, relative motion of (+3, −2) under pointer grab and an A press. The fixture still requires the operator's pairing approval. When benchmarking, build the viewer test first so compilation does not consume the pairing or workload interval.
