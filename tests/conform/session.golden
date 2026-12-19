@@ -1,0 +1,14 @@
+paired 128x128 resume=false hz=60 caps={"edits":true,"media_probe":true,"extended_input":true,"key_copy":true,"inline_stamp":true,"regions":true,"game_mode":true,"tile_batch":true,"audio_route":true,"planar_batch":true,"atomic_refine":true,"pair_busy":true,"host_info":true,"input_repeat":true,"confirmed_end":true,"glyphs":true,"mouse_buttons":true,"fresh_dial":true,"moving_text":true,"spare_packets":true,"post_quantum":true}
+present 128x128 crc=dcc48ee0 lost=1
+inject 2 button=0 Injection { hid: 0, mac_key: 0, win_key: 0, first: 0, second: 0, length: 0, modifiers: 0, win_scan: 0 }
+inject 6 button=0 Injection { hid: 0, mac_key: 0, win_key: 0, first: 0, second: 0, length: 0, modifiers: 0, win_scan: 0 }
+inject 4 button=63 Injection { hid: 56, mac_key: 44, win_key: 191, first: 0, second: 0, length: 0, modifiers: 12, win_scan: 0 }
+inject 4 button=99 Injection { hid: 0, mac_key: 8, win_key: 0, first: 99, second: 0, length: 1, modifiers: 0, win_scan: 0 }
+inject 4 button=57151 Injection { hid: 0, mac_key: 0, win_key: 0, first: 55356, second: 57151, length: 2, modifiers: 0, win_scan: 0 }
+inject 9 button=122 Injection { hid: 58, mac_key: 122, win_key: 112, first: 0, second: 0, length: 0, modifiers: 8, win_scan: 0 }
+inject 9 button=115 Injection { hid: 74, mac_key: 115, win_key: 36, first: 0, second: 0, length: 0, modifiers: 8, win_scan: 0 }
+watchdog up
+paired 192x128 resume=true hz=60 caps={"edits":true,"media_probe":true,"extended_input":true,"key_copy":true,"inline_stamp":true,"regions":true,"game_mode":true,"tile_batch":true,"audio_route":true,"planar_batch":true,"atomic_refine":true,"pair_busy":true,"host_info":true,"input_repeat":true,"confirmed_end":true,"glyphs":true,"mouse_buttons":true,"fresh_dial":true,"moving_text":true,"spare_packets":true,"post_quantum":true}
+present 192x128 crc=7c3583da lost=0
+paired 192x128 resume=true hz=60 caps={"edits":true,"media_probe":true,"extended_input":true,"key_copy":true,"inline_stamp":true,"regions":true,"game_mode":true,"tile_batch":true,"audio_route":true,"planar_batch":true,"atomic_refine":true,"pair_busy":true,"host_info":true,"input_repeat":true,"confirmed_end":true,"glyphs":true,"mouse_buttons":true,"fresh_dial":true,"moving_text":true,"spare_packets":true,"post_quantum":true}
+present 192x128 crc=da63aec0 lost=0
