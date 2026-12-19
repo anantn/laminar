@@ -1,0 +1,13 @@
+paired 128x128 resume=false hz=0 caps={"edits":true,"media_probe":true,"key_copy":true,"inline_stamp":true,"regions":true,"game_mode":true,"tile_batch":true,"audio_route":true,"planar_batch":true,"atomic_refine":true,"pair_busy":true,"host_info":true,"input_repeat":true,"confirmed_end":true,"glyphs":true,"fresh_dial":true,"moving_text":true,"spare_packets":true,"post_quantum":true}
+400 kind=6 x=0 y=0 phase=0 momentum=0
+400 kind=1 x=30 y=0 phase=0 momentum=0
+910 kind=1 x=0 y=0 phase=0 momentum=0
+drop drag delta
+drop drag delta
+2650 kind=1 x=14 y=0 phase=0 momentum=0
+2650 kind=7 x=0 y=0 phase=0 momentum=0
+2840 kind=3 x=0 y=0 phase=1 momentum=0
+2840 kind=3 x=28 y=0 phase=2 momentum=0
+2850 kind=3 x=0 y=0 phase=4 momentum=0
+2850 kind=3 x=6 y=0 phase=0 momentum=1
+2870 kind=3 x=0 y=0 phase=0 momentum=3
