@@ -1,0 +1,22 @@
+1 ICON "Laminar.ico"
+// The name Windows shows in Task Manager and when it asks about the firewall.
+1 VERSIONINFO
+FILEVERSION 0,10,0,0
+PRODUCTVERSION 0,10,0,0
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Laminar"
+      VALUE "ProductName", "Laminar"
+      VALUE "FileVersion", "0.10"
+      VALUE "ProductVersion", "0.10"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 0x04B0
+  END
+END
