@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Laminar</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Cpath d=%27M1 5q4-3 7 0t7 0M1 9q4-3 7 0t7 0M1 13q4-3 7 0t7 0%27 fill=%27none%27 stroke=%27%233ee6da%27 stroke-width=%271.6%27/%3E%3C/svg%3E">
+<link rel="manifest" href="app.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#050e26">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="style.css">
+<main id="start">
+  <h1>Laminar</h1>
+  <ul id="hosts"></ul>
+  <div id="shown" hidden>
+    <p id="told"></p>
+    <output id="digits"></output>
+    <p id="expires"></p>
+    <p><button id="unpair">Cancel</button> <button id="ssh" class="plain" aria-expanded="false"></button></p>
+    <div id="remote" hidden></div>
+  </div>
+  <form id="pair" hidden>
+    <label for="code" id="who"></label>
+    <input id="code" inputmode="numeric" autocomplete="off" pattern="[0-9 ]*" maxlength="9" placeholder="1234 5678">
+    <button>Pair</button>
+  </form>
+  <p id="note" role="status"><i>This browser can’t run Laminar. Update it, or use a current Chrome, Edge, Safari or Firefox.</i></p>
+</main>
+<section id="past" hidden>
+  <header><button id="past-back" class="plain" aria-label="Back">‹</button><b id="past-name"></b> <span>/ <span>Sessions</span></span></header>
+  <div id="past-page"></div>
+</section>
+<section id="view" hidden>
+  <canvas id="screen" tabindex="0"></canvas>
+  <img id="pointer" alt="" hidden>
+  <i id="ring" hidden></i>
+  <div id="menu" role="menu" aria-label="Controls" hidden></div>
+  <aside id="lesson" role="status" hidden></aside>
+  <div id="pulls" aria-hidden="true" hidden><i></i><i></i></div>
+  <aside id="more" aria-label="More" hidden>
+    <header><b id="name"></b><span id="state"></span></header>
+    <div id="rows"></div>
+    <p id="keyed"></p>
+  </aside>
+  <aside id="edit" aria-label="Edit menu" hidden></aside>
+  <p id="caption" role="status" hidden></p>
+  <p id="toast" role="status" hidden></p>
+  <input id="files" type="file" multiple hidden>
+  <aside id="copies" role="status" hidden>
+    <span id="copying"></span>
+    <button id="save">Save</button>
+    <button id="stop" aria-label="Dismiss">×</button>
+  </aside>
+  <aside id="away" role="status" hidden>
+    <b id="trying"></b>
+    <p id="why"></p>
+    <button id="again">Reconnect now</button>
+    <button id="back">Back to computers</button>
+  </aside>
+  <textarea id="typing" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type on the computer"></textarea>
+  <footer id="keys" hidden>
+    <button data-key="41">Esc</button>
+    <button data-key="43">Tab</button>
+    <button data-hold="4" aria-pressed="false">Ctrl</button>
+    <button data-hold="2" aria-pressed="false">Alt</button>
+    <button data-hold="1" aria-pressed="false" id="command">⌘</button>
+    <button data-key="80" aria-label="Left">←</button>
+    <button data-key="81" aria-label="Down">↓</button>
+    <button data-key="82" aria-label="Up">↑</button>
+    <button data-key="79" aria-label="Right">→</button>
+  </footer>
+  <audio id="speaker" autoplay></audio>
+</section>
+<script type="module" src="main.js"></script>
+</html>
