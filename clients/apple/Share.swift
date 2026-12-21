@@ -1,0 +1,1035 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+// This Mac: the app's sharing page. Viewing never needs any of this; nothing
+// is installed or asked for until Share is first switched on. The sharing
+// engine is the signed "Laminar Host.app" at a fixed path, so its Screen
+// Recording grant and Keychain pairings survive app updates. The page talks to
+// it over the share link (core/live/src/share.rs), which only this user's
+// processes can open.
+
+struct ShareDevice: Codable, Identifiable, Equatable {
+  var id = "", name = ""
+  var last_seen: UInt64?
+  var live = false
+  /// The devices it let in, which go with it when it is removed.
+  var added: [String]?
+}
+
+struct ShareStep: Codable, Identifiable, Equatable {
+  var id = "", title = ""
+  var done = false, optional = false
+  /// Allowed only for apps the person chose. Missing from a host that doesn't know.
+  var limited: Bool?
+}
+
+/// One way to reach this Mac, as a viewer types it (core/live/src/reach.rs).
+struct ShareAddress: Codable, Equatable {
+  var via = "", name = "", address = ""
+}
+
+struct ShareStatus: Codable, Equatable {
+  var state = "off", name = ""
+  var viewer: String?
+  var controlling = false
+  var stats = "", code = ""
+  var code_seconds: UInt32 = 0
+  var words = ""
+  var allow_pairing = true, audio = true
+  var devices: [ShareDevice] = []
+  var steps: [ShareStep] = []
+  var addresses: [ShareAddress] = []
+  var waiting = ""
+  var requests: [AskRequest] = []
+  var request_wait: UInt32 = 0
+  var news: [LetIn] = []
+  var dictation = ShareDictation()
+
+  init() {}
+  init(from decoder: Decoder) throws {
+    // Missing fields keep their defaults, as serde(default) does.
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    func v<T: Decodable>(_ k: CodingKeys, _ d: T) -> T { (try? c.decodeIfPresent(T.self, forKey: k)) ?? d }
+    state = v(.state, ""); name = v(.name, ""); viewer = v(.viewer, nil)
+    controlling = v(.controlling, false); stats = v(.stats, ""); code = v(.code, "")
+    code_seconds = v(.code_seconds, 0); words = v(.words, "")
+    allow_pairing = v(.allow_pairing, true); audio = v(.audio, true)
+    devices = v(.devices, []); steps = v(.steps, [])
+    addresses = v(.addresses, []); waiting = v(.waiting, "")
+    requests = v(.requests, []); request_wait = v(.request_wait, 0); news = v(.news, [])
+    dictation = v(.dictation, ShareDictation())
+  }
+}
+
+/// Optional dictation's speech model, as the engine reports it.
+struct ShareDictation: Codable, Equatable {
+  var state = "off"  // off, downloading, ready, failed
+  var have: UInt64 = 0, total: UInt64 = 0
+  var why = ""
+  init() {}
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "off"
+    have = (try? c.decodeIfPresent(UInt64.self, forKey: .have)) ?? 0
+    total = (try? c.decodeIfPresent(UInt64.self, forKey: .total)) ?? 0
+    why = (try? c.decodeIfPresent(String.self, forKey: .why)) ?? ""
+  }
+  static let licence = URL(string: "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/")!
+  static func megabytes(_ bytes: UInt64) -> String { T("\((bytes + 500_000) / 1_000_000) MB") }
+}
+
+/// Where sharing keeps its files. LAMINAR_SHARE_HOME moves all of it (test
+/// profiles), so a test never touches the real engine, agents or socket.
+struct ShareFiles {
+  let home: URL
+  init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    home = environment["LAMINAR_SHARE_HOME"].map { URL(fileURLWithPath: $0) }
+      ?? FileManager.default.homeDirectoryForCurrentUser
+  }
+  var support: URL { home.appendingPathComponent("Library/Application Support/Laminar") }
+  var socket: URL { support.appendingPathComponent("share.sock") }
+  var settings: URL { support.appendingPathComponent("share.json") }
+  var engine: URL { home.appendingPathComponent("Applications/Laminar Host.app") }
+  /// What the engine prints, and beside it its session logs, as hosts/mac/desktop.sh has it.
+  var logs: URL { home.appendingPathComponent("Library/Logs/laminar-host") }
+  var agent: URL { home.appendingPathComponent("Library/LaunchAgents/\(LaunchAgent.label).plist") }
+  var otherAgent: URL { home.appendingPathComponent("Library/LaunchAgents/\(LaunchAgent.other).plist") }
+  /// The engine this app carries, copied to `engine` when Share is switched on.
+  var embedded = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/Sharing/Laminar Host.app")
+}
+
+/// How the engine is started. Read from share.json; the first Share-on of a
+/// computer that already shares keeps what it used.
+struct ShareSettings: Codable, Equatable {
+  /// "auto:PORT": Tailscale while it runs, and this network if `lan`. Else the one address to use.
+  var bind = ShareSettings.usual
+  static let usual = "auto:8789"  // laminar_live::viewer::PORT
+  /// What saved settings mean that name no address: a Mac from before 8789 keeps its port.
+  static let before = "auto:49761"
+  var control = true       // viewers may use the mouse and keyboard
+  /// Listen on this network (Ethernet and Wi-Fi) too. On for a Mac that shares
+  /// for the first time (`first`). Settings that don't mention it mean no.
+  var lan = false
+  static let first = ShareSettings(lan: true)
+  init(bind: String = ShareSettings.usual, control: Bool = true, lan: Bool = false) {
+    (self.bind, self.control, self.lan) = (bind, control, lan)
+  }
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let saved = try c.decodeIfPresent(String.self, forKey: .bind) ?? ""
+    bind = saved.isEmpty ? Self.before : saved
+    control = try c.decodeIfPresent(Bool.self, forKey: .control) ?? true
+    lan = try c.decodeIfPresent(Bool.self, forKey: .lan) ?? false
+  }
+  /// `moved`: this Mac no longer has the address in `bind`, so it isn't kept.
+  mutating func choose(lan on: Bool, moved: Bool) {
+    lan = on
+    if moved, let port = bind.split(separator: ":").last { bind = "auto:\(port)" }
+  }
+  var arguments: [String] {
+    // The engine finds its own addresses and follows them (listen.rs), so
+    // Tailscale installed later, or a new address, needs nothing here.
+    var a = ["--desktop", "virtual", "--share", "--bind", bind]
+    if lan { a.append("--lan") }
+    a.append(control ? "--control" : "--view-only")
+    return a
+  }
+}
+
+@MainActor final class ShareModel: ObservableObject {
+  static let shared = ShareModel()
+  @Published var status: ShareStatus?
+  @Published var settings = ShareSettings(bind: ShareSettings.before)
+  /// What macOS allows, before sharing is switched on: nil until asked here.
+  @Published private(set) var setup: ShareStatus?
+  /// The engine runs only to ask for the permissions (`--setup`).
+  private var settingUp: Date?
+  /// Switched on here just now. If a permission is gone, it goes off again.
+  private var fresh = false
+  @Published var error = ""
+  /// What the engine said before it restarted: macOS allowed the screen, the
+  /// networks changed, or an update. The page keeps it while the new one starts.
+  @Published private var held: ShareStatus?
+  var shown: ShareStatus? { status ?? (installed && quiet == .starting ? held : nil) }
+  /// The agent that keeps the engine running is installed: sharing is on,
+  /// or will be by itself, whether or not the engine answers yet.
+  @Published private(set) var installed = false
+  /// Why an installed engine doesn't answer.
+  enum Quiet { case starting, trying, stopped }
+  @Published private(set) var quiet = Quiet.starting
+  private var quietSince = Date()
+  /// Switched off here. An engine that was still starting ends once it answers.
+  private var off = false
+  let files: ShareFiles
+  private var client: OpaquePointer?
+  private var retry: Timer?
+  /// The way through System Settings, beside its window.
+  let guide: PermissionGuide
+
+  init(files: ShareFiles = ShareFiles(), preview: ShareStatus? = nil, quiet: Quiet? = nil) {
+    self.files = files
+    guide = PermissionGuide(app: files.engine)
+    defer { guide.ask = { [weak self] in self?.ask($0) } }
+    if preview?.state == "setup" { setup = preview } else { status = preview }
+    installed = quiet != nil || FileManager.default.fileExists(atPath: files.agent.path)
+    self.quiet = quiet ?? .starting
+    // Settings that can't be read are no first time: they may have said Tailscale only.
+    if !everShared { settings = .first }
+    else if let data = try? Data(contentsOf: files.settings),
+            let saved = try? JSONDecoder().decode(ShareSettings.self, from: data) { settings = saved }
+  }
+
+  var sharing: Bool { status != nil }
+  /// What the switch shows, and it can always be turned off.
+  var on: Bool { sharing || installed }
+  var engineInstalled: Bool { FileManager.default.fileExists(atPath: files.engine.path) }
+  private func lacking(_ step: ShareStep) -> Bool {
+    !step.done && (step.id == "screen" || step.id == "control" && settings.control)
+  }
+  /// The permissions that keep the switch off. A Mac that shared before had them.
+  var needed: [ShareStep] {
+    guard !on else { return [] }
+    if let setup { return setup.steps.filter(lacking) }
+    guard !everShared else { return [] }
+    var steps = [ShareStep(id: "screen", title: T("Screen Recording"))]
+    if settings.control { steps.append(ShareStep(id: "control", title: ControlAccess.title)) }
+    return steps
+  }
+  var everShared: Bool { FileManager.default.fileExists(atPath: files.settings.path) }
+
+  /// Watch for a running engine (it may have been started at login).
+  func watch() {
+    #if !UI_TEST
+    dial()
+    look()
+    retry?.invalidate()
+    retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+      MainActor.assumeIsolated {
+        if self.client == nil { self.dial() }
+        self.look()
+        // macOS may have ended it to give it Screen Recording.
+        if self.client == nil, let began = self.settingUp, !self.on, Date().timeIntervalSince(began) > 5 { self.setUp() }
+      }
+    }
+    #endif
+  }
+
+  /// The truth from macOS, not from what this window last did: the agent can
+  /// come and go, and its engine fail to start, while no window is open.
+  func look(now: Date = Date()) {
+    let installed = FileManager.default.fileExists(atPath: files.agent.path)
+    if installed != self.installed { self.installed = installed; quietSince = now }
+    guard installed, status == nil else {
+      quietSince = now
+      if quiet != .starting { quiet = .starting }
+      return
+    }
+    let agent = LaunchAgent(files: files), long = now.timeIntervalSince(quietSince) > 15
+    Task.detached {
+      let loaded = agent.loaded()
+      await MainActor.run {
+        guard self.installed, self.status == nil else { return }
+        let quiet: Quiet = !loaded ? .stopped : long ? .trying : .starting
+        if quiet != self.quiet { self.quiet = quiet }
+      }
+    }
+  }
+
+  private func dial() {
+    let context = Unmanaged.passUnretained(self).toOpaque()
+    client = files.socket.path.withCString { path in
+      live_share_dial(path, context) { context, text in
+        let model = Unmanaged<ShareModel>.fromOpaque(context!).takeUnretainedValue()
+        let line = text.map { String(cString: $0) }
+        DispatchQueue.main.async {
+          MainActor.assumeIsolated {
+            guard let line else { model.hangup(); return }
+            if model.off { return }
+            if let status = try? JSONDecoder().decode(ShareStatus.self, from: Data(line.utf8)) {
+              model.take(status)
+            }
+          }
+        }
+      }
+    }
+    if off && client != nil { send(["cmd": "stop"]) }
+  }
+
+  private func take(_ status: ShareStatus) {
+    // Only while the panel that a click opened is still there.
+    if let asking, asking == guide.id { ask(asking) }
+    asking = nil
+    if status.state == "setup" {
+      if status != setup { setup = status }
+      guide.missing(needed)
+      return
+    }
+    // One that macOS doesn't let share isn't on.
+    if fresh, status.viewer == nil, status.steps.contains(where: lacking) {
+      turnOff()
+      setup = status
+      setup?.state = "setup"
+      return
+    }
+    fresh = false
+    held = nil
+    self.status = status
+    guide.missing(missing)
+  }
+
+  func hangup() {
+    if let client { live_share_hangup(client) }
+    client = nil
+    if off { held = nil } else if var last = status {
+      // Whoever was connected or asked isn't any more.
+      (last.viewer, last.controlling, last.stats, last.code, last.words) = (nil, false, "", "", "")
+      (last.requests, last.news) = ([], [])
+      held = last
+    }
+    status = nil
+  }
+
+  func send(_ command: [String: Any]) {
+    guard let client, let data = try? JSONSerialization.data(withJSONObject: command),
+          let text = String(data: data, encoding: .utf8) else { return }
+    _ = live_share_send(client, text)
+  }
+
+  /// Share on, once macOS allows what it needs.
+  func turnOn() {
+    guard needed.isEmpty else { return }
+    start()
+    fresh = true
+  }
+
+  /// Ask macOS for what sharing needs. Only the engine can, as the grants are its own.
+  func setUp() {
+    error = ""
+    off = false
+    settingUp = Date()
+    do {
+      let agent = LaunchAgent(files: files)
+      var move = ShareMove(files: files, agent: agent)
+      if move.running().isEmpty {
+        try move.installEngine()
+        agent.restart(["--setup"])
+      }
+    } catch { self.error = T("Couldn’t start sharing: \(error.localizedDescription)") }
+  }
+
+  /// A permission's button.
+  func allow(_ step: ShareStep) {
+    guide.show(step.id)
+    if !on && client == nil { setUp() }
+    ask(step.id)
+  }
+  /// Laminar Host asks macOS once more, so that macOS offers it by name.
+  func ask(_ id: String) {
+    guard client != nil else { asking = id; return }
+    asking = nil
+    send(["cmd": "install", "id": id])
+    guide.wasAsked(id)
+  }
+  /// To be asked as soon as the engine is there.
+  private var asking: String?
+
+  func start() {
+    error = ""
+    off = false
+    settingUp = nil
+    do {
+      var move = ShareMove(files: files, agent: LaunchAgent(files: files))
+      // A Mac that already shares keeps its address and control.
+      if !everShared, let existing = move.existing() { settings = existing }
+      try move.run(settings)
+      hangup()  // that engine was stopped; the new one answers soon
+    } catch { self.error = T("Couldn’t start sharing: \(error.localizedDescription)") }
+    quietSince = Date()
+    quiet = .starting
+    look()
+  }
+
+  /// After an update of the app, its sharing part too. Whoever uses this Mac from afar can't
+  /// repair it, so if the new one doesn't answer, the one before comes back, for good.
+  func renew(within: Int = 60, steady: Int = 10) {
+    let new = ShareMove.version(files.embedded), old = ShareMove.version(files.engine)
+    guard installed, let new, new != old, new != UserDefaults.standard.string(forKey: ShareMove.bad) else { return }
+    let before = files.engine.deletingLastPathComponent().appendingPathComponent(".Laminar Host.before.app")
+    try? FileManager.default.removeItem(at: before)
+    guard (try? FileManager.default.copyItem(at: files.engine, to: before)) != nil else { return }
+    // "unreachable" is a listener that can't get its port. That has no reason of its own in `unreachable`.
+    let listens = { [self] in status != nil && status?.state != "unreachable" && unreachable == nil }, reached = listens()
+    start()
+    Task {
+      // One that starts and falls over again and again isn't running either, nor one that no device can reach any more.
+      var up = 0
+      for _ in 0..<within where up < steady {
+        try? await Task.sleep(for: .seconds(1))
+        up = status != nil && error.isEmpty && (listens() || !reached) ? up + 1 : 0
+      }
+      if up < steady, installed {
+        UserDefaults.standard.set(new, forKey: ShareMove.bad)
+        ShareMove(files: files, agent: LaunchAgent(files: files)).stop()
+        if (try? FileManager.default.replaceItemAt(files.engine, withItemAt: before)) == nil {
+          try? FileManager.default.moveItem(at: before, to: files.engine)  // Nothing was there any more.
+        }
+        for _ in 0..<5 {
+          guard (try? LaunchAgent(files: files).load()) == nil else { break }
+          try? await Task.sleep(for: .seconds(2))  // launchd may still be letting go of the other one.
+        }
+        // Whatever is in its place, the one before stays beside it if it didn't get there.
+        if ShareMove.version(files.engine) != old { return }
+      }
+      try? FileManager.default.removeItem(at: before)
+    }
+  }
+
+  /// Listen on this network too, or not. The engine restarts with it, so a
+  /// viewer that is connected reconnects.
+  func setLan(_ on: Bool) {
+    guard settings.lan != on else { return }
+    settings.choose(lan: on, moved: status?.waiting == "address")
+    // `on` is the choice here, `self.on` whether this Mac shares.
+    guard !self.on else { return start() }
+    // Kept for the next start. Before the first time there is no file: it would say that this Mac has shared.
+    guard everShared, let data = try? JSONEncoder().encode(settings) else { return }
+    try? data.write(to: files.settings, options: .atomic)
+  }
+
+  func turnOff() {
+    error = ""
+    off = true
+    (settingUp, fresh) = (nil, false)
+    guide.end()
+    let removed = LaunchAgent(files: files).remove()
+    if !removed { error = T("Sharing may start again by itself: macOS didn’t remove its login item.") }
+    send(["cmd": "stop"])
+    hangup()
+    look()
+    // A second engine, one that waited for the first one's port, would share from now on.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
+      guard off else { return }
+      for engine in ShareMove(files: files, agent: LaunchAgent(files: files)).running() { kill(engine.pid, SIGTERM) }
+    }
+  }
+
+  /// The menu-bar style one-line state for the sidebar row.
+  var summary: String {
+    guard let status else {
+      guard installed else { return T("Not sharing") }
+      return switch quiet {
+      case .starting: T("Starting…")
+      case .trying: T("Not running yet")
+      case .stopped: T("Stopped")
+      }
+    }
+    if let viewer = status.viewer { return T("Sharing with \(viewer)") }
+    return unreachable != nil ? T("Not reachable yet") : missing.contains { !$0.optional } ? T("Needs attention") : T("Sharing")
+  }
+  /// The permissions still to be given. They are on top of the page until they are.
+  var missing: [ShareStep] { shown?.steps.filter { !$0.done && (!$0.optional || $0.id == "control") } ?? [] }
+  /// Why no viewer can reach this Mac, or nil when one can.
+  var unreachable: String? {
+    guard let status, status.viewer == nil, status.addresses.isEmpty else { return nil }
+    return switch status.waiting {
+    case "tailscale": T("No device can connect yet: Tailscale isn’t running. Start it, or share on local networks below.")
+    case "network", "public": T("No device can connect yet: this Mac isn’t on a network.")
+    case "address": kept.map { T("No device can connect: this Mac no longer has the address \($0), and Tailscale isn’t running. Start it, or share on local networks below.") }
+      ?? T("No device can connect: this Mac no longer has the address it was set to, and Tailscale isn’t running. Start it, or share on local networks below.")
+    case "local": T("Only this Mac can connect.")
+    default: nil
+    }
+  }
+  /// What was set but isn’t used, though viewers can reach this Mac.
+  var note: String? {
+    guard let status, status.viewer == nil, !status.addresses.isEmpty, status.waiting == "address" else { return nil }
+    return kept.map { T("This Mac no longer has the address \($0). Devices that saved it need one shown below.") }
+      ?? T("This Mac no longer has the address it was set to. Devices that saved it need one shown below.")
+  }
+  private var kept: String? { settings.bind.hasPrefix("auto:") ? nil : String(settings.bind.prefix { $0 != ":" }) }
+  /// The line under the switch.
+  var line: String {
+    guard let status else {
+      guard installed else {
+        return needed.isEmpty ? T("See and use this Mac from your other devices.") : T("macOS has to allow this first.")
+      }
+      return switch quiet {
+      case .starting: T("Starting…")
+      case .trying: T("Not running yet. macOS keeps trying.")
+      case .stopped: T("Stopped from the menu bar until you log in again. To start it now, turn this off and on.")
+      }
+    }
+    if let viewer = status.viewer { return status.stats.isEmpty ? viewer : "\(viewer) · \(status.stats)" }
+    if let unreachable { return unreachable }
+    if let first = missing.first {
+      return first.id == "control" ? T("Your devices can see this Mac, but not use it yet.") : T("Your devices can’t see this Mac’s screen yet.")
+    }
+    return note ?? T("No device connected")
+  }
+  var linkState: LinkState {
+    guard let status else { return installed && quiet == .starting ? .connecting : .asleep }
+    if unreachable != nil { return .lost }
+    return switch status.state {
+    case "streaming": .streaming
+    case "connecting": .connecting
+    case "unreachable": .lost
+    default: .ready
+    }
+  }
+}
+
+struct ThisMacRow: View {
+  @ObservedObject var share: ShareModel
+  // Selected, its line under the name turns light like a computer's: teal on the blue selection can't be read.
+  @Environment(\.backgroundProminence) private var prominence
+  var body: some View {
+    HStack(spacing: 10) {
+      // A computer like the others, with a teal dot while it's shared.
+      Image(systemName: "laptopcomputer").font(.system(size: 17)).foregroundStyle(.secondary)
+        .frame(width: 26, height: 22)
+        .overlay(alignment: .bottomTrailing) {
+          if share.sharing {
+            Circle().fill(Color.live).frame(width: 8, height: 8)
+              .overlay(Circle().strokeBorder(.background, lineWidth: 1.5)).offset(x: 1, y: 1)
+          }
+        }
+      VStack(alignment: .leading, spacing: 1) {
+        Text(T("This Mac"))
+        Text(share.summary).font(.subheadline)
+          .foregroundStyle(share.sharing && prominence != .increased ? Color.live : .secondary)
+      }.lineLimit(1)
+    }.padding(.vertical, 3)
+  }
+}
+
+struct SharePage: View {
+  @ObservedObject var share: ShareModel
+  @ObservedObject var guide: PermissionGuide
+  @State private var removal: ShareDevice?
+  @State private var width: CGFloat = 0
+  /// The other addresses and the choice of network, behind More.
+  @State var more: Bool
+  init(share: ShareModel, more: Bool = false) {
+    (self.share, guide) = (share, share.guide)
+    _more = State(initialValue: more)
+  }
+  private var on: Binding<Bool> {
+    Binding(get: { share.on }) { $0 ? share.turnOn() : share.turnOff() }
+  }
+  // The Windows app's This PC page has the same parts in the same order.
+  var body: some View {
+    Form {
+      Section { header }
+      if let status = share.shown {
+        Group {
+          now(status)
+          if !share.missing.isEmpty { Section { ForEach(share.missing) { row($0) } } }
+          reach(status)
+          devices(status)
+          Section(T("This Mac")) {
+            Toggle(T("Share sound"), isOn: Binding(get: { status.audio }) { share.send(["cmd": "audio", "on": $0]) })
+            ForEach(status.steps.filter { !$0.done && !share.missing.contains($0) }) { row($0) }
+            dictation(status.dictation)
+            ready(status.steps.filter(\.done))
+          }
+        }.disabled(!share.sharing)  // nobody hears it while the engine restarts
+      } else {
+        off
+      }
+    }
+    .formStyle(.grouped)
+    .contentMargins(.horizontal, max(20, (width - 560) / 2), for: .scrollContent)
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    .scrollEdgeEffectStyle(.soft, for: .top)
+    .confirmationDialog(T("Remove \(removal?.name ?? "")?"),
+      isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+      titleVisibility: .visible, presenting: removal
+    ) { device in
+      let added = device.added ?? []
+      Button(added.isEmpty ? T("Remove") : T("Remove all"), role: .destructive) { share.send(["cmd": "remove", "id": device.id]) }
+      if !added.isEmpty {
+        Button(T("Only \(device.name)"), role: .destructive) { share.send(["cmd": "remove", "id": device.id, "only": true]) }
+      }
+    } message: { device in
+      let added = device.added ?? []
+      Text(added.isEmpty ? T("It’ll have to pair again to connect.")
+        : T("\(device.name) let in \(added.formatted(.list(type: .and))). Remove all removes them too."))
+    }
+  }
+
+  private var header: some View {
+    HStack(spacing: 14) {
+      FlowMark(state: share.linkState, height: 28)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(T("Share this Mac")).font(.title3.weight(.semibold))
+        Text(share.line).font(.callout).foregroundStyle(share.status?.viewer != nil ? Color.live : .secondary)
+        if !share.error.isEmpty { Text(share.error).font(.callout).foregroundStyle(Color.lostText) }
+      }.fixedSize(horizontal: false, vertical: true)
+      // Not a Spacer: with one, a line that just fits was measured over and over, and the app hung.
+      .frame(maxWidth: .infinity, alignment: .leading)
+      Toggle(T("Share this Mac"), isOn: on).labelsHidden().toggleStyle(.switch).controlSize(.large)
+        .disabled(!share.needed.isEmpty)
+    }.padding(.vertical, 6)
+  }
+
+  @ViewBuilder private var off: some View {
+    if !share.on {
+      if !share.needed.isEmpty {
+        Section(T("Needed to share this Mac")) { ForEach(share.needed) { row($0) } }
+      }
+      Section {
+        ready(share.setup?.steps.filter(\.done) ?? [])
+      } footer: {
+        Text(T("macOS will ask about your local network. Allow it, so your devices can find this Mac. Nobody gets in until you type their code here."))
+      }
+    }
+  }
+
+  /// What is going on, or waits for an answer.
+  @ViewBuilder private func now(_ status: ShareStatus) -> some View {
+    if let viewer = status.viewer {
+      Section {
+        LabeledContent {
+          Button(T("Disconnect")) { share.send(["cmd": "disconnect"]) }
+        } label: {
+          Text(status.controlling ? T("\(viewer) is in control") : T("\(viewer) is watching"))
+        }
+      }
+    }
+    if !status.news.isEmpty {
+      Section { LetInCard(news: status.news) { share.send(["cmd": "seen"]) }.padding(.vertical, 8) }
+    }
+    if let ask = status.requests.first {
+      Section {
+        AskCard(request: ask, wait: status.request_wait,
+                type: { share.send(["cmd": "type_code", "id": ask.id, "code": $0]) },
+                decline: { share.send(["cmd": "decline", "id": ask.id]) })
+          .id("\(ask.id) \(ask.again)").padding(.vertical, 8)
+      }
+    }
+    if !status.words.isEmpty {
+      Section {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(T("Does the new device show the same words?"))
+          Text(status.words).font(.title3.weight(.semibold)).foregroundStyle(Color.live)
+          HStack {
+            Button(T("Pair")) { share.send(["cmd": "compare", "approved": true]) }.buttonStyle(.borderedProminent)
+            Button(T("Decline")) { share.send(["cmd": "compare", "approved": false]) }
+          }
+        }.padding(.vertical, 4)
+      }
+    } else if !status.code.isEmpty {
+      // It asked for the 8 digits that this Mac used to show.
+      Section { Label(AskCard.tooOld, systemImage: "exclamationmark.circle").foregroundStyle(.secondary) }
+    }
+  }
+
+  /// Where viewers can reach this Mac: the first address, and the rest behind More.
+  @ViewBuilder private func reach(_ status: ShareStatus) -> some View {
+    let all = status.addresses.flatMap { at in
+      [at.name, at.address].filter { !$0.isEmpty }.map { (via: at.via == "tailscale" ? T("Over Tailscale") : T("On this network"), text: $0) }
+    }
+    // Something to choose or to know about there: no need to look for it.
+    let open = more || ["tailscale", "public", "address"].contains(status.waiting)
+    Section {
+      if let first = all.first {
+        LabeledContent {
+          HStack(spacing: 14) {
+            Copyable(text: first.text)
+            if open == more {
+              Button(more ? T("Less") : T("More")) { more.toggle() }.buttonStyle(.borderless)
+            }
+          }
+        } label: {
+          Text(T("This Mac’s address"))
+        }
+      }
+      if open {
+        ForEach(Array(all.dropFirst().enumerated()), id: \.offset) { _, at in
+          LabeledContent(at.via) { Copyable(text: at.text) }
+        }
+        network
+      }
+      Toggle(isOn: Binding(get: { status.allow_pairing }) { share.send(["cmd": "allow_pairing", "on": $0]) }) {
+        Text(T("Let new devices pair"))
+        if status.allow_pairing { Text(T("A new device needs its code typed here, or a paired phone to let it in.")) }
+      }
+    }
+  }
+
+  @ViewBuilder private var network: some View {
+    if share.settings.bind.hasPrefix("100.") || share.settings.bind.hasPrefix("auto:")
+      || share.status?.waiting == "address" {
+      Picker(selection: Binding(get: { share.settings.lan }) { share.setLan($0) }) {
+        Text(T("Tailscale only")).tag(false)
+        Text(T("Tailscale and local networks")).tag(true)
+      } label: {
+        Text(T("Share on"))
+        if share.settings.lan { Text(Self.lanNote) }
+      }
+    } else {
+      LabeledContent {
+        Text(T("Local networks"))
+      } label: {
+        Text(T("Share on"))
+        if share.settings.lan { Text(Self.lanNote) }
+      }
+    }
+  }
+  private static let lanNote = T("A café’s Wi-Fi too. Others there can see this Mac’s name, but not connect without pairing.")
+
+  @ViewBuilder private func devices(_ status: ShareStatus) -> some View {
+    Section(T("Paired devices")) {
+      if status.devices.isEmpty {
+        Text(T("None yet. Open Laminar on another device and pick this Mac."))
+          .foregroundStyle(.secondary)
+      }
+      ForEach(status.devices) { device in
+        LabeledContent {
+          HStack(spacing: 12) {
+            Text(seen(device)).foregroundStyle(device.live ? Color.live : .secondary)
+            Button(T("Remove"), role: .destructive) { removal = device }.buttonStyle(.borderless)
+              .foregroundStyle(Color.lostText)
+          }
+        } label: { Text(device.name) }
+      }
+    }
+  }
+
+  /// Optional: speech from a viewer typed here. Off until turned on, which
+  /// downloads the speech model. Its size and license are said before that.
+  @ViewBuilder private func dictation(_ d: ShareDictation) -> some View {
+    let size = d.total > 0 ? ShareDictation.megabytes(d.total) : T("\(541) MB")
+    let loading = d.state == "downloading"
+    LabeledContent {
+      HStack(spacing: 12) {
+        if d.have > 0 && !loading && d.state != "ready" {
+          Button(T("Remove")) { share.send(["cmd": "dictation", "action": 3]) }.buttonStyle(.borderless)
+            .foregroundStyle(Color.lostText).help(T("Remove the speech model from this Mac"))
+        }
+        Toggle(T("Dictation from other devices"), isOn: Binding(get: { loading || d.state == "ready" }) {
+          share.send(["cmd": "dictation", "action": $0 ? 1 : 2])
+        }).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+      }
+    } label: {
+      Text(T("Dictation from other devices"))
+      switch d.state {
+      case "downloading":
+        VStack(alignment: .leading, spacing: 6) {
+          Text(T("Downloading the speech model: \(ShareDictation.megabytes(d.have)) of \(size)")).monospacedDigit()
+          ProgressView(value: Double(d.have), total: Double(max(d.total, 1))).progressViewStyle(.linear)
+        }
+      case "ready":
+        Text(T("Recognized on this Mac, never stored."))
+      case "failed":
+        Text((d.why.isEmpty ? T("The download stopped.") : said(d.why)) + " " + T("Turn it on to try again.")).foregroundStyle(Color.lostText)
+      default:
+        if d.total > 0 && d.have >= d.total {
+          Text(T("The speech model is still on this Mac (\(size))."))
+        } else {
+          Text(styled(T("Downloads a \(size) speech model from NVIDIA ([license](\(ShareDictation.licence)))")))
+        }
+      }
+    }
+  }
+
+  /// Everything that is done, in one line.
+  @ViewBuilder private func ready(_ done: [ShareStep]) -> some View {
+    if !done.isEmpty {
+      LabeledContent {
+        Image(systemName: "checkmark").foregroundStyle(.secondary).accessibilityLabel(T("Done"))
+      } label: {
+        Text(T("Already set up"))
+        Text(done.map { $0.id == "control" ? ControlAccess.title : $0.title }.formatted(.list(type: .and)))
+      }
+    }
+  }
+
+  private func seen(_ device: ShareDevice) -> String {
+    if device.live { return T("Streaming now") }
+    guard let seconds = device.last_seen else { return T("Not yet") }
+    return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(.relative(presentation: .named))
+  }
+
+  /// One thing sharing uses here that isn't there yet, and the button that gets it.
+  private func row(_ step: ShareStep) -> some View {
+    LabeledContent {
+      if step.id == "mic" {
+        // The engine installs it; macOS asks for an administrator password.
+        Button(T("Set up…")) { share.send(["cmd": "install", "id": "mic"]) }
+      } else if guide.id == step.id {
+        Button(T("Open System Settings")) { NSWorkspace.shared.open(PermissionGuide.page(step.id)) }
+      } else if step == (share.on ? share.missing : share.needed).first {
+        Button(T("Allow…")) { share.allow(step) }.buttonStyle(.borderedProminent)
+      } else {
+        Button(T("Allow…")) { share.allow(step) }
+      }
+    } label: {
+      Text(step.id == "control" ? ControlAccess.title : step.title)
+      if step.id == "mic" { Text(T("Lets apps here use another device’s microphone.")) }
+      if step.id == "screen" {
+        Text(T("Lets your devices see the screen."))
+      }
+      if step.id == "control" {
+        Text(T("Lets your devices use the mouse and keyboard."))
+      }
+      if guide.id == step.id { Text(T("Continue in System Settings.")).foregroundStyle(Color.live) }
+    }
+  }
+}
+
+struct Copyable: View {
+  let text: String
+  @State private var copied = false
+  var body: some View {
+    HStack(spacing: 6) {
+      Text(text).monospacedDigit().textSelection(.enabled).foregroundStyle(.primary)
+      Button {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copied = true
+        Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+      } label: {
+        Image(systemName: copied ? "checkmark" : "doc.on.doc").frame(width: 16)
+      }.buttonStyle(.borderless).help(T("Copy")).accessibilityLabel(copied ? T("Copied") : T("Copy \(text)"))
+    }
+  }
+}
+
+// MARK: Moving to the app
+
+/// How the engine is kept running: a user launch agent, or a stand-in in tests.
+protocol ShareAgent {
+  func write(_ arguments: [String]) throws
+  func load() throws
+  /// Let go of the engine, so that stopping it doesn't start it again.
+  func unload()
+  /// False if it is still there: it would start the engine again.
+  @discardableResult func remove() -> Bool
+  /// Start an engine the way it was started before, for when loading fails.
+  func restart(_ arguments: [String])
+}
+
+/// Switching on sharing, also on a Mac whose engine was started another way,
+/// such as by a script. The order makes running it twice, or stopping at
+/// any point, safe:
+///   1. Copy the engine this app carries to its fixed path, only if it
+///      differs, staged and swapped in whole. A running engine keeps going.
+///   2. Write the settings and the agent, not yet loaded.
+///   3. Unload the agent if it runs, or it would start the engine it had
+///      again. Stop the engine, then load the agent. If that
+///      fails, start the old engine again with its own arguments.
+/// Stopped between stopping and loading: nothing runs until Share-on again
+/// or the next login. The agent's engine is the same app at the same path,
+/// so it keeps its macOS permissions and its Keychain pairings.
+struct ShareMove {
+  let files: ShareFiles
+  let agent: ShareAgent
+  var log: [String] = []
+
+  var executable: URL { files.engine.appendingPathComponent("Contents/MacOS/laminar-host") }
+
+  /// Engines running from the fixed path (not the guards of its sound), with their arguments.
+  func running() -> [(pid: pid_t, arguments: [String])] {
+    var pids = [pid_t](repeating: 0, count: 4096)
+    let count = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
+    var found: [(pid_t, [String])] = []
+    let want = executable.resolvingSymlinksInPath().path
+    for pid in pids.prefix(max(0, count)) where pid > 0 {
+      var buffer = [CChar](repeating: 0, count: 4096)
+      // Once a newer engine is in its place, macOS no longer knows where a running one came from, only how it was started.
+      let path = proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : Self.started(pid).path
+      guard !path.isEmpty, URL(fileURLWithPath: path).resolvingSymlinksInPath().path == want else { continue }
+      let arguments = Self.started(pid).arguments
+      if arguments != ["--speaker-guard"], arguments != ["--input-guard"] { found.append((pid, arguments)) }
+    }
+    return found
+  }
+
+  /// The program a process was started from and its arguments after argv[0], from KERN_PROCARGS2.
+  static func started(_ pid: pid_t) -> (path: String, arguments: [String]) {
+    var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+    var size = 0
+    guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return ("", []) }
+    var buffer = [UInt8](repeating: 0, count: size)
+    guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return ("", []) }
+    let argc = Int(buffer.withUnsafeBytes { $0.load(as: Int32.self) })
+    var words: [String] = []
+    var i = 4
+    while i < size && buffer[i] != 0 { i += 1 }
+    let path = String(decoding: buffer[4..<i], as: UTF8.self)
+    while i < size && buffer[i] == 0 { i += 1 }        // padding
+    while i < size && words.count < argc {
+      let start = i
+      while i < size && buffer[i] != 0 { i += 1 }
+      words.append(String(decoding: buffer[start..<i], as: UTF8.self))
+      i += 1
+    }
+    return (path, Array(words.dropFirst()))
+  }
+
+  static func settings(from arguments: [String]) -> ShareSettings? {
+    guard let at = arguments.firstIndex(of: "--bind"), at + 1 < arguments.count else { return nil }
+    return ShareSettings(bind: arguments[at + 1], control: !arguments.contains("--view-only"),
+                         lan: arguments.contains("--lan"))
+  }
+
+  /// The running engine's choices, for a Mac that shares without the app.
+  func existing() -> ShareSettings? { running().lazy.compactMap { Self.settings(from: $0.arguments) }.first }
+
+  /// Unloading the agent ends only the `open` that waits for the engine, not the engine.
+  @discardableResult func stop() -> [(pid: pid_t, arguments: [String])] {
+    let old = running()
+    agent.unload()
+    for engine in old { kill(engine.pid, SIGTERM) }
+    for _ in 0..<50 where !running().isEmpty { usleep(100_000) }
+    for engine in running() { kill(engine.pid, SIGKILL) }
+    return old
+  }
+
+  mutating func run(_ settings: ShareSettings) throws {
+    let fm = FileManager.default
+    try fm.createDirectory(at: files.support, withIntermediateDirectories: true)
+    try installEngine()
+    let data = try JSONEncoder().encode(settings)
+    try data.write(to: files.settings, options: .atomic)
+    try agent.write(settings.arguments)
+    log.append("agent written")
+    let old = stop()
+    log.append("old engine stopped (\(old.count))")
+    do {
+      try agent.load()
+      log.append("agent loaded")
+    } catch {
+      if let first = old.first {
+        agent.restart(first.arguments)
+        log.append("old engine started again")
+      }
+      throw error
+    }
+  }
+
+  /// Read from the file: a Bundle keeps what it read first, also after the app there was replaced.
+  static func version(_ url: URL) -> String? {
+    let app = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))
+    return (app?["LaminarBuild"] as? String).map { "\(app?["CFBundleIdentifier"] ?? "") \($0)" }
+  }
+
+  /// Where the version is kept that `renew` had to take back.
+  static let bad = "engineThatDidNotStart"
+
+  /// Copy the engine this app carries over the fixed-path one, only when it
+  /// differs. Same path and signature: macOS keeps its grants.
+  mutating func installEngine() throws {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: files.embedded.path) else {
+      if fm.fileExists(atPath: files.engine.path) { log.append("engine kept (none embedded)"); return }
+      throw CocoaError(.fileNoSuchFile)
+    }
+    if fm.fileExists(atPath: files.engine.path) && Self.version(files.engine) == Self.version(files.embedded) {
+      log.append("engine already current"); return
+    }
+    // One that didn't start here isn't tried again, also not when sharing is turned off and on (`renew`).
+    if Self.version(files.engine) != nil, Self.version(files.embedded) == UserDefaults.standard.string(forKey: Self.bad) {
+      log.append("engine kept (the new one didn't start)"); return
+    }
+    try fm.createDirectory(at: files.engine.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let staged = files.engine.deletingLastPathComponent().appendingPathComponent(".Laminar Host.new.app")
+    try? fm.removeItem(at: staged)
+    try fm.copyItem(at: files.embedded, to: staged)
+    if fm.fileExists(atPath: files.engine.path) { _ = try fm.replaceItemAt(files.engine, withItemAt: staged) }
+    else { try fm.moveItem(at: staged, to: files.engine) }
+    log.append("engine installed")
+  }
+}
+
+/// A user launch agent starts the engine at login and after a crash.
+struct LaunchAgent: ShareAgent {
+  let files: ShareFiles
+  /// The first is what a build of your own has, the second the download. Both share one engine, so one replaces the other.
+  static let labels = ["in.kix.laminar.share", "com.dreambard.laminar.share"]
+  static let label = Bundle.main.bundleIdentifier == "com.dreambard.laminar" ? labels[1] : labels[0]
+  static let other = labels.first { $0 != label }!
+  var domain: String { "gui/\(getuid())" }
+
+  func write(_ arguments: [String]) throws {
+    try FileManager.default.createDirectory(at: files.logs, withIntermediateDirectories: true)
+    var environment = ["LAMINAR_THROUGH_OPEN": files.logs.path]
+    if ProcessInfo.processInfo.environment["LAMINAR_SHARE_HOME"] != nil {
+      environment["LAMINAR_SHARE_SOCK"] = files.socket.path
+    }
+    let plist: [String: Any] = [
+      "Label": Self.label, // English
+      // Login Items and macOS's notice show this app's name, which only
+      // works if the program below is signed by the same team as the app.
+      "AssociatedBundleIdentifiers": [Bundle.main.bundleIdentifier ?? "in.kix.laminar.live"],
+      // The environment has the engine start itself again through `open -W`,
+      // as hosts/mac/desktop.sh does, so macOS attributes Screen Recording
+      // to the engine app; -W keeps launchd's
+      // KeepAlive tied to the engine's life. It says 0 however the engine
+      // ended, a crash included, so launchd can't tell them apart: always
+      // start it again. Whoever ends it for good unloads the agent first
+      // (`turnOff`, and the engine's own Quit).
+      // An engine from before this runs with these arguments as it is.
+      "ProgramArguments": [files.engine.appendingPathComponent("Contents/MacOS/laminar-host").path] + arguments,
+      "EnvironmentVariables": environment,
+      "StandardOutPath": files.logs.appendingPathComponent("host.out").path,
+      "StandardErrorPath": files.logs.appendingPathComponent("host.err").path,
+      "RunAtLoad": true,
+      "KeepAlive": true,
+      "ProcessType": "Interactive", // English
+    ]
+    try FileManager.default.createDirectory(at: files.agent.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+      .write(to: files.agent, options: .atomic)
+  }
+
+  func load() throws {
+    unload()
+    let fm = FileManager.default
+    guard launchctl(["bootstrap", domain, files.agent.path]) == 0 else {
+      // The other one stays for the next login; `ShareMove.run` starts its engine again until then.
+      if fm.fileExists(atPath: files.otherAgent.path) { try? fm.removeItem(at: files.agent) }
+      throw CocoaError(.executableLoad)
+    }
+    try? fm.removeItem(at: files.otherAgent)
+  }
+
+  func unload() { for label in Self.labels { launchctl(["bootout", "\(domain)/\(label)"]) } }
+
+  @discardableResult func remove() -> Bool {
+    unload()
+    for file in [files.agent, files.otherAgent] { try? FileManager.default.removeItem(at: file) }
+    return ![files.agent, files.otherAgent].contains { FileManager.default.fileExists(atPath: $0.path) }
+  }
+
+  /// launchd keeps the engine running, as opposed to only at the next login.
+  func loaded() -> Bool { launchctl(["print", "\(domain)/\(Self.label)"]) == 0 }
+
+  func restart(_ arguments: [String]) {
+    #if !UI_TEST
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    p.arguments = ["-n", files.engine.path, "--args"] + arguments
+    try? p.run()
+    #endif
+  }
+
+  @discardableResult
+  private func launchctl(_ args: [String]) -> Int32 {
+    #if UI_TEST
+    return 0
+    #else
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    p.arguments = args
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return -1 }
+    p.waitUntilExit()
+    return p.terminationStatus
+    #endif
+  }
+}
+#endif

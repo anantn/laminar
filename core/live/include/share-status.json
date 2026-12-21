@@ -1,0 +1,73 @@
+{
+  "state": "streaming",
+  "name": "studio",
+  "viewer": "Steam Deck",
+  "controlling": true,
+  "stats": "1280×800 · 60 fps · 11 ms",
+  "code": "04827139",
+  "code_seconds": 120,
+  "words": "",
+  "allow_pairing": true,
+  "audio": true,
+  "devices": [
+    {
+      "id": "000000000000002a",
+      "name": "Steam Deck",
+      "last_seen": null,
+      "live": true
+    },
+    {
+      "id": "0000000000000033",
+      "name": "iPhone",
+      "last_seen": 1797800000,
+      "live": false
+    }
+  ],
+  "steps": [
+    {
+      "id": "screen",
+      "title": "Screen Recording",
+      "done": true,
+      "optional": false
+    },
+    {
+      "id": "control",
+      "title": "Accessibility",
+      "done": true,
+      "optional": false
+    },
+    {
+      "id": "mic",
+      "title": "Virtual microphone",
+      "done": false,
+      "optional": true
+    }
+  ],
+  "addresses": [
+    {
+      "via": "network",
+      "name": "studio.local",
+      "address": "192.168.1.20"
+    },
+    {
+      "via": "tailscale",
+      "name": "studio.example.ts.net",
+      "address": "100.64.0.12"
+    }
+  ],
+  "waiting": "",
+  "page": {
+    "on": true,
+    "port": 8790,
+    "url": "https://studio.example.ts.net:8790",
+    "why": "",
+    "say": "",
+    "link": ""
+  },
+  "dictation": {
+    "state": "downloading",
+    "have": 135198816,
+    "total": 540795264,
+    "why": ""
+  }
+}
