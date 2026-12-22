@@ -1,0 +1,101 @@
+<UserControl
+    x:Class="Laminar.HistoryPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Laminar">
+  <!-- The same parts, order and words as every viewer. -->
+  <Grid Padding="0,8,0,0" RowSpacing="8">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+    <BreadcrumbBar x:Name="Crumbs" ItemClicked="OnCrumb" Margin="24,0" MaxWidth="1100" />
+
+    <!-- One computer's sessions -->
+    <Grid x:Name="ListPane" Grid.Row="1">
+      <ListView x:Name="Rows" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnRow" Padding="12,0,12,24" MaxWidth="1124">
+        <!-- Rows don't slide in, or they would at every refresh. -->
+        <ListView.ItemContainerTransitions>
+          <TransitionCollection />
+        </ListView.ItemContainerTransitions>
+        <ListView.ItemContainerStyle>
+          <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="12,10" />
+          </Style>
+        </ListView.ItemContainerStyle>
+        <ListView.Header>
+          <StackPanel Margin="12,4,12,12" Spacing="6">
+            <TextBlock x:Name="ListTitle" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <Grid>
+              <CheckBox x:Name="LogsSwitch" Content="{local:Tr Text='Keep session logs'}" Checked="OnLogs" Unchecked="OnLogs" />
+              <HyperlinkButton x:Name="DeleteAll" Content="{local:Tr Text='Delete all…'}" Click="OnDeleteAll" HorizontalAlignment="Right" Visibility="Collapsed" />
+            </Grid>
+          </StackPanel>
+        </ListView.Header>
+      </ListView>
+      <StackPanel x:Name="None" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8" MaxWidth="360">
+        <TextBlock Text="{local:Tr Text='No sessions yet'}" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
+        <TextBlock x:Name="NoneText" TextAlignment="Center" TextWrapping="Wrap"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+      </StackPanel>
+    </Grid>
+
+    <!-- One session -->
+    <ScrollViewer x:Name="SessionPane" Grid.Row="1" Visibility="Collapsed">
+      <StackPanel Spacing="16" Padding="24,4,24,20" MaxWidth="1148">
+        <StackPanel Spacing="2">
+          <TextBlock x:Name="When" Style="{StaticResource SubtitleTextBlockStyle}" />
+          <StackPanel Orientation="Horizontal" Spacing="4">
+            <TextBlock x:Name="WhenNote" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <HyperlinkButton x:Name="AllButton" Content="{local:Tr Text='Show all of it'}" Padding="6,0" Click="OnAll" />
+          </StackPanel>
+          <TextBlock x:Name="KeptNote" Style="{StaticResource CardNote}" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <Border x:Name="Card" Style="{StaticResource Card}" Padding="20,16" CornerRadius="14">
+          <Grid ColumnSpacing="24">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="6">
+              <StackPanel Orientation="Horizontal" Spacing="9">
+                <Ellipse x:Name="Dot" Width="10" Height="10" VerticalAlignment="Center" />
+                <TextBlock x:Name="Word" FontSize="20" FontWeight="SemiBold" />
+              </StackPanel>
+              <TextBlock x:Name="Line" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+            <StackPanel x:Name="Figures" Grid.Column="1" Orientation="Horizontal" Spacing="26" />
+          </Grid>
+        </Border>
+
+        <!-- Above what follows, so that its card isn't covered. -->
+        <local:HistoryRibbon x:Name="Ribbon" Canvas.ZIndex="2" />
+
+        <StackPanel x:Name="Notable">
+          <Grid Margin="0,0,0,4">
+            <TextBlock Text="{local:Tr Text='Worth a look'}" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <HyperlinkButton x:Name="EveryButton" HorizontalAlignment="Right" Padding="6,2" Click="OnEvery" />
+          </Grid>
+          <StackPanel x:Name="NotableRows" />
+        </StackPanel>
+
+        <local:HistoryLanes x:Name="Lanes" Canvas.ZIndex="1" />
+
+        <Expander x:Name="RanOn" Header="{local:Tr Text='Computers and codec'}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+          <Grid x:Name="Sides" ColumnSpacing="24">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+          </Grid>
+        </Expander>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+</UserControl>
