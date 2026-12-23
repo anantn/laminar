@@ -1,0 +1,324 @@
+//! Letting a device in, and the list of those that are.
+//!
+//! The device shows four digits. The person types them into a window that an
+//! administrator opened on the PC, and that has a port of its own only as long as
+//! it is open. The two then swap keys directly (docs/pairing.md has the rules for
+//! such codes). Nothing here comes from the ordinary pairing or its file.
+use crate::{
+    Bad, Result,
+    line::{Key, Public},
+    person::{self, Person},
+    sure,
+};
+use laminar_code::{HALF, Half, Keys, TAG, derive};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+/// The port of the PC's window, open only while a device is let in.
+pub const JOIN: u16 = 8796;
+/// The longest name, in bytes.
+pub const NAME: usize = 120;
+/// The longest record either side sends while a device is let in.
+pub const RECORD: usize = 4096;
+/// Devices on the list.
+pub const MOST: usize = 8;
+const PC: &[u8] = b"laminar/locked/1/pc";
+
+fn device(name: &str) -> Vec<u8> {
+    [&b"laminar/locked/1/device/"[..], name.as_bytes()].concat()
+}
+/// A name that fits, out of whatever the device is called.
+pub fn name(like: &str) -> String {
+    let mut name: String = like.chars().filter(|c| !c.is_control()).collect();
+    name.truncate((0..=NAME).rev().find(|&n| name.is_char_boundary(n)).unwrap_or(0));
+    if name.is_empty() { "A device".into() } else { name }
+}
+/// A name to show, once its device is let in: no character that can't be seen
+/// or that turns the text around it.
+pub fn shown(name: &str) -> String {
+    let unseen = |c: char| matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}');
+    let name: String = name.chars().filter(|&c| c == ' ' || c == '\u{2019}' || c.is_ascii_graphic() || c.is_alphanumeric() && !unseen(c)).collect();
+    if name.trim().is_empty() { "A device".into() } else { name.trim().into() }
+}
+fn named(name: &str) -> bool {
+    (1..=NAME).contains(&name.len()) && !name.chars().any(char::is_control)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Mine {
+    key: Public,
+    person: Person,
+    agreed: Vec<u8>,
+}
+/// What the device keeps of the PC. It never takes another key for it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Pc {
+    pub key: Public,
+    pub name: String,
+    pub port: u16,
+}
+fn seal<T: Serialize>(record: laminar_code::Record, what: &T) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(what).map_err(|_| Bad)?;
+    sure(bytes.len() + TAG <= RECORD)?;
+    Ok(record.seal(bytes))
+}
+fn open<T: DeserializeOwned>(record: laminar_code::Record, sealed: &[u8]) -> Result<T> {
+    sure(sealed.len() <= RECORD)?;
+    serde_json::from_slice(&record.open(sealed.to_vec()).map_err(|_| Bad)?).map_err(|_| Bad)
+}
+
+/// The device, while it shows its code. One code is for one try.
+pub struct Asking(Half);
+impl Asking {
+    /// The first record: half an exchange, and the name in clear.
+    pub fn new(code: &str, name: &str) -> Result<(Asking, Vec<u8>)> {
+        sure(named(name) && laminar_code::valid(code))?;
+        let (half, message) = laminar_code::begin(code.as_bytes(), false, &device(name), PC);
+        Ok((Asking(half), [&message[..], name.as_bytes()].concat()))
+    }
+    /// The PC's half has come: someone typed a code there. The person at the
+    /// device has to agree to what is given here, then [Typed::keys].
+    pub fn typed(self, half: &[u8]) -> Result<Typed> {
+        sure(half.len() == HALF)?;
+        Ok(Typed(derive(&self.0.finish(half).map_err(|_| Bad)?, false)))
+    }
+}
+pub struct Typed(Keys);
+impl Typed {
+    pub fn to_sign(&self) -> Vec<u8> {
+        person::joining(&self.0.secret)
+    }
+    /// The device's keys, sealed. Only the PC where the right code was typed can
+    /// open them.
+    pub fn keys(self, key: &Key, person: Person, agreed: Vec<u8>) -> Result<(Waiting, Vec<u8>)> {
+        let sealed = seal(self.0.tx, &Mine { key: key.public, person, agreed })?;
+        Ok((Waiting(self.0.rx), sealed))
+    }
+}
+pub struct Waiting(laminar_code::Record);
+impl Waiting {
+    /// The PC wrote the device down and says who it is.
+    pub fn done(self, sealed: &[u8]) -> Result<Pc> {
+        let pc: Pc = open(self.0, sealed)?;
+        sure(named(&pc.name) && pc.port != 0)?;
+        Ok(pc)
+    }
+}
+
+/// The PC's window: a device asks. Its name is only what it says.
+pub struct Request {
+    pub name: String,
+    half: Vec<u8>,
+}
+impl Request {
+    pub fn read(first: &[u8]) -> Result<Request> {
+        let (half, name) = first.split_at_checked(HALF).ok_or(Bad)?;
+        let name = std::str::from_utf8(name).map_err(|_| Bad)?;
+        sure(named(name))?;
+        Ok(Request { name: name.into(), half: half.into() })
+    }
+    /// The person typed this. It is one try, whatever comes of it.
+    pub fn typed(self, code: &str) -> Result<(Answered, Vec<u8>)> {
+        sure(laminar_code::valid(code))?;
+        let (half, message) = laminar_code::begin(code.as_bytes(), true, &device(&self.name), PC);
+        let keys = derive(&half.finish(&self.half).map_err(|_| Bad)?, true);
+        Ok((Answered { name: self.name, keys }, message))
+    }
+}
+pub struct Answered {
+    name: String,
+    keys: Keys,
+}
+impl Answered {
+    /// The device's keys. If they don't open, the code was wrong. Write the
+    /// device down first, then send what [Joined::done] gives.
+    pub fn keys(self, sealed: &[u8]) -> Result<Joined> {
+        let mine: Mine = open(self.keys.rx, sealed)?;
+        mine.person.sound()?;
+        mine.person.agreed(&person::joining(&self.keys.secret), &mine.agreed)?;
+        Ok(Joined { name: self.name, key: mine.key, person: mine.person, tx: self.keys.tx })
+    }
+}
+pub struct Joined {
+    pub name: String,
+    pub key: Public,
+    pub person: Person,
+    tx: laminar_code::Record,
+}
+impl Joined {
+    pub fn done(self, pc: &Pc) -> Result<Vec<u8>> {
+        seal(self.tx, pc)
+    }
+}
+
+/// One device that may use the protected desktop.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Allowed {
+    pub id: u32,
+    pub name: String,
+    pub key: Public,
+    pub person: Person,
+    /// Whose sessions it may use: that person's Windows account (a SID).
+    pub owner: String,
+}
+/// The file that only administrators can write.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+pub struct List {
+    /// The next number. None is ever used twice, so the event log stays clear.
+    next: u32,
+    devices: Vec<Allowed>,
+}
+#[derive(Debug, PartialEq)]
+pub struct Full;
+impl List {
+    /// A file that can't be read lets nobody in.
+    pub fn read(bytes: &[u8]) -> Result<List> {
+        let list: List = serde_json::from_slice(bytes).map_err(|_| Bad)?;
+        sure(list.devices.len() <= MOST)?;
+        sure(list.devices.iter().all(|d| d.id < list.next && !d.owner.is_empty() && d.person.sound().is_ok()))?;
+        Ok(list)
+    }
+    pub fn write(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(self).expect("plain data")
+    }
+    pub fn devices(&self) -> &[Allowed] {
+        &self.devices
+    }
+    /// The same key again takes its old line's place. Names decide nothing:
+    /// every iPhone may call itself "iPhone".
+    pub fn add(&mut self, joined: &Joined, owner: &str) -> std::result::Result<u32, Full> {
+        self.devices.retain(|d| d.key != joined.key);
+        if self.devices.len() >= MOST {
+            return Err(Full);
+        }
+        let id = self.next;
+        self.next += 1;
+        let (name, key, person) = (shown(&joined.name), joined.key, joined.person.clone());
+        self.devices.push(Allowed { id, name, key, person, owner: owner.into() });
+        Ok(id)
+    }
+    pub fn remove(&mut self, id: u32) {
+        self.devices.retain(|d| d.id != id);
+    }
+    /// Those that may use what the console shows now: with nobody signed in
+    /// all of them, otherwise only those of the person whose session it is.
+    pub fn here(&self, signed_in: Option<&str>) -> Vec<crate::hand::Device> {
+        self.devices
+            .iter()
+            .filter(|d| signed_in.is_none_or(|who| who == d.owner))
+            .map(|d| crate::hand::Device { id: d.id, key: d.key, person: d.person.clone() })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::person::tests::Chip;
+
+    fn pc() -> Pc {
+        Pc { key: [5; 32], name: "desk".into(), port: 47111 }
+    }
+    fn join(shown: &str, typed: &str, key: &Key, chip: &Chip) -> Result<(Joined, Waiting)> {
+        let (asking, first) = Asking::new(shown, "Sam's Duo")?;
+        let (answered, half) = Request::read(&first)?.typed(typed)?;
+        let device = asking.typed(&half)?;
+        let agreed = chip.sign(&device.to_sign());
+        let (waiting, sealed) = device.keys(key, chip.person(), agreed)?;
+        Ok((answered.keys(&sealed)?, waiting))
+    }
+
+    #[test]
+    fn a_device_is_let_in_with_its_code() {
+        let (key, chip) = (Key::new(), Chip::new(1));
+        let (joined, waiting) = join("0482", "0482", &key, &chip).unwrap();
+        assert_eq!((&joined.name[..], joined.key, &joined.person), ("Sam's Duo", key.public, &chip.person()));
+        assert_eq!(waiting.done(&joined.done(&pc()).unwrap()), Ok(pc()));
+        assert!(join("0482", "0483", &key, &chip).is_err());
+        assert!(join("0482", "482", &key, &chip).is_err());
+    }
+
+    #[test]
+    fn a_name_that_was_changed_on_the_way_opens_nothing() {
+        let (asking, mut first) = Asking::new("0482", "Sam's Duo").unwrap();
+        *first.last_mut().unwrap() = b'x';
+        let (answered, half) = Request::read(&first).unwrap().typed("0482").unwrap();
+        let device = asking.typed(&half).unwrap();
+        let agreed = Chip::new(1).sign(&device.to_sign());
+        let (_, sealed) = device.keys(&Key::new(), Chip::new(1).person(), agreed).unwrap();
+        assert!(answered.keys(&sealed).is_err());
+    }
+
+    #[test]
+    fn a_device_whose_person_did_not_agree_stays_out() {
+        let (asking, first) = Asking::new("0482", "Duo").unwrap();
+        let (answered, half) = Request::read(&first).unwrap().typed("0482").unwrap();
+        let device = asking.typed(&half).unwrap();
+        let agreed = Chip::new(2).sign(&device.to_sign());
+        let (_, sealed) = device.keys(&Key::new(), Chip::new(1).person(), agreed).unwrap();
+        assert!(answered.keys(&sealed).is_err());
+    }
+
+    #[test]
+    fn requests_that_make_no_sense() {
+        let (_, first) = Asking::new("0482", "Duo").unwrap();
+        for bad in [&first[..HALF - 1], &first[..HALF], &[&first[..], b"\n"].concat(), &[&first[..], &[b'x'; NAME]].concat()] {
+            assert!(Request::read(bad).is_err());
+        }
+        assert!(Asking::new("0482", "").is_err() && Asking::new("48x2", "Duo").is_err());
+    }
+
+    pub fn list() -> List {
+        let mut list = List::default();
+        for (seed, owner) in [(1, "S-1-5-21-1"), (2, "S-1-5-21-2")] {
+            let (mut joined, _) = join("0482", "0482", &Key::new(), &Chip::new(seed)).unwrap();
+            joined.name = format!("Device {seed}");
+            list.add(&joined, owner).unwrap();
+        }
+        list
+    }
+
+    #[test]
+    fn a_device_is_for_one_persons_sessions() {
+        let list = list();
+        let ids = |who| list.here(who).iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!((ids(None), ids(Some("S-1-5-21-2")), ids(Some("S-1-5-21-3"))), (vec![0, 1], vec![1], vec![]));
+    }
+
+    #[test]
+    fn the_list_is_kept_and_a_spoiled_one_lets_nobody_in() {
+        let mut list = list();
+        assert_eq!(List::read(&list.write()), Ok(list.clone()));
+        let text = String::from_utf8(list.write()).unwrap();
+        for bad in ["", "{}", &text[..text.len() - 9], &text.replace("S-1-5-21-1", ""), &text.replace("\"next\": 2", "\"next\": 1")] {
+            assert!(List::read(bad.as_bytes()).is_err(), "{bad}");
+        }
+        // Another device of the same name stands beside the first. The same key
+        // again replaces its line, and no number comes back.
+        let (mut joined, _) = join("0482", "0482", &Key::new(), &Chip::new(3)).unwrap();
+        joined.name = "Device 1".into();
+        let ids = |list: &List| list.devices().iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!((list.add(&joined, "S-1-5-21-1"), ids(&list)), (Ok(2), vec![0, 1, 2]));
+        assert_eq!((list.add(&joined, "S-1-5-21-1"), ids(&list)), (Ok(3), vec![0, 1, 3]));
+        (0..3).for_each(|id| list.remove(id));
+        assert_eq!(ids(&list), [3]);
+        for i in 0..MOST {
+            joined.name = format!("More {i}");
+            joined.key = [i as u8; 32];
+            assert_eq!(list.add(&joined, "S-1-5-21-1").is_ok(), i < MOST - 1);
+        }
+    }
+    #[test]
+    fn any_name_is_made_to_fit() {
+        for like in ["", "\n", "Duo", &"é".repeat(100), &format!("{}é", "x".repeat(NAME - 1)), &"x".repeat(500)] {
+            assert!(named(&name(like)), "{like}");
+        }
+        assert_eq!((name("Duo").as_str(), name("a\tb").as_str(), name("é").len()), ("Duo", "ab", 2));
+        assert_eq!(name(&"é".repeat(100)).len(), NAME);
+    }
+    #[test]
+    fn a_name_in_the_list_has_nothing_unseen() {
+        for (like, is) in [("Sam's Duo", "Sam's Duo"), ("Zoë’s Mac", "Zoë’s Mac"), ("a\u{202E}b\u{200B}c\u{2066}", "abc"), ("\u{200B}\u{3164} ", "A device"), ("书房", "书房")] {
+            assert_eq!(shown(like), is);
+        }
+    }
+}

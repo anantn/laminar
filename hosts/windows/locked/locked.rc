@@ -1,0 +1,4 @@
+#include "laminar.rc"
+// Without one inside, Windows reads the file "PROGRAM.manifest" beside the program,
+// and that can bring libraries of its own. Everybody can write in the app's folder.
+1 24 "locked.manifest"

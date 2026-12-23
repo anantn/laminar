@@ -1,0 +1,434 @@
+//! What viewer and hand say, and its bytes.
+//!
+//! Everything the viewer says has the same length, so a listener can't tell a
+//! click from a password. What the hand reads is as strict as it can be: any
+//! byte out of place ends the connection.
+use crate::{Bad, Result, person::SIGNATURE, sure};
+use zeroize::{Zeroize, Zeroizing};
+
+/// Bytes in everything the viewer says, before sealing.
+pub const UP: usize = 512;
+/// The longest text in one go, in bytes. Passwords fit.
+pub const TEXT: usize = 400;
+/// The most devices' screens can measure, either way.
+pub const SIDE: u16 = 16384;
+/// The most pixels: 8K has 33 million.
+pub const AREA: u32 = 40_000_000;
+/// The most wheel steps at once.
+pub const STEPS: u8 = 10;
+
+/// Which appearance of the protected desktop, counted by the hand.
+pub type Screen = u32;
+/// Which picture of it.
+pub type Picture = u32;
+
+/// Keys that aren't characters. There are no others: no Windows key, no
+/// Ctrl, no Alt.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(u8)]
+pub enum Key {
+    Enter = 1,
+    Tab,
+    BackTab,
+    Escape,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+}
+const KEYS: [Key; 12] = {
+    use Key::*;
+    [Enter, Tab, BackTab, Escape, Backspace, Delete, Left, Right, Up, Down, Home, End]
+};
+impl Key {
+    pub fn read(b: u8) -> Result<Key> {
+        KEYS.get((b as usize).wrapping_sub(1)).copied().ok_or(Bad)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Spot {
+    pub picture: Picture,
+    pub x: u16,
+    pub y: u16,
+}
+
+/// What the person typed, which may be a password. It never prints, so it can't
+/// end up in a log by accident, and it is wiped when it's done with.
+#[derive(Clone, PartialEq)]
+pub struct Text(pub String);
+impl Drop for Text {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Text")
+    }
+}
+
+/// The viewer to the hand.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Ask {
+    /// It is really this device, and it asks its person now. Always first: the
+    /// handshake alone could be an old one that somebody repeats.
+    Here,
+    /// The person agreed to this connection. Always second, and only once.
+    Agreed(Vec<u8>),
+    /// Nothing new, but still there: every [crate::hand::ALIVE] while nothing
+    /// else is said.
+    Still,
+    /// This picture is on the viewer's screen: the hand may send the next.
+    Drawn(Picture),
+    Press(Screen, Key),
+    /// Characters, and then Enter if it says so. One press, or a password whole.
+    Type(Screen, Text, bool),
+    /// The viewer's own Yes and No for a permission prompt.
+    Answer(Screen, bool),
+    Click { screen: Screen, at: Spot, right: bool, twice: bool },
+    /// Wheel steps, up is positive.
+    Turn { screen: Screen, at: Spot, steps: i8 },
+}
+
+/// What the protected desktop shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(u8)]
+pub enum Kind {
+    /// A program asks for administrator rights.
+    Prompt = 1,
+    /// Someone is signed in, and the PC is locked.
+    Lock,
+    /// Nobody is signed in.
+    SignIn,
+}
+/// Why nothing happens.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(u8)]
+pub enum Why {
+    /// It was meant for a screen or a picture that has changed since.
+    Late = 1,
+    /// Windows refused it.
+    Refused,
+    /// Something is there, but this PC can't make a picture of it.
+    Unseen,
+}
+/// The hand to the viewer.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Tell {
+    /// The signature is right: this device has the place now.
+    Ready,
+    /// Another allowed device has it.
+    Busy,
+    /// A new screen begins. Everything about the one before is over.
+    Begin { screen: Screen, kind: Kind, width: u16, height: u16 },
+    /// A part of a picture, as JPEG. The picture is whole after its last part.
+    Part { screen: Screen, picture: Picture, x: u16, y: u16, last: bool, jpeg: Vec<u8> },
+    /// The ordinary desktop is back: today's host has it.
+    Gone,
+    Nothing(Why),
+    /// The answer to [Ask::Still]: the PC is still there too.
+    Still,
+}
+
+struct Out(Vec<u8>);
+impl Out {
+    fn u8(mut self, v: u8) -> Self {
+        self.0.push(v);
+        self
+    }
+    fn u16(mut self, v: u16) -> Self {
+        self.0.extend(v.to_be_bytes());
+        self
+    }
+    fn u32(mut self, v: u32) -> Self {
+        self.0.extend(v.to_be_bytes());
+        self
+    }
+    fn long(self, v: &[u8]) -> Self {
+        let mut out = self.u16(u16::try_from(v.len()).expect("short enough"));
+        out.0.extend(v);
+        out
+    }
+    fn at(self, v: &Spot) -> Result<Self> {
+        sure(v.x < SIDE && v.y < SIDE)?;
+        Ok(self.u32(v.picture).u16(v.x).u16(v.y))
+    }
+}
+struct In<'a>(&'a [u8]);
+impl<'a> In<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let (now, rest) = self.0.split_at_checked(n).ok_or(Bad)?;
+        self.0 = rest;
+        Ok(now)
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_be_bytes(self.take(2)?.try_into().expect("2")))
+    }
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().expect("4")))
+    }
+    fn bool(&mut self) -> Result<bool> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Bad),
+        }
+    }
+    fn side(&mut self) -> Result<u16> {
+        let v = self.u16()?;
+        sure(v < SIDE)?;
+        Ok(v)
+    }
+    fn at(&mut self) -> Result<Spot> {
+        Ok(Spot { picture: self.u32()?, x: self.side()?, y: self.side()? })
+    }
+    fn long(&mut self, most: usize) -> Result<&'a [u8]> {
+        let n = self.u16()? as usize;
+        sure(n <= most)?;
+        self.take(n)
+    }
+}
+
+impl Ask {
+    /// Always [UP] bytes. Text or a signature that is too long is refused here,
+    /// at the viewer, and not cut.
+    pub fn write(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let out = |kind| Out(Vec::with_capacity(UP)).u8(kind);
+        let mut all = match self {
+            Ask::Here => out(8),
+            Ask::Still => out(9),
+            Ask::Agreed(signature) => {
+                sure(signature.len() <= SIGNATURE)?;
+                out(1).long(signature)
+            }
+            Ask::Drawn(picture) => out(2).u32(*picture),
+            Ask::Press(screen, key) => out(3).u32(*screen).u8(*key as u8),
+            Ask::Type(screen, Text(text), enter) => {
+                sure(typable(text))?;
+                out(4).u32(*screen).u8(*enter as u8).long(text.as_bytes())
+            }
+            Ask::Answer(screen, yes) => out(5).u32(*screen).u8(*yes as u8),
+            Ask::Click { screen, at, right, twice } => out(6).u32(*screen).at(at)?.u8(*right as u8).u8(*twice as u8),
+            Ask::Turn { screen, at, steps } => {
+                sure(turns(*steps))?;
+                out(7).u32(*screen).at(at)?.u8(*steps as u8)
+            }
+        }
+        .0;
+        all.resize(UP, 0);
+        Ok(Zeroizing::new(all))
+    }
+    pub fn read(bytes: &[u8]) -> Result<Ask> {
+        sure(bytes.len() == UP)?;
+        let mut from = In(bytes);
+        let ask = match from.u8()? {
+            1 => Ask::Agreed(from.long(SIGNATURE)?.to_vec()),
+            2 => Ask::Drawn(from.u32()?),
+            3 => Ask::Press(from.u32()?, Key::read(from.u8()?)?),
+            4 => {
+                let (screen, enter) = (from.u32()?, from.bool()?);
+                let text = std::str::from_utf8(from.long(TEXT)?).map_err(|_| Bad)?;
+                sure(typable(text))?;
+                Ask::Type(screen, Text(text.into()), enter)
+            }
+            5 => Ask::Answer(from.u32()?, from.bool()?),
+            6 => Ask::Click { screen: from.u32()?, at: from.at()?, right: from.bool()?, twice: from.bool()? },
+            7 => {
+                let (screen, at, steps) = (from.u32()?, from.at()?, from.u8()? as i8);
+                sure(turns(steps))?;
+                Ask::Turn { screen, at, steps }
+            }
+            8 => Ask::Here,
+            9 => Ask::Still,
+            _ => return Err(Bad),
+        };
+        // Nothing hides behind it.
+        sure(from.0.iter().all(|&b| b == 0))?;
+        Ok(ask)
+    }
+}
+fn turns(steps: i8) -> bool {
+    (1..=STEPS).contains(&steps.unsigned_abs())
+}
+fn sized(width: u16, height: u16) -> bool {
+    (1..=SIDE).contains(&width) && (1..=SIDE).contains(&height) && width as u32 * height as u32 <= AREA
+}
+/// Characters only. Enter, Tab and the like are keys of their own.
+pub fn typable(text: &str) -> bool {
+    text.len() <= TEXT && !text.chars().any(char::is_control)
+}
+
+/// The largest JPEG in one [Tell::Part].
+pub const JPEG: usize = crate::line::MOST - 16 - 16;
+impl Tell {
+    pub fn write(&self) -> Result<Vec<u8>> {
+        let out = |kind| Out(Vec::new()).u8(kind);
+        Ok(match self {
+            Tell::Ready => out(1),
+            Tell::Busy => out(2),
+            Tell::Begin { screen, kind, width, height } => {
+                sure(sized(*width, *height))?;
+                out(3).u32(*screen).u8(*kind as u8).u16(*width).u16(*height)
+            }
+            Tell::Part { screen, picture, x, y, last, jpeg } => {
+                sure(jpeg.len() <= JPEG && *x < SIDE && *y < SIDE)?;
+                out(4).u32(*screen).u32(*picture).u16(*x).u16(*y).u8(*last as u8).long(jpeg)
+            }
+            Tell::Gone => out(5),
+            Tell::Nothing(why) => out(6).u8(*why as u8),
+            Tell::Still => out(7),
+        }
+        .0)
+    }
+    pub fn read(bytes: &[u8]) -> Result<Tell> {
+        let mut from = In(bytes);
+        let tell = match from.u8()? {
+            1 => Tell::Ready,
+            2 => Tell::Busy,
+            3 => {
+                let screen = from.u32()?;
+                let kind = match from.u8()? {
+                    1 => Kind::Prompt,
+                    2 => Kind::Lock,
+                    3 => Kind::SignIn,
+                    _ => return Err(Bad),
+                };
+                let (width, height) = (from.u16()?, from.u16()?);
+                sure(sized(width, height))?;
+                Tell::Begin { screen, kind, width, height }
+            }
+            4 => Tell::Part {
+                screen: from.u32()?,
+                picture: from.u32()?,
+                x: from.side()?,
+                y: from.side()?,
+                last: from.bool()?,
+                jpeg: from.long(JPEG)?.to_vec(),
+            },
+            5 => Tell::Gone,
+            6 => Tell::Nothing(match from.u8()? {
+                1 => Why::Late,
+                2 => Why::Refused,
+                3 => Why::Unseen,
+                _ => return Err(Bad),
+            }),
+            7 => Tell::Still,
+            _ => return Err(Bad),
+        };
+        sure(from.0.is_empty())?;
+        Ok(tell)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn asks() -> Vec<Ask> {
+        let at = Spot { picture: 9, x: 640, y: SIDE - 1 };
+        let mut all = vec![
+            Ask::Here,
+            Ask::Still,
+            Ask::Agreed(vec![3; SIGNATURE]),
+            Ask::Drawn(u32::MAX),
+            Ask::Type(4, Text("Pässwörd 密码 ' or 1=1".into()), true),
+            Ask::Type(4, Text("x".repeat(TEXT)), false),
+            Ask::Answer(4, true),
+            Ask::Click { screen: 4, at, right: false, twice: true },
+            Ask::Turn { screen: 4, at, steps: -3 },
+        ];
+        all.extend(KEYS.map(|key| Ask::Press(4, key)));
+        all
+    }
+    pub fn tells() -> Vec<Tell> {
+        vec![
+            Tell::Ready,
+            Tell::Busy,
+            Tell::Begin { screen: 1, kind: Kind::SignIn, width: 3840, height: 2160 },
+            Tell::Part { screen: 1, picture: 2, x: 0, y: 256, last: true, jpeg: vec![7; JPEG] },
+            Tell::Gone,
+            Tell::Nothing(Why::Late),
+            Tell::Nothing(Why::Refused),
+            Tell::Nothing(Why::Unseen),
+            Tell::Still,
+        ]
+    }
+
+    #[test]
+    fn what_is_said_arrives() {
+        for ask in asks() {
+            let bytes = ask.write().unwrap();
+            assert_eq!(bytes.len(), UP);
+            assert_eq!(Ask::read(&bytes), Ok(ask));
+        }
+        for tell in tells() {
+            let bytes = tell.write().unwrap();
+            assert!(bytes.len() + 16 <= crate::line::MOST);
+            assert_eq!(Tell::read(&bytes), Ok(tell));
+        }
+    }
+
+    /// What one side is able to write, the other never takes for nonsense.
+    #[test]
+    fn whatever_can_be_written_can_be_read() {
+        let mut wrote = 0;
+        let mut same = |ask: Ask| {
+            if let Ok(bytes) = ask.write() {
+                assert_eq!(Ask::read(&bytes), Ok(ask));
+                wrote += 1;
+            }
+        };
+        for steps in i8::MIN..=i8::MAX {
+            same(Ask::Turn { screen: 1, at: Spot { picture: 1, x: 1, y: 1 }, steps });
+        }
+        for v in [0, 1, SIDE - 1, SIDE, u16::MAX] {
+            same(Ask::Click { screen: 1, at: Spot { picture: 1, x: v, y: 1 }, right: true, twice: false });
+            same(Ask::Turn { screen: 1, at: Spot { picture: 1, x: 1, y: v }, steps: 1 });
+        }
+        for c in (0..=0x3000).filter_map(char::from_u32) {
+            same(Ask::Type(1, Text(c.into()), false));
+        }
+        assert!(wrote > 0x2f00);
+        for (width, height) in [(0, 1), (1, 0), (SIDE, SIDE), (SIDE, 1), (7680, 4320), (u16::MAX, 1)] {
+            let tell = Tell::Begin { screen: 1, kind: Kind::Lock, width, height };
+            assert_eq!(tell.write().is_ok(), matches!((width, height), (SIDE, 1) | (7680, 4320)));
+            assert!(tell.write().is_err() || Tell::read(&tell.write().unwrap()) == Ok(tell));
+        }
+    }
+
+    #[test]
+    fn a_password_never_prints() {
+        assert_eq!(format!("{:?}", Ask::Type(1, Text("hunter2".into()), true)), "Type(1, Text, true)");
+    }
+
+    #[test]
+    fn nothing_that_does_not_belong() {
+        assert!(Ask::Type(1, Text("a\nb".into()), false).write().is_err());
+        assert!(Ask::Type(1, Text("x".repeat(TEXT + 1)), false).write().is_err());
+        assert!(Ask::Agreed(vec![0; SIGNATURE + 1]).write().is_err());
+        assert!(Tell::Part { screen: 1, picture: 1, x: 0, y: 0, last: true, jpeg: vec![0; JPEG + 1] }.write().is_err());
+        // Something behind the message, a yes that is neither, a key we don't
+        // have, a character that is a key, too short, too long.
+        let set = |ask: Ask, at: usize, to: u8| {
+            let mut bytes = ask.write().unwrap();
+            bytes[at] = to;
+            Ask::read(&bytes)
+        };
+        assert!(set(Ask::Drawn(1), UP - 1, 1).is_err());
+        assert!(set(Ask::Answer(1, true), 5, 2).is_err());
+        assert!(set(Ask::Press(1, Key::End), 5, 13).is_err());
+        assert!(set(Ask::Press(1, Key::End), 5, 0).is_err());
+        assert!(set(Ask::Type(1, Text("a".into()), false), 8, 0x1b).is_err());
+        assert!(set(Ask::Type(1, Text("a".into()), false), 8, 0xff).is_err());
+        assert!(Ask::read(&[2; UP - 1]).is_err() && Ask::read(&[2; UP + 1]).is_err() && Ask::read(&[]).is_err());
+        assert!(Tell::read(&[1, 0]).is_err() && Tell::read(&[]).is_err());
+    }
+}
