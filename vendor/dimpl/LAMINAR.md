@@ -1,0 +1,1 @@
+Copied from crates.io dimpl 0.10.0, version renumbered 0.9.100 so str0m 0.26 takes it. Its code is unchanged. Its tests and the files its own project is run with are left out: they are at https://github.com/algesten/dimpl. See docs/post-quantum.md.
