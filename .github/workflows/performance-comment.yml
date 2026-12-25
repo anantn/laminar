@@ -1,0 +1,44 @@
+# Puts the numbers of performance.yml on the pull request, in one comment that is kept up to date.
+# This one may write, so it never runs anything from the pull request: it takes main's own copy of the
+# report's code and hands it numbers, and finds the pull request through GitHub instead of the result.
+name: Performance comment
+on:
+  workflow_run:
+    workflows: [Performance]
+    types: [completed]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.event.repository.default_branch }}", persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: result, run-id: "${{ github.event.workflow_run.id }}", github-token: "${{ github.token }}" }
+      - name: Write the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.workflow_run.head_repository.owner.login }}:${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN: ${{ github.event.workflow_run.html_url }}
+        shell: bash
+        run: |
+          pull=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f head="$HEAD" --jq ".[] | select(.head.sha == \"$SHA\") | .number" | head -1)
+          [ -n "$pull" ] || { echo "The pull request has moved on"; exit 0; }
+          mark="<!-- laminar-performance -->"
+          { echo "$mark"
+            python3 tests/perf/perf.py --read result/stream-*/result.json || echo "The stream gave no result, see [the run]($RUN)."
+            python3 tests/perf/size.py --join result || true
+            echo "<sub>[The run]($RUN)</sub>"
+          } > comment.md
+          old=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pull/comments" --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$mark\"))) | .id" | head -1)
+          if [ -n "$old" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$old" -F body=@comment.md >/dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$pull/comments" -F body=@comment.md >/dev/null
+          fi

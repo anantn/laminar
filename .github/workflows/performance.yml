@@ -1,0 +1,101 @@
+# What a change does to the stream and to the size of the programs, measured on GitHub's own
+# computers: both builds in one job, in turns. performance-comment.yml puts the result on the pull
+# request. This one runs a stranger's code, so it may read this repository and nothing else.
+name: Performance
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: performance-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  # A pull request is checked out as main with the change merged in, so this is main without it.
+  BASE: HEAD^1
+  PYTHONUTF8: 1 # or Windows' Python can't write the report's signs
+
+jobs:
+  stream:
+    # Each connection on a computer of its own, both builds beside each other on it.
+    strategy:
+      fail-fast: false
+      matrix: { links: [lan, wifi, slow] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/perf/cargo
+            target/perf/openh264
+          key: stream-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: stream-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - run: sudo apt-get update -q && sudo apt-get install -qy libopenh264-7
+      # 1 says that a number got worse. That is for people to weigh, so only 2, something broke, fails.
+      - run: set +e; python3 tests/perf/perf.py "$BASE" HEAD --links ${{ matrix.links }} --out result | tee -a "$GITHUB_STEP_SUMMARY"; [ "${PIPESTATUS[0]}" -lt 2 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: "stream-${{ matrix.links }}", path: result/result.json }
+      # Only main keeps what it compiled, for everybody. The store holds 10 GB.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && matrix.links == 'lan'
+        with:
+          path: |
+            ~/.cargo/registry
+            target/perf/cargo
+            target/perf/openh264
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  size:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: mac, on: xcode-27 }
+          - { what: iphone, on: xcode-27 }
+          - { what: tv, on: xcode-27 }
+          - { what: "windows-host,windows-viewer", on: ubuntu-24.04 }
+          - { what: windows-app, on: windows-2025 }
+          - { what: "linux-host,linux-viewer", on: ubuntu-26.04 }
+          - { what: deck, on: ubuntu-24.04 }
+          - { what: "web,web-server", on: ubuntu-24.04 }
+          - { what: android, on: ubuntu-24.04 }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/laminar-deck
+            target/perf/size/target
+          key: size-${{ matrix.on }}-${{ matrix.what }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: size-${{ matrix.on }}-${{ matrix.what }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - run: bash tests/perf/tools.sh "$WHAT"
+        env: { WHAT: "${{ matrix.what }}" }
+      - run: set +e; python3 tests/perf/size.py "$WHAT" "$BASE" HEAD --out result | tee -a "$GITHUB_STEP_SUMMARY"; [ "${PIPESTATUS[0]}" -lt 2 ]
+        env: { WHAT: "${{ matrix.what }}" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: "size-${{ strategy.job-index }}", path: result/size.json }
+      # Only main keeps what it compiled, for everybody. The store holds 10 GB.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/laminar-deck
+            target/perf/size/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}

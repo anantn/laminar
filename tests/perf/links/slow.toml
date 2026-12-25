@@ -1,0 +1,35 @@
+# A slow line from far away: 10 Mb/s and 40 ms there and back, nothing lost.
+inject_p0 = false
+strict_priority = false
+[down]
+rate_bps = 10000000
+delay_ms = 20
+queue_ms = 50
+loss = {ppm=0, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = false
+trace = false
+policer = false
+path_change = false
+cross = false
+[up]
+rate_bps = 10000000
+delay_ms = 20
+queue_ms = 50
+loss = {ppm=0, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = false
+trace = false
+policer = false
+path_change = false
+cross = false

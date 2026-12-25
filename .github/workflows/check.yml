@@ -1,0 +1,56 @@
+# The tests, for every pull request. performance.yml builds the finished programs and measures them.
+# This one runs a stranger's code, so it may read this repository and nothing else.
+name: Check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Core and scripts, on: ubuntu-26.04, tools: linux-viewer, parts: scripts rust }
+          - { name: Apple apps, on: xcode-27, tools: mac, parts: swift }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/cbindgen
+            target
+          key: check-${{ matrix.on }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: check-${{ matrix.on }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - run: bash tests/perf/tools.sh "$TOOLS"
+        env: { TOOLS: "${{ matrix.tools }}" }
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -qy --no-install-recommends ffmpeg python3-numpy python3-pil python3-opencv
+          command -v cbindgen || cargo install --locked cbindgen@0.29.2
+      - run: ./ci.sh ${{ matrix.parts }}
+      - run: rm -rf target/ci target/wp1-tests # what the tests made
+      # Only main keeps what it compiled, for everybody. The store holds 10 GB.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/cbindgen
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}

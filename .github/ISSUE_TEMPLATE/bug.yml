@@ -1,0 +1,66 @@
+name: Report a problem
+description: Something in Laminar doesn't work, or feels slow or rough.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. For a security problem, please [report it privately](https://github.com/anantn/laminar/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What went wrong?
+      description: What you did, what happened, and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: sessions
+    attributes:
+      label: If it felt slow or rough
+      description: When did it happen, and what does Sessions show for that moment (delay, frame rate, longest wait)? A screenshot of that chart helps. Laminar sends nothing by itself, and this page is public, so look over anything you attach. Please don't attach files from Laminar's folders.
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Now and then
+        - Once so far
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: The device you were using
+      description: Its model, system version, and graphics card if it's a PC. For the web app, the browser too.
+      placeholder: MacBook Pro M4, macOS 27.3
+    validations:
+      required: true
+  - type: input
+    id: computer
+    attributes:
+      label: The computer you were connected to
+      description: Its model, system version and graphics card. On Linux, also the desktop, and whether it runs X11 or Wayland.
+      placeholder: Windows 11 PC, GeForce RTX 4080
+    validations:
+      required: true
+  - type: textarea
+    id: build
+    attributes:
+      label: Which Laminar, and how it was built
+      description: The commit on each side (`git rev-parse --short HEAD`) and the command you built it with.
+      placeholder: |
+        Device: 1a2b3c4, bash clients/apple/apple.sh macos
+        Computer: the same commit, hosts/windows/build.sh
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: How were they connected?
+      options:
+        - The same network, by cable
+        - The same network, over Wi-Fi
+        - Away from home, with Tailscale
+        - Another way
+        - I don't know

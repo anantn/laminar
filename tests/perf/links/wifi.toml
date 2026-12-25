@@ -1,0 +1,37 @@
+# Ordinary Wi-Fi: 100 Mb/s that stops for 12 ms now and then, a radio that drops what waits longer than 15 ms, and one packet in 100 lost.
+inject_p0 = false
+strict_priority = false
+[down]
+rate_bps = 100000000
+delay_ms = 4
+hold = {mean_ms=12, ppm=60000}
+queue_ms = 15
+loss = {ppm=10000, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = false
+trace = false
+policer = false
+path_change = false
+cross = false
+[up]
+rate_bps = 100000000
+delay_ms = 4
+hold = {mean_ms=12, ppm=60000}
+queue_ms = 15
+loss = {ppm=10000, mean_burst_ms=0}
+steps = []
+outage_mode = "hold"
+outages = []
+reorder_ppm = 0
+reorder_ms = 0
+duplicate_ppm = 0
+burst = false
+trace = false
+policer = false
+path_change = false
+cross = false
