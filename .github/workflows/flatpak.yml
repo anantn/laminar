@@ -1,0 +1,51 @@
+# The source that Laminar on the Steam Deck and other Linux computers gets its updates from, on this repository's
+# GitHub Pages: https://anantn.github.io/laminar/flatpak/Laminar.flatpakref. It goes up when a maintainer publishes a
+# release, from the file that they signed on their own computer (tools/updates/key.sh), so there is no key here.
+# Flatpak refuses whatever that key didn't sign. Only the newest version is there. Until a maintainer turns Pages on
+# (Settings, Pages, Source: GitHub Actions) this does nothing, and it never turns it on itself. A release runs on its tag, and
+# GitHub lets only the main branch put pages up, so that needs once: Settings, Environments, github-pages, a tag rule `v*`.
+# If the repository ever moves: `flatpak build-update-repo --redirect-url=NEW` before signing tells installed ones.
+name: Flatpak source
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: { group: pages }
+jobs:
+  ready:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pages: read
+    outputs: { on: "${{ steps.look.outputs.on }}" }
+    steps:
+      - id: look
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          how=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>said) || grep -q "HTTP 404" said || { cat said; exit 1; }
+          [[ $how == workflow ]] && echo "on=yes" >>"$GITHUB_OUTPUT" || echo "::warning::GitHub Pages is off or doesn't take its pages from Actions, so nothing goes up."
+  pages:
+    needs: ready
+    if: needs.ready.outputs.on == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment: { name: github-pages, url: "${{ steps.up.outputs.page_url }}" }
+    steps:
+      # The release that started this. Started by hand: the newest one.
+      - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", TAG: "${{ github.event.release.tag_name }}" }
+        run: |
+          gh release download ${TAG:+"$TAG"} --pattern flatpak-source.tar
+          mkdir -p site && tar -xf flatpak-source.tar -C site && mv site/repo site/flatpak
+          rm -rf site/flatpak/tmp site/flatpak/.lock
+          test -s site/flatpak/Laminar.flatpakref -a -s site/flatpak/summary.sig || { echo "flatpak-source.tar isn't signed: tools/updates/key.sh list"; exit 1; }
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with: { path: site }
+      - id: up
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
