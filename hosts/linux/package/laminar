@@ -1,0 +1,106 @@
+#!/bin/sh
+# What people run after installing the package. It finds the host for their desktop.
+here=${LAMINAR_LIB:-/usr/lib/laminar}
+# LAMINAR_NO_HARDWARE=1, LAMINAR_NAME=Workshop and so on, one a line. Pairings belong to an address, so every command here has to know it.
+if [ -r ~/.config/laminar.conf ]; then set -a; . ~/.config/laminar.conf; set +a; fi
+usage() {
+  cat <<'T'
+Laminar shares this computer's screen with your own devices.
+
+  laminar                 turn sharing on and let a device in
+  laminar --pair 1234     let in the device that shows these digits, also over SSH
+  laminar off             turn sharing off
+  laminar status          what it is doing
+  laminar viewers         the devices that were let in
+  laminar remove ID       forget one of them
+  laminar share [OPTIONS] share from this terminal until you close it
+
+Settings go in ~/.config/laminar.conf, one a line, such as LAMINAR_NO_HARDWARE=1.
+T
+  [ ! -s "$here/version" ] || cat <<'T'
+"laminar" and "laminar status" also ask GitHub whether a newer version is out.
+LAMINAR_NO_UPDATE_CHECK=1 turns that off.
+T
+}
+# Only a package from our releases has the file `version`, and only when somebody runs a command here to read
+# what it says. The service never asks.
+newer() {
+  [ -z "$LAMINAR_NO_UPDATE_CHECK" ] && [ -t 1 ] && have=$(cat "$here/version" 2>/dev/null) && command -v curl >/dev/null || return 0
+  new=$(curl -fsLm 4 -A Laminar https://github.com/anantn/laminar/releases/latest/download/appcast.xml 2>/dev/null |
+    sed -n 's/.*<sparkle:shortVersionString>\([0-9.]*\)<.*/\1/p' | head -n 1)
+  [ -n "$new" ] && [ "$new" != "$have" ] && [ "$(printf '%s\n' "$have" "$new" | sort -V | tail -n 1)" = "$new" ] || return 0
+  echo "Laminar $new is out, this is $have: https://github.com/anantn/laminar/releases/latest"
+}
+# Tailscale's address if it runs here. After a start it can take a while, and a pairing belongs to an address.
+address() {
+  # In a container: its own address, which --lan leaves out.
+  if [ -n "$LAMINAR_ADDRESS" ]; then echo "$LAMINAR_ADDRESS"; return; fi
+  command -v tailscale >/dev/null || return 0
+  n=0
+  while ! ip=$(tailscale ip -4 2>/dev/null) && [ $n -lt "${1:-0}" ]; do n=$((n + 1)); sleep 1; done
+  echo "$ip" | head -n 1
+}
+# The host for this desktop, with its display and addresses.
+share() {
+  ip=$(address "$wait")
+  if [ -n "$WAYLAND_DISPLAY" ]; then exec "$here/laminar-wayland" $ip --lan "$@"; fi
+  if [ -n "$DISPLAY" ]; then exec "$here/laminar-host" "$DISPLAY" $ip --lan "$@"; fi
+  echo "There is no desktop here. Run this in a terminal on the desktop you want to share." >&2
+  exit 1
+}
+on() {
+  if [ -z "$WAYLAND_DISPLAY$DISPLAY" ]; then wait=0 share; fi
+  systemctl --user reset-failed laminar.service 2>/dev/null
+  # Some desktops don't tell their services which screen they are on.
+  systemctl --user import-environment $(env | sed -n 's/^\(DISPLAY\|WAYLAND_DISPLAY\|XAUTHORITY\|XDG_CURRENT_DESKTOP\|XDG_SESSION_TYPE\)=.*/\1/p')
+  systemctl --user enable --quiet laminar.service && systemctl --user restart laminar.service
+}
+# Waits until the host says that it shares. It may first wait for Tailscale's address, or for a yes on this screen.
+ready() {
+  run=$(systemctl --user show -p InvocationID --value laminar.service) n=0 most=40
+  while systemctl --user is-active --quiet laminar.service && [ "$(systemctl --user show -p InvocationID --value laminar.service)" = "$run" ]; do
+    said=$(journalctl --user -o cat "_SYSTEMD_INVOCATION_ID=$run" 2>/dev/null)
+    case $said in
+      *"Sharing "*"listening on"*) return 0 ;;
+      *"Can't listen on"*) return 1 ;;
+      *"Waiting for a yes"*) [ $most = 40 ] && most=300 && echo "Your desktop asks whether to share the screen. Please say yes there." ;;
+    esac
+    n=$((n + 1))
+    [ $n -lt $most ] || { echo "It is still starting. \"laminar status\" shows what it waits for."; exit 1; }
+    [ $n = 5 ] && [ $most = 40 ] && echo "Still starting..."
+    sleep 1
+  done
+  return 1
+}
+case ${1:-} in
+  "")
+    on || exit
+    ready || { echo "Sharing didn't start:"; journalctl --user -u laminar.service -n 8 -o cat | grep -v '^laminar.service: \|^Started \|^Scheduled '
+      echo "Settings go in ~/.config/laminar.conf, one a line. After a change run laminar again."; exit 1; }
+    echo "This computer is shared, also after the next sign-in. On your other device open Laminar"
+    echo "and add this computer, by one of these addresses:"
+    # As --lan has it: only Ethernet and Wi-Fi of the computer itself, home addresses, no bridges and no container's network.
+    all=$({ address; ip -4 -o address show scope global up | while read -r _ name _ ip _; do
+      [ -e "/sys/class/net/$name/device" ] && [ ! -e "/sys/class/net/$name/bridge" ] || continue
+      case $ip in 10.* | 192.168.* | 172.1[6-9].* | 172.2?.* | 172.3[01].*) echo "${ip%/*}" ;; esac; done; } | sed '/^$/d; s/^/  /' | sort -u)
+    echo "${all:-  (none found. Put one into ~/.config/laminar.conf, such as LAMINAR_ADDRESS=192.168.1.20, and run laminar again)}"
+    while printf "Then type the four digits it shows here (or press Return to finish): " && read -r code && [ -n "$code" ]; do
+      if "$here/laminar-host" --pair "$code"; then echo "It's in."; break; fi
+    done
+    newer ;;
+  on) on ;;
+  off) systemctl --user disable --now laminar.service ;;
+  status) systemctl --user --no-pager status laminar.service; said=$?; newer; exit $said ;;
+  viewers) wait=0 share --list-viewers ;;
+  remove)
+    [ -n "$2" ] || { usage; exit 1; }
+    # The running host would keep it.
+    systemctl --user stop laminar.service
+    (wait=0 share --remove-viewer "$2"); said=$?
+    systemctl --user is-enabled --quiet laminar.service && systemctl --user start laminar.service
+    exit $said ;;
+  --pair) exec "$here/laminar-host" "$@" ;;
+  share) shift; wait=${INVOCATION_ID:+30} share "$@" ;;
+  -h | --help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac

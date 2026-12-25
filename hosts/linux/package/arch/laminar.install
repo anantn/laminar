@@ -1,0 +1,3 @@
+post_install() {
+  echo "Run laminar in a terminal on the desktop you want to share."
+}

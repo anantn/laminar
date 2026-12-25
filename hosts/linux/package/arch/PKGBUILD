@@ -1,0 +1,61 @@
+# Maintainer: The Laminar authors <noreply@github.com>
+# The hosts for X11 and Wayland, and the viewer, from the newest commit. `makepkg -si` in this folder builds and installs them.
+pkgbase=laminar-stream-git
+pkgname=(laminar-host-git laminar-viewer-git)
+pkgver=0.10.r0.g0000000
+pkgrel=1
+arch=(x86_64)
+url=https://github.com/anantn/laminar
+license=(Apache-2.0)
+_speech=transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz
+makedepends=(git cargo python cmake ninja pkgconf wayland libx11 libxext libxfixes libxtst libpulse libva libxkbcommon libpipewire systemd-libs sdl3 ffmpeg ffnvcodec-headers libxcb libdrm libglvnd)
+source=("laminar::git+$url.git" "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/$_speech")
+noextract=("$_speech")
+sha256sums=(SKIP 6c5825c73f98f7413c66450fabb31e9c3213434f9491356aa78e09ea8964da6d)
+# With rustup, rust-toolchain.toml picks the version that everything is tested with.
+# Link-time optimisation of the C parts would leave nothing that Rust's linker can read.
+options=(!lto !debug)
+
+pkgver() {
+  cd laminar
+  printf '%s.r%s.g%s' "$(bash tools/version.sh)" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd laminar
+  cargo fetch --locked
+}
+
+build() {
+  cd laminar
+  bash hosts/linux/build.sh
+  bash hosts/linux/wayland/build.sh
+  cargo build --locked --release -p laminar-desktop
+}
+
+package_laminar-host-git() {
+  pkgdesc="Share this computer's screen with your own devices, for work and for games (X11 and Wayland)"
+  depends=(libx11 libxext libxfixes libxtst libpulse libxkbcommon libpipewire systemd-libs wayland gcc-libs curl)
+  optdepends=('nvidia-utils: encode on an NVIDIA card'
+    'nvidia-settings: X11 on an NVIDIA card, to see pages that are flipped'
+    'libva-mesa-driver: encode on an AMD card' 'intel-media-driver: encode on an Intel card' 'openh264: encode on the processor'
+    'xorg-xrandr: the size of the screen under X11' 'libxcvt: sizes the screen has no mode for'
+    'xdg-desktop-portal: capture on GNOME, KDE and others' 'tailscale: from anywhere')
+  install=laminar.install
+  cd laminar
+  LAMINAR_SPEECH=$srcdir bash hosts/linux/package/files.sh "$pkgdir"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+  python3 tools/notices.py "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY.txt" x86_64-unknown-linux-gnu
+}
+
+package_laminar-viewer-git() {
+  pkgdesc="See and use your computers from here, for work and for games"
+  depends=(sdl3 ffmpeg libxcb libx11 gcc-libs hicolor-icon-theme)
+  optdepends=('libva-mesa-driver: decode on an AMD card' 'intel-media-driver: decode on an Intel card' 'nvidia-utils: decode on an NVIDIA card')
+  cd laminar
+  install -Dm755 target/release/laminar-desktop "$pkgdir/usr/bin/laminar-viewer"
+  sed 's/^Exec=.*/Exec=laminar-viewer/' clients/deck/flatpak/com.dreambard.laminar.desktop | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/com.dreambard.laminar.desktop"
+  install -Dm644 clients/deck/flatpak/icon-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/com.dreambard.laminar.png"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+  python3 tools/notices.py "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY.txt" x86_64-unknown-linux-gnu
+}

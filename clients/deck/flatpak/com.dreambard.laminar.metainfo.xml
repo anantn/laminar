@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.dreambard.laminar</id>
+  <name>Laminar</name>
+  <summary>Use your computers from here, for work and for games</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <developer id="com.dreambard"><name>The Laminar authors</name></developer>
+  <description>
+    <p>Laminar shows the screen of your own Mac, Windows or Linux computer here and sends it your mouse, keyboard, controller and voice. Text is sharp enough to work with, and games are quick enough to play.</p>
+    <p>The computer you want to use needs Laminar too, with sharing turned on.</p>
+  </description>
+  <launchable type="desktop-id">com.dreambard.laminar.desktop</launchable>
+  <url type="homepage">https://github.com/anantn/laminar</url>
+  <url type="bugtracker">https://github.com/anantn/laminar/issues</url>
+  <content_rating type="oars-1.1"/>
+</component>

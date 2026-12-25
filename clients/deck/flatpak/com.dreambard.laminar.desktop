@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Laminar
+Comment=Use your computers from here
+Exec=laminar
+Icon=com.dreambard.laminar
+Categories=Network;RemoteAccess;Game;
+StartupNotify=true
