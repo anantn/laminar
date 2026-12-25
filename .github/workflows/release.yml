@@ -4,7 +4,7 @@
 # No secrets here on purpose. The Mac and Android apps need the project's own keys, so a maintainer
 # builds those two on the computer that has the keys and adds them to the draft
 # (Laminar.dmg, Laminar.apk), and to SHA256SUMS. There they also sign what installed copies update from:
-# appcast.xml and flatpak-source.tar (docs/updates.md).
+# appcast.xml, Laminar.flatpakref and flatpak-source.tar (docs/updates.md).
 # The files keep their names from release to release, because the website links to them.
 name: Release
 on:
@@ -134,6 +134,8 @@ jobs:
         with: { pattern: download-*, path: files, merge-multiple: true }
       - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
+          # Not signed yet, so it only stays with this run. On a release it would stop flatpak.yml.
+          rm files/flatpak-source.tar
           cd files && sha256sum -- * | tee SHA256SUMS
           # A second try of this job takes the first one's place, but never that of files people already download.
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then

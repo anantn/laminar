@@ -1,0 +1,36 @@
+[workspace]
+members = ["tests/harness", "tests/harness/trace", "tests/perf", "core/engine", "core/net", "core/live", "core/audio", "core/code", "core/locked", "core/rendezvous", "hosts/windows/locked", "clients/windows", "clients/android", "clients/web"]
+resolver = "3"
+exclude = ["vendor"]
+
+[workspace.package]
+edition = "2024"
+version = "0.10.0"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+serde = { version="1", features=["derive"] }
+
+[profile.fuzz]
+inherits = "release"
+overflow-checks = true
+
+# Tests run the whole engine, ciphers and codecs too. Without optimization they took 170 s
+# on a busy machine, and those that measure time failed. What we ship is a release build.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.test]
+opt-level = 1
+
+# Post-quantum key exchange for DTLS (docs/post-quantum.md). dimpl 0.10 adds
+# X25519MLKEM768; str0m 0.26 still pins dimpl 0.9, so vendor/dimpl is dimpl
+# 0.10.0 numbered as 0.9.100, and vendor/str0m-rust-crypto offers only that
+# group. Both upstream, MIT OR Apache-2.0. Drop when str0m moves to 0.10.
+[patch.crates-io]
+dimpl = { path = "vendor/dimpl" }
+str0m-rust-crypto = { path = "vendor/str0m-rust-crypto" }

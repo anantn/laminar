@@ -681,7 +681,7 @@
  {"text": "Stop", "apps": ["android", "apple", "windows-app"]},
  {"text": "Stop copying", "apps": ["android", "apple"]},
  {"text": "Stop dictation", "apps": ["android", "apple", "panel", "web"]},
- {"text": "Stop dictation (⌘ twice, then D)", "apps": ["apple"]},
+ {"text": "Stop dictation (Esc)", "apps": ["apple"]},
  {"text": "Stopped", "apps": ["apple"]},
  {"text": "Stopped from the menu bar until you log in again. To start it now, turn this off and on.", "apps": ["apple"]},
  {"text": "Streaming", "apps": ["apple", "desktop", "windows-app"]},

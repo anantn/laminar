@@ -6,11 +6,11 @@ How somebody who downloaded Laminar gets the next version. There is no server of
 |---|---|---|
 | Mac | [Sparkle](https://sparkle-project.org) reads `appcast.xml`, loads `Laminar.dmg` and replaces the app | `clients/apple/Updates.swift`, `ShareModel.renew` |
 | Windows | [WinSparkle](https://winsparkle.org) reads the same file and loads `Laminar-Setup.exe`, which replaces the program folder | `clients/windows/app/Updates.cs`, `tools/installer/laminar.nsi` |
-| Steam Deck, Linux viewer | a Flatpak source on GitHub Pages. The system updates it, on the Deck with Discover | `clients/deck/flatpak`, `tools/updates/flatpak.py`, `.github/workflows/flatpak.yml` |
+| Steam Deck, Linux viewer | a Flatpak source at `https://laminardesktop.org/flatpak/`. The system updates it, on the Deck with Discover | `clients/deck/flatpak`, `tools/updates/flatpak.py`, `.github/workflows/flatpak.yml` |
 | Android APK, .deb | a note with a link | `Updates.kt`, `hosts/linux/package/laminar` |
 | App Store, TestFlight, Google Play | they do it themselves | |
 
-`Laminar.flatpak` on the release is one file without a source, so it never updates. Links for people go to `https://anantn.github.io/laminar/flatpak/Laminar.flatpakref`.
+`Laminar.flatpak` on the release is one file without a source, so it never updates. Links for people go to `https://github.com/anantn/laminar/releases/latest/download/Laminar.flatpakref`: that file says which key to trust, so it has to come over https all the way.
 
 ## What holds
 
@@ -32,20 +32,31 @@ tools/updates/key.sh key
 
 It asks for a passphrase and writes the public half to `tools/updates/public.key`, which goes into the repository. The private half stays in `~/Documents/Laminar signing`. Back it up as it says, and check the copy with `key.sh proof COPY`: no list is made before that. Whoever loses the key can't update anybody. People would then have to download Laminar once by hand, and on Linux add the source again.
 
-## GitHub Pages
+## The website and the Flatpak source
 
-Once, before the first release that people update from, in the repository's settings: Pages, Source: GitHub Actions. Then Environments, github-pages, and under the deployment branches and tags add the tag rule `v*`, because GitHub lets only the main branch put pages up, and a release runs on its tag. Without the first the Flatpak source simply isn't there. Without the second the workflow fails, and can be run again after it.
+Both are on GitHub Pages at `https://laminardesktop.org`, the source under `/flatpak/`. GitHub knows only one upload for a repository, so `.github/workflows/flatpak.yml` puts both up together: `www/` from the branch `website`, and the source from the newest release that has one. If one of them is missing or isn't signed it uploads nothing, and what is up stays.
+
+Once, before the first release that people update from, in the repository's settings: Pages, Source: GitHub Actions, the custom domain, and Enforce HTTPS. Then Environments, github-pages, and under the deployment branches and tags the tag rule `v*` and the branch `website`, because a release runs on its tag. The branch `website` holds the finished pages in `www/`, without a folder `flatpak` there, and this file as `.github/workflows/website.yml`, because GitHub reads the workflows of the branch that was pushed:
+
+```yaml
+name: Website
+on:
+  push: { branches: [website] }
+  workflow_dispatch:
+permissions: { contents: read, pages: write, id-token: write }
+jobs:
+  up:
+    uses: anantn/laminar/.github/workflows/flatpak.yml@main
+```
 
 ## A release
 
 1. Raise the version with `tools/version.sh 0.11`, which writes it into every file that has to say it, land it, and push the tag `v0.11`. The release named `windows-drivers` has to be there with `drivers.zip`. The workflow makes a draft with the Windows, Linux and Flatpak files.
 2. On the Mac with the keys, build `Laminar.dmg` (`SEND=1 clients/apple/release.sh mac`, which also has Apple notarize it) and `Laminar.apk` (`UPDATES=1` and the keystore, `clients/android/android.sh`). Put `Laminar-Setup.exe` and `flatpak-source.tar` beside them from the tag's workflow run (`gh run download RUN -n download-windows`, then the same with `download-flatpak`), not from the draft: whoever may write to releases could have changed them there. Take only `SHA256SUMS` from the draft.
-3. `tools/updates/key.sh list VERSION FOLDER [NOTES.txt]` writes `appcast.xml`, signs `flatpak-source.tar` and renews those files' lines in `SHA256SUMS`.
-4. Put `Laminar.dmg`, `Laminar.apk`, `appcast.xml`, the signed `flatpak-source.tar` and `SHA256SUMS` on the draft.
-5. Publish it. From then on installed copies find it, and the workflow puts the Flatpak source up.
+3. `tools/updates/key.sh list VERSION FOLDER [NOTES.txt]` writes `appcast.xml` and `Laminar.flatpakref`, signs `flatpak-source.tar` and renews those files' lines in `SHA256SUMS`.
+4. Put `Laminar.dmg`, `Laminar.apk`, `appcast.xml`, `Laminar.flatpakref`, the signed `flatpak-source.tar` and `SHA256SUMS` on the draft.
+5. Publish it. From then on installed copies find it, and the workflow puts the Flatpak source up beside the website.
 
 Without `appcast.xml` on the newest release the apps say nothing about it. The Flatpak source doesn't need that file.
 
-If GitHub Pages gets a domain of its own, GitHub forwards the old address to it, and installed copies follow. Links and the Flatpak source keep the `github.io` address. A website on the same Pages has to go up together with the source, in `flatpak.yml`, or one replaces the other.
-
-If the repository moves, GitHub Pages doesn't forward. `flatpak build-update-repo --redirect-url=NEW repo` before signing tells installed copies the new address, as long as the old one stays up for a while (tried on 24 December 2026).
+The address of the Flatpak source is written into every installed copy, so `key.sh` signs the source only if it answers over https and doesn't forward. Until then `key.sh list` signs the rest, which can be published. Later `key.sh flatpak FOLDER` signs the source for the same version: put `flatpak-source.tar`, `Laminar.flatpakref` and `SHA256SUMS` on the published release, and start the workflow Website by hand from the branch `website`. If it has to change, `flatpak build-update-repo --redirect-url=NEW repo` before signing tells installed copies the new address, as long as the old one stays up for a while (tried on 24 December 2026).

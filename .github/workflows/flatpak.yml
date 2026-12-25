@@ -1,15 +1,20 @@
-# The source that Laminar on the Steam Deck and other Linux computers gets its updates from, on this repository's
-# GitHub Pages: https://anantn.github.io/laminar/flatpak/Laminar.flatpakref. It goes up when a maintainer publishes a
-# release, from the file that they signed on their own computer (tools/updates/key.sh), so there is no key here.
-# Flatpak refuses whatever that key didn't sign. Only the newest version is there. Until a maintainer turns Pages on
-# (Settings, Pages, Source: GitHub Actions) this does nothing, and it never turns it on itself. A release runs on its tag, and
-# GitHub lets only the main branch put pages up, so that needs once: Settings, Environments, github-pages, a tag rule `v*`.
-# If the repository ever moves: `flatpak build-update-repo --redirect-url=NEW` before signing tells installed ones.
-name: Flatpak source
+# GitHub Pages, https://laminardesktop.org: the website, www/ on the branch `website`, and beside it under /flatpak/ the source that
+# Laminar on the Steam Deck and other Linux computers gets its updates from. GitHub knows only one upload for both, so each run
+# makes the whole of it anew. It stops before it uploads anything if one of the two is missing, and what is up stays up:
+# a change of the website may never take the updates away, nor a release the website.
+# The source is from the newest release that has flatpak-source.tar, which a maintainer signed on their own computer
+# (tools/updates/key.sh), so there is no key here, and Flatpak refuses whatever that key didn't sign. Before the first such
+# release the website goes up alone.
+# It runs when a release is published, by hand, and when `website` changes. For a push GitHub reads the workflows of the pushed
+# branch, so `website` has a small one that calls this one of main (docs/updates.md). In the settings, once: Pages, Source:
+# GitHub Actions; Environments, github-pages: the tag rule `v*` and the branch `website`. Until then this does nothing.
+# If the address ever changes: `flatpak build-update-repo --redirect-url=NEW` before signing tells installed ones.
+name: Website and Flatpak source
 on:
   release:
     types: [released]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency: { group: pages }
@@ -37,13 +42,21 @@ jobs:
       id-token: write
     environment: { name: github-pages, url: "${{ steps.up.outputs.page_url }}" }
     steps:
-      # The release that started this. Started by hand: the newest one.
-      - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", TAG: "${{ github.event.release.tag_name }}" }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: website, path: branch, persist-credentials: false }
+      - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
-          gh release download ${TAG:+"$TAG"} --pattern flatpak-source.tar
-          mkdir -p site && tar -xf flatpak-source.tar -C site && mv site/repo site/flatpak
+          mv branch/www site
+          [[ -s site/index.html && ! -e site/flatpak ]] || { echo "The branch website needs www/index.html, and no folder www/flatpak"; exit 1; }
+          # A failed question ends this here: it must not look like "no release yet".
+          gh api "repos/$GH_REPO/releases?per_page=100" >releases
+          tag=$(jq -r 'map(select((.draft or .prerelease | not) and any(.assets[]; .name == "flatpak-source.tar"))) | max_by(.published_at) | .tag_name // empty' releases)
+          if [[ -z $tag ]]; then echo "::warning::No release has flatpak-source.tar yet, so only the website goes up."; exit; fi
+          echo "The Flatpak source is from $tag"
+          gh release download "$tag" --pattern flatpak-source.tar
+          mkdir source && tar -xf flatpak-source.tar -C source && mv source/repo site/flatpak
           rm -rf site/flatpak/tmp site/flatpak/.lock
-          test -s site/flatpak/Laminar.flatpakref -a -s site/flatpak/summary.sig || { echo "flatpak-source.tar isn't signed: tools/updates/key.sh list"; exit 1; }
+          [[ -s site/flatpak/Laminar.flatpakref && -s site/flatpak/summary.sig ]] || { echo "flatpak-source.tar of $tag isn't signed: tools/updates/key.sh list"; exit 1; }
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with: { path: site }
