@@ -1,7 +1,6 @@
 // The Wayland host as a program of its own, until the X11 one picks between the two.
 // One authenticated session at a time on the person's own desktop.
 #include "note.h"
-#include "Feel.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <array>
@@ -33,10 +32,8 @@
 #include "pointer.h"
 #include "portal.h"
 #include "flow.h"
-#include "../audio.h"
-#include "../locked.h"
-
 static volatile sig_atomic_t stopping = 0, serving = 0;
+#include "../session.h"
 
 // One way to a desktop: its pictures, its pointer and what the viewer's hands do there.
 struct Way {
@@ -125,32 +122,16 @@ static std::unique_ptr<Way> way(bool portal) {
 // (package/laminar.service knows this number).
 static constexpr int REFUSED = 77;
 
-struct Host {
-  explicit Host(Live *l) : live(l) {}
-  Live *live;
-  Monitor audio;
-  std::chrono::steady_clock::time_point soundRetry{};
-  Video video;
+struct Host : Session<Host> {
+  using Session::Session;
   std::unique_ptr<Way> way;
-  Rate rate;
-  bool failed = false;
+  ~Host() { settle(); }
+  void check() {}
 
-  ~Host() {
-    video.wait();
-    live_settle(live);
-  }
   int service(uint64_t now) {
     way->hand().release(now * 1e-9);
     if (!way->turn()) return fprintf(stderr, "The desktop ended the sharing\n"), failed = true, -1;
-    auto clock = std::chrono::steady_clock::now();
-    if (clock >= soundRetry && !audio.pump(live)) {
-      if (soundRetry == decltype(soundRetry){}) fprintf(stderr, "No sound: Pulse monitor unavailable, trying again every second\n");
-      audio.~Monitor();
-      new (&audio) Monitor();
-      soundRetry = clock + std::chrono::seconds(1);
-    }
-    if (!failed) failed = !way->screen().poll(video, live);
-    return failed || stopping ? -1 : 250;
+    return poll(way->screen(), now);
   }
   int run(const char *addr, const Vault &vault, const Reach &reach, Settings &s, const std::string &output, bool portal, bool ownCode, int av1) {
     unsigned w, h;
@@ -167,22 +148,12 @@ struct Host {
       if (a.kind == 1 || a.kind == 8) live_pointer(me->live, hand.x / (hand.w - 1), hand.y / (hand.h - 1));
       return true;
     };
-    adapter.surface = [](void *p, unsigned w, unsigned h, bool av1, const VideoSettings *s, uint8_t *dst, size_t cap, uint8_t *qp) {
-      auto me = static_cast<Host *>(p);
-      auto n = me->video.encode(w, h, av1, *s, dst, cap, qp);
-      if (!n) me->failed = true;
-      me->rate.update(s->bps);
-      return n;
-    };
     adapter.cursor = [](void *p, bool place) {
       auto me = static_cast<Host *>(p);
       auto &hand = me->way->hand();
       me->way->pointer(me->live, place, hand.w, hand.h);
     };
-    static Locked locked;
-    adapter.locked = [] { return locked.now(); };
-    adapter.sure = [] { return locked.sure(); };
-    live_adapter(live, adapter);
+    attach(adapter);
     live_recognizer(live, nullptr);
     live_screens(live, 2); // this screen as it is
     way->clipboard(live);
@@ -227,6 +198,7 @@ struct Host {
     if (stopping || failed) live_end(live, 4);
     live_close(live);
     hand.finish();
+    source.end();
     say(State::Ready, "viewer", "session ended");
     return failed;
   }

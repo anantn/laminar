@@ -61,7 +61,9 @@ The session loop that fetches the voice also compresses the pictures. So the hos
 
 **Windows.** Windows has no virtual microphone without a kernel driver signed by Microsoft. Steam's cable copies raw samples from its speaker end to its microphone end whatever their formats, so the host opens the speaker end exclusively in the microphone end's own format. It keeps about 40 ms queued; at 25 ms the driver sometimes repeats old sound. Blocks leave the jitter buffer at a steady 10 ms: taking the 40 ms in one burst made the first 0.6 s after switching on weak. `Listeners` looks at the audio sessions on the microphone end 20 times a second. The default is chosen with the interface that Windows' own sound settings use (`DefaultInput`), as there is no public one; file `%LOCALAPPDATA%\Laminar\microphone-before`.
 
-**Linux.** `module-pipe-source`, fed every 10 ms. Not a null sink: that would unload the container's fallback output, which is the sound being streamed. `Listeners` asks Pulse who records from it. Paused streams and level meters don't count. The default source is `DefaultSource`, with its file at `~/.laminar/mic-before`.
+**Linux, X11 and Wayland.** `module-pipe-source`, fed every 10 ms. Not a null sink: that would unload the container's fallback output, which is the sound being streamed. `Listeners` asks Pulse who records from it. Paused streams and level meters don't count. The default source is `DefaultSource`, with its file at `~/.laminar/mic-before`.
+
+On hidden Wayland desktops with Hyprland, KDE Plasma and GNOME, Chromium and `parec` recorded a tone from the Linux viewer through both PipeWire-Pulse and PulseAudio. The viewer closed its microphone after each program stopped recording. The previous default came back when the viewer left, or on the next host start after a forced exit.
 
 ## Install point for the app
 

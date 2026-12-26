@@ -114,13 +114,17 @@ target/linux/wayland/laminar-wayland --pair 1234
 
 `laminar-wayland --lan --check` says which of the two ways your desktop takes, and lists its monitors. It ends with an error code on KDE and GNOME, which is no fault. **Hyprland** gives the screen, mouse and keyboard directly. **KDE** and **GNOME** need their portal (`xdg-desktop-portal-kde` or `-gnome`) and PipeWire, which they bring along. They ask you once, in their own window, whether Laminar may share the screen and control it. On GNOME switch "Allow Remote Interaction" on there. `--output NAME` picks the monitor on Hyprland, on the others you pick it in that window. `--portal` takes the second way everywhere.
 
-Tried on 23 and 24 December 2026 with Hyprland 0.57.2, KDE Plasma 6.8.4 and GNOME 51.2, each on a hidden 1080p screen with an RTX 2080 Super: scrolling text came at 58 to 60 pictures a second, half of them encoded within 9 to 16 ms of the desktop drawing them. Clicks, typed text and the pointer were right on all three. `--lan` was tried on Hyprland, from a second computer on a network inside the test's container. Sound, Intel, AMD and a desktop on a real monitor weren't tried.
+Tried on 23 and 24 December 2026 with Hyprland 0.57.2, KDE Plasma 6.8.4 and GNOME 51.2, each on a hidden 1080p screen with an RTX 2080 Super: scrolling text came at 58 to 60 pictures a second, half of them encoded within 9 to 16 ms of the desktop drawing them. Clicks, typed text and the pointer were right on all three. `--lan` was tried on Hyprland, from a second computer on a network inside the test's container. Intel, AMD and a desktop on a real monitor weren't tried.
+
+Sound comes from the default output. With the viewer's microphone switched on, programs here can record from **Laminar-Mic**. It becomes the default input while the switch is on. The viewer opens its microphone only while a program records. Tried both ways with Chromium on all three desktops, with PipeWire-Pulse and PulseAudio.
+
+[Controllers](#games) use the same Linux drivers as on X11. On all three desktops a test program read the buttons and sticks of an Xbox pad and a DualSense, sent rumble back to the viewer and saw both devices go away when the viewer left.
 
 Text, pictures and files can be copied both ways while a viewer controls the computer. Tried on hidden desktops with Chromium on Hyprland, KDE and GNOME, and with Thunar on KDE and Files (Nautilus) on GNOME.
 
 On GNOME, if you already gave permission to share the screen without the clipboard, sharing goes on that way. To include the clipboard, run `laminar ask` on that desktop. It asks again and starts the service after a yes. If you start the host by hand, run `laminar-wayland --ask` once before starting it. Saying no keeps your previous permission.
 
-It shows one monitor at the size it has. Not there yet: the viewer's own size and extra screens, the microphone, controllers, "Start in", locking the pointer for games, and 10-bit monitors on Hyprland. Sway should work like Hyprland, and wasn't tried either.
+It shows one monitor at the size it has. Not there yet: the viewer's own size and extra screens, "Start in", locking the pointer for games, and 10-bit monitors on Hyprland. Sway should work like Hyprland, and wasn't tried either.
 
 ## Tier 2 test, for developers
 
@@ -156,7 +160,9 @@ The test adds `tests/profiles/lan.toml` to the real UDP path. Frame rows record 
 
 ## Games
 
-The Windows desktop viewer accepts `laminar-viewer.exe --game-hz=60` or `--game-hz=120`. Pair with the Linux mirror at its numeric address. Lock mouse in the quick menu toggles relative motion. The Windows viewer can send held USB keyboard usages to the Linux host. Use a US XKB layout and turn off Ctrl/Cmd swapping for games. XTest targets the X server, including a grabbed pointer. Games that require a kernel mouse or raw HID need additional support. A controller on the viewer becomes a virtual Xbox 360 pad through /dev/uinput, which the host's user must be able to open. A PlayStation controller becomes a DualSense with touchpad, motion, lights and trigger effects through /dev/uhid, if the user can open that too and the kernel has its hid-playstation driver, and an Xbox pad otherwise. On a desktop its touchpad also moves the pointer, as a real one's does. For Steam and other games to read all of it, their user needs access to the new /dev/hidraw device, which Steam's own udev rules give. Neither device is open to ordinary users by default.
+The Windows desktop viewer accepts `laminar-viewer.exe --game-hz=60` or `--game-hz=120`. Pair with the Linux mirror at its numeric address. Lock mouse in the quick menu toggles relative motion. The Windows viewer can send held USB keyboard usages to the Linux host. Use a US XKB layout and turn off Ctrl/Cmd swapping for games. XTest targets the X server, including a grabbed pointer. Games that require a kernel mouse or raw HID need additional support.
+
+On X11 and Wayland, a controller on the viewer becomes a virtual Xbox 360 pad through /dev/uinput, which the host's user must be able to open. A PlayStation controller becomes a DualSense with touchpad, motion, lights and trigger effects through /dev/uhid, if the user can open that too and the kernel has its hid-playstation driver, and an Xbox pad otherwise. The driver also gives the desktop a touchpad, which moves the pointer on X11. Pointer motion from it wasn't tried on Wayland. For Steam and other games to read all of it, their user needs access to the new /dev/hidraw device, which Steam's own udev rules give. Neither device is open to ordinary users by default.
 
 The host samples at the negotiated refresh (60 by default). A paced worker owns the private root capture. One slot is being written, one holds the latest available image, one stays with the encoder and the engine, and one is kept until the engine has taken the next image. With an NVIDIA card, look for `CUDA MIT-SHM pinned 4/4`. The driver can transfer even-sized game frames directly from pinned XShm memory into the NVENC input buffer while the engine computes damage. Unpinned or odd-sized sources use a synchronous copy.
 
