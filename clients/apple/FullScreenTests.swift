@@ -6,6 +6,8 @@ import SwiftUI
 @MainActor enum Trial {
   static let link = Link()
   static let part = ProcessInfo.processInfo.environment["PART"] ?? "all"
+  static let initial: FullScreenStyle = ProcessInfo.processInfo.environment["KIND"] == "space" ? .macOS : .borderless
+  static var kind: FullScreenStyle { saved.fullScreenStyle ?? .borderless }
   static var failed = 0
   /// STRIP=32: this display pretends to have a camera, with so many points beside it.
   static var strip: CGFloat? = ProcessInfo.processInfo.environment["STRIP"].flatMap(Double.init).map { CGFloat($0) }
@@ -19,13 +21,27 @@ import SwiftUI
   static var window: NSWindow? { NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.hasPrefix("stream") == true } }
   static var full: Bool { window.map { w in
     guard let screen = w.screen else { return false }
-    return FullPanel.has(w) && w.frame == screen.frame && picture == screen.frame.size && link.strip == strip ?? 0
+    if kind == .macOS {
+      // STRIP can't put a camera on the virtual Mac for AppKit.
+      var frame = screen.frame
+      let top = screen.safeAreaInsets.top
+      if top > 0 { frame.size.height -= max(top, frame.maxY - screen.visibleFrame.maxY) }
+      return w.styleMask.contains(.fullScreen) && !FullPanel.has(w) && w.frame == frame && picture == frame.size && link.strip == 0
+    }
+    return FullPanel.has(w) && !w.styleMask.contains(.fullScreen) && w.frame == screen.frame &&
+      picture == screen.frame.size && link.strip == (strip ?? screen.safeAreaInsets.top)
   } ?? false }
   static var picture: CGSize? { link.surface?.bounds.size }
 
   /// As Link does once the computer has answered. Nothing is dialled here.
   static func connect() {
     link.selected = saved
+    if saved.fullScreen == true, let screen = NSScreen.main {
+      var size = screen.frame.size
+      let camera = strip ?? screen.safeAreaInsets.top
+      if kind == .macOS && camera > 0 { size.height -= max(camera, screen.frame.maxY - screen.visibleFrame.maxY) }
+      expect("first picture in \(kind) is \(size)", Link.streamSize(saved) == size)
+    }
     link.saveComputer = { saved = $0; say("saved: full screen \($0.fullScreen == true)") }
     link.mirror = true  // A resize needs no new connection.
     link.desired = true
@@ -39,8 +55,9 @@ import SwiftUI
     while Date().timeIntervalSince(began) < limit { if window != nil, full == wanted { came = Date().timeIntervalSince(began); break }; await wait(0.05) }
     await wait(2.5) // and it stays that way
     // The keys go to the picture either way, and a window has its title and buttons back.
-    let keys = window?.isKeyWindow == true && window?.firstResponder is Surface
-    let shape = wanted || window?.styleMask.contains([.titled, .closable, .resizable]) == true && window?.standardWindowButton(.closeButton)?.isHidden == false
+    let keys = window?.isKeyWindow == true && link.surface != nil && window?.firstResponder === link.surface
+    let shape = wanted || window?.isFull == false && link.strip == 0 &&
+      window?.styleMask.contains([.titled, .closable, .resizable]) == true && window?.standardWindowButton(.closeButton)?.isHidden == false
     let ok = came != nil && window != nil && full == wanted && (saved.fullScreen == true) == wanted && keys && shape
     if !ok { say("frame \(window?.frame ?? .zero) picture \(picture ?? .zero) screen \(window?.screen?.frame ?? .zero) strip \(link.strip) style \(window?.styleMask.rawValue ?? 0) keys \(keys) first \(String(describing: window?.firstResponder))") }
     if !ok { failed += 1 }
@@ -49,6 +66,55 @@ import SwiftUI
   static func expect(_ what: String, _ ok: Bool) { if !ok { failed += 1 }; say("\(ok ? "passed" : "FAILED"): \(what)") }
   static var bars: NSApplication.PresentationOptions { NSApp.presentationOptions.intersection([.hideMenuBar, .autoHideMenuBar, .hideDock, .autoHideDock]) }
   static var takesShortcuts: Bool { NSApp.presentationOptions.contains(.disableProcessSwitching) }
+  static func kinds() async {
+    saved = Computer(id: "a", address: "a", name: "Workshop", pinID: "a", fullScreen: true, fullScreenStyle: initial.saved)
+    connect(); link.controlling = true
+    await check("started in \(kind)", full: true)
+    let start = kind, other = kind == .macOS ? FullScreenStyle.borderless : .macOS
+    let beside = Link()
+    beside.start(.init(id: "second", name: "Second"), beside: link, CGSize(width: 1280, height: 800), 1)
+    let besideCalls = beside.connects
+    let calls = link.connects, save = link.saveComputer
+    link.mirror = false // A stray resize would dial again.
+    let active = link.$active.sink { if !$0 { expect("the session stayed active", false) } }
+    link.saveComputer = {
+      if $0.fullScreen != true { expect("never saved the window in between", false) }
+      save?($0)
+    }
+    for (next, twice) in [(other, false), (start, false), (other, true)] {
+      if twice {
+        let will = start == .macOS ? NSWindow.willExitFullScreenNotification : NSWindow.willEnterFullScreenNotification
+        let again = NotificationCenter.default.publisher(for: will, object: window).first().sink { _ in link.setFullScreenStyle(start) }
+        link.setFullScreenStyle(next)
+        for _ in 0..<100 where kind != start { await wait(0.02) }
+        again.cancel()
+        expect("changed back during the slide", kind == start)
+      } else if next == start {
+        beside.setFullScreenStyle(next)
+      } else { link.setFullScreenStyle(next) }
+      let expected = twice ? start : next
+      expect("kept \(expected) for this computer", kind == expected && link.fullScreenStyle == expected)
+      expect("both monitors agree", beside.fullScreenStyle == expected && beside.connects == besideCalls)
+      await check(twice ? "twice quickly, back in \(kind)" : "changed to \(kind)", full: true)
+      expect("the same session has the shortcuts", link.active && !link.changingKind && link.connects == calls && takesShortcuts &&
+        FullPanel.keys?.surface === link.surface && bars == [.hideMenuBar, .hideDock])
+    }
+    active.cancel()
+    link.saveComputer = save
+    link.mirror = true
+    toggle(); await check("out", full: false)
+    expect("the shortcuts and bars are back", !takesShortcuts && bars == [])
+    toggle(); await check("in again, \(kind)", full: true)
+    expect("the picture has the shortcuts", takesShortcuts && bars == [.hideMenuBar, .hideDock])
+    let first = saved
+    link.disconnect(); await wait(1)
+    saved = Computer(id: "b", address: "b", name: "Studio", pinID: "b", fullScreen: true, fullScreenStyle: other.saved)
+    connect(); await check("another computer starts in \(other)", full: true)
+    link.disconnect(); await wait(1)
+    saved = first
+    connect(); await check("the first still starts in \(start)", full: true)
+    finish()
+  }
   /// These keys have to come from outside the virtual Mac.
   static func keys() async {
     connect(); await wait(2); if !full { toggle() }
@@ -115,9 +181,9 @@ import SwiftUI
     link.toggleControls.send(); await wait(0.8)
     expect("with Laminar's menu open too: \(link.controlsOpen)", link.controlsOpen && bars == away && !takesShortcuts); await shot("menu")
     link.toggleControls.send(); await wait(0.5)
-    let alert = NSAlert(); alert.messageText = "A dialog"
+    let size = picture; let alert = NSAlert(); alert.messageText = "A dialog"
     alert.beginSheetModal(for: window!) { _ in }; await wait(1)
-    expect("with a dialog on the window too", bars == away && !takesShortcuts); await shot("dialog")
+    expect("with a dialog on the window too: \(picture ?? .zero)", bars == away && !takesShortcuts && picture == size); await shot("dialog")
     window!.endSheet(alert.window); await wait(1)
     expect("and after it", bars == away && takesShortcuts); await shot("after")
     RunLoop.main.add(Timer(timeInterval: 1, repeats: false) { _ in MainActor.assumeIsolated { expect("with a dialog of its own too", bars == away && !takesShortcuts); NSApp.abortModal() } }, forMode: .common)
@@ -172,20 +238,23 @@ import SwiftUI
   static func finish() -> Never { say(failed == 0 ? "ALL PASSED" : "\(failed) FAILED"); exit(failed == 0 ? 0 : 1) }
 
   static func run() async {
+    if part != "start" { saved.defaults.fullScreenStyle = initial }
     await wait(1)
     switch part {
     case "start": // the last run quit in full screen, or was ended by an update
+      expect("kept the style after quitting", kind == initial)
       connect(); await check("the app started anew", full: true); finish()
     case "displays": await displays()
     case "keys": await keys()
     case "changes": await changes()
+    case "kinds": await kinds()
     case "key": saved.fullScreen = nil; await key()
     case "quit", "term":
       saved.fullScreen = true; connect(); await check("before quitting", full: true)
       if failed > 0 { finish() }
       say("quits"); if part == "quit" { NSApp.terminate(nil) } else { kill(getpid(), SIGTERM) }
     default:
-      saved = Computer(id: "a", address: "a", name: "Workshop", pinID: "a")
+      saved = Computer(id: "a", address: "a", name: "Workshop", pinID: "a", fullScreenStyle: initial.saved)
       connect(); await check("the first time", full: false)
       toggle(); await check("the person chose full screen", full: true)
       for gap in [0.05, 0.4, 1, 3] {
@@ -201,7 +270,10 @@ import SwiftUI
       link.disconnect(); await wait(1); saved = first; connect(); await check("back to the first", full: true)
       link.disconnect(); await wait(2)
       NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/TextEdit.app")); await wait(2)
-      connect(); await wait(3); say("press 48 cmd"); await wait(1); await check("another app was in front while it connected", full: true, within: 8)
+      connect(); await wait(3)
+      // macOS brings an app that goes into its own full screen to the front by itself.
+      say("in front already: \(NSApp.isActive)"); if !NSApp.isActive { say("press 48 cmd"); await wait(1) }
+      await check("another app was in front while it connected", full: true, within: 8)
       link.disconnect(); await wait(2)
       let list = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("viewer") == true }
       list?.makeKeyAndOrderFront(nil); list?.collectionBehavior.insert(.fullScreenPrimary); list?.toggleFullScreen(nil); await wait(2.5)

@@ -5,6 +5,7 @@ package `in`.kix.laminar
 /** More's rows in order. A viewer shows the ones whose `on` lists it, when it can do them now. */
 enum class PanelItem(val title: String, val then: String?, val on: Set<String>) {
     fullScreen("Full screen", "Exit full screen", setOf("mac", "windows", "linux", "web")),
+    fullScreenStyle("Full screen style", null, setOf("mac")),
     lockMouse("Lock mouse", "Release mouse", setOf("mac", "windows", "linux", "web")),
     ctrlCommand("Ctrl as Command", "Ctrl as Control", setOf("windows", "linux", "web")),
     commandCtrl("Command as Ctrl", "Command as Windows key", setOf("mac", "iphone")),

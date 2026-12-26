@@ -8,6 +8,19 @@ import SwiftUI
 /// The App Store wants it in the app too, not only on the app's page there.
 let privacyPolicy = "github.com/anantn/laminar/blob/main/docs/privacy.md" // English
 
+enum FullScreenStyle: String, Codable, CaseIterable {
+  case borderless, macOS
+  var saved: Self? { self == .borderless ? nil : self }
+  #if os(macOS)
+  var name: String { self == .borderless ? T("Borderless") : T("macOS full screen") }
+  var short: String { self == .borderless ? name : T("macOS") }
+  var line: String {
+    self == .borderless ? T("Fills the whole screen and stays on this desktop.")
+      : T("Gets its own desktop to swipe to.")
+  }
+  #endif
+}
+
 // A connection gets its own copy. Reconnecting reuses it, while saving
 // authenticated metadata leaves the computer's defaults alone.
 struct ConnectionChoice: Equatable {
@@ -28,6 +41,7 @@ struct ConnectionChoice: Equatable {
   var limit = Bandwidth.standard
   // The launcher to open there on connecting, empty for the desktop.
   var startIn = ""
+  var fullScreenStyle = FullScreenStyle.borderless
 
   func apply(to handle: OpaquePointer, settings: inout LiveSettings) {
     settings.pc_screen = screen.rawValue
@@ -129,6 +143,7 @@ struct Computer: Codable, Identifiable {
   // The stream window as it was last left for this computer (Mac): full
   // screen, or its frame (NSStringFromRect).
   var fullScreen: Bool?
+  var fullScreenStyle: FullScreenStyle?
   var frame: String?
   var defaults: ConnectionChoice {
     get {
@@ -141,7 +156,8 @@ struct Computer: Codable, Identifiable {
       let screen = offered == [.host] ? saved : [saved, ConnectionChoice().screen].first { offered.contains($0) } ?? offered.first ?? saved
       let start = launchers?.contains { $0[0] == startIn } == true ? startIn! : ""
       let shown = settled(.init(screen: screen, monitor: screen == .host ? monitor ?? "" : ""))
-      return ConnectionChoice(shown: shown, mute: muteSpeakers ?? true, size: size ?? 0, limit: limit ?? Bandwidth.standard, startIn: start)
+      return ConnectionChoice(shown: shown, mute: muteSpeakers ?? true, size: size ?? 0, limit: limit ?? Bandwidth.standard,
+                              startIn: start, fullScreenStyle: fullScreenStyle ?? .borderless)
     }
     set {
       pcScreen = newValue.screen == .host
@@ -152,6 +168,7 @@ struct Computer: Codable, Identifiable {
       size = newValue.size == 0 ? nil : newValue.size
       limit = newValue.limit == Bandwidth.standard ? nil : newValue.limit
       startIn = newValue.startIn.isEmpty ? nil : newValue.startIn
+      fullScreenStyle = newValue.fullScreenStyle.saved
     }
   }
   var paired: Bool { pinID != nil }
@@ -638,6 +655,12 @@ struct ConnectionOptions: View {
         Divider()
         ForEach(Resolution.sizes, id: \.self) { Text(Resolution.label($0)).tag($0) }
       }
+    }
+    Picker(selection: $choice.fullScreenStyle) {
+      ForEach(FullScreenStyle.allCases, id: \.self) { Text($0.name).tag($0) }
+    } label: {
+      Text(T("Full screen style"))
+      Text(choice.fullScreenStyle.line)
     }
     #else
     // The desktop is this screen's shape, big enough to work in; larger

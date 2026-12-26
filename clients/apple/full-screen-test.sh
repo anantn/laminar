@@ -2,6 +2,8 @@
 # Whether the Mac app keeps full screen for a computer: FullScreenTests.swift.
 #   full-screen-test.sh          builds target/full-screen/Trial.app
 #   target/full-screen/run.sh    in a virtual Mac, about two minutes: it takes the whole screen
+#   KIND=space target/full-screen/run.sh all quit term displays changes key keys kinds
+#   target/full-screen/run.sh kinds    switch both ways, starting on the whole display
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 app=target/full-screen/Trial.app; rm -rf "$app"; mkdir -p "$app/Contents/MacOS" target/swift-cache
@@ -20,12 +22,14 @@ codesign -f -s - "$app" 2>/dev/null
 cat > "$app/../run.sh" <<'R'
 #!/bin/bash
 # run.sh [PART...]: exit 0 when all passed. Never on a real Mac.
+# KIND=space ./run.sh all quit term displays changes key keys kinds   use macOS's own full screen
+# ./run.sh kinds   change the setting and back, also twice quickly, starting on the whole display
 # STRIP=32 run.sh all quit term displays changes: as on a display with a camera at the top.
 # At each line "press 48 cmd" the virtual Mac needs that key from outside (tools/macvm: key 48 cmd). At
 # "shot NAME" there are 3 s to put the mouse at an edge (move 800 0) and take its picture (shot FILE).
 [ "$(sysctl -n kern.hv_vmm_present)" = 1 ] || { echo "only in a virtual Mac"; exit 2; }
 cd "$(dirname "$0")"; bad=0
-part() { : > "$1.log"; open -n -W --stdout "$PWD/$1.log" --env PART="$1" ${STRIP:+--env STRIP="$STRIP"} ${SHOTS:+--env SHOTS="$SHOTS"} Trial.app; sed "s/^/$1 /" "$1.log"; }
+part() { : > "$1.log"; open -n -W --stdout "$PWD/$1.log" --env PART="$1" ${KIND:+--env KIND="$KIND"} ${STRIP:+--env STRIP="$STRIP"} ${SHOTS:+--env SHOTS="$SHOTS"} Trial.app; sed "s/^/$1 /" "$1.log"; }
 for p in ${*:-all quit term}; do
   part $p
   if [ $p = quit ] || [ $p = term ]; then

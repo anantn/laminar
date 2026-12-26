@@ -81,6 +81,7 @@
    {"id": "screen", "title": "Screen", "on": ["mac", "iphone", "tv", "android", "windows", "linux", "deck"], "when": "the computer offers more than one", "why": "In a browser it is in More."},
    {"id": "start", "title": "Start in", "on": ["mac", "iphone", "tv", "android", "windows", "linux", "deck"], "when": "the computer has something to start", "why": "The browser follows."},
    {"id": "resolution", "title": "Resolution", "on": ["mac", "windows", "linux", "deck"], "why": "Phones, the Apple TV and the browser take their own screen's shape."},
+   {"id": "fullScreenStyle", "title": "Full screen style", "on": ["mac"], "why": "Only the Mac's own full screen is a desktop of its own."},
    {"id": "bandwidth", "title": "Bandwidth", "on": ["mac", "iphone", "tv", "android", "windows", "linux", "deck"], "why": "In a browser it is in More."}
   ]
  },
@@ -97,6 +98,7 @@
   },
   "items": [
    {"id": "fullScreen", "title": "Full screen", "then": "Exit full screen", "key": "F", "on": ["mac", "windows", "linux", "web"], "why": "Phones and the Deck always show the picture full screen."},
+   {"id": "fullScreenStyle", "title": "Full screen style", "on": ["mac"], "why": "Only the Mac's own full screen is a desktop of its own."},
    {"id": "lockMouse", "title": "Lock mouse", "then": "Release mouse", "key": "R", "on": ["mac", "windows", "linux", "web"], "why": "Phones and the Deck have no mouse pointer to lock."},
    {"id": "ctrlCommand", "title": "Ctrl as Command", "then": "Ctrl as Control", "key": "M", "on": ["windows", "linux", "web"], "when": "the computer is a Mac", "why": "A Mac has its own Command key; phones pick keys in their key row; the Deck has no Ctrl."},
    {"id": "commandCtrl", "title": "Command as Ctrl", "then": "Command as Windows key", "key": "M", "on": ["mac", "iphone"], "when": "the computer has Windows or Linux (on an iPhone or iPad: and a keyboard is attached)", "why": "Command with another key is Ctrl there, unless this was changed for that computer. Command by itself is always the Windows key. The browser has it in its Ctrl as Command row."},
