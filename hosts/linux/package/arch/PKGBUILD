@@ -2,7 +2,7 @@
 # makepkg -si takes the newest commit. For a release, LAMINAR_RELEASE names the checkout with the page for browsers.
 pkgbase=laminar-stream-git
 pkgname=(laminar-host-git laminar-viewer-git)
-pkgver=0.12.r0.g0000000
+pkgver=0.13.r0.g0000000
 pkgrel=1
 arch=(x86_64)
 url=https://github.com/anantn/laminar

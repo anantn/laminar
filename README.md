@@ -51,9 +51,10 @@ See more at [laminardesktop.org](https://laminardesktop.org).
 
 | Platform | Host | Viewer | Get it |
 |---|:---:|:---:|---|
-| Mac with Apple silicon, macOS 27 | ✓ | ✓ | [Download for Mac](https://github.com/anantn/laminar/releases/download/v0.12/Laminar-0.12.dmg) |
-| Windows 11 | ✓ | ✓ | [Download for Windows](https://github.com/anantn/laminar/releases/download/v0.12/Laminar-0.12-Setup.exe) |
-| Linux with X11 or Wayland | ✓ | ✓ | [Host (.deb)](https://github.com/anantn/laminar/releases/download/v0.12/laminar-host_0.12_amd64.deb) and [viewer (Flatpak)](https://laminardesktop.org/flatpak/Laminar.flatpakref) |
+| Mac with Apple silicon, macOS 27 | ✓ | ✓ | [Download for Mac](https://github.com/anantn/laminar/releases/download/v0.13/Laminar-0.13.dmg) |
+| Windows 11 | ✓ | ✓ | [Download for Windows](https://github.com/anantn/laminar/releases/download/v0.13/Laminar-0.13-Setup.exe) |
+| Linux with X11 or Wayland | ✓ | ✓ | [Host (.deb)](https://github.com/anantn/laminar/releases/download/v0.13/laminar-host_0.13_amd64.deb) and [viewer (Flatpak)](https://laminardesktop.org/flatpak/Laminar.flatpakref) |
+| Arch and Omarchy | ✓ | ✓ | [Host](https://github.com/anantn/laminar/releases/download/v0.13/laminar-host-0.13-1-x86_64.pkg.tar.zst) and [viewer](https://github.com/anantn/laminar/releases/download/v0.13/laminar-viewer-0.13-1-x86_64.pkg.tar.zst) |
 | Steam Deck | | ✓ | [Flatpak](https://laminardesktop.org/flatpak/Laminar.flatpakref), installed in Desktop Mode |
 | Android 11 or later | | ✓ | [Join the testers' group](https://groups.google.com/g/laminar-testers/about) for the Google Play version |
 | iPhone, iPad, Apple TV | | ✓ | [Build it yourself](docs/build.md) or [sign up for TestFlight access](https://laminardesktop.org/testflight) |
@@ -68,6 +69,8 @@ See more at [laminardesktop.org](https://laminardesktop.org).
      ```sh
      # Host, on Ubuntu 24.04, Debian 13, or later
      sudo apt install ./laminar-host_*_amd64.deb
+     # Host on Arch and Omarchy. The viewer goes the same way
+     sudo pacman -U ./laminar-host-*-x86_64.pkg.tar.zst
      # Viewer, also on a Steam Deck
      flatpak install --user https://laminardesktop.org/flatpak/Laminar.flatpakref
      ```
