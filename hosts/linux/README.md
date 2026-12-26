@@ -81,9 +81,15 @@ Sound comes from the default output. Set `PULSE_SOURCE` to another sink's `.moni
 
 ## Sizes, windows and programs
 
-A screen that a graphics card's driver runs takes the viewer's size for a session and goes back to its own afterwards: at once when the viewer disconnects, 30 seconds after a lost viewer's last sign of life, and at the next start after a crash. If that is another size than the screen has, and the screen lists it only at rates clearly below 60 Hz (59.94 is near enough) or not at all, the host adds a mode for it. A monitor or TV that takes such a mode but can't show it stays dark until the session ends; the stream is fine.
+**Exclusive display** turns off the computer’s monitors and gives the viewer a screen of its own size. It’s the default where available. Xfce, MATE and Openbox offer it. On i3 it needs a single monitor. On Openbox, except on NVIDIA, **Extended display** leaves the monitors on and adds a screen on the right.
 
-For a viewer with a dense display the desktop is drawn at 200%, and goes back with the size. Open GTK programs, Firefox and Chrome follow at once. Programs that read `Xft.dpi` when they start get it from their next start. The panels of GNOME and KDE keep their size: on X11, KDE takes a new scale only at the next login, and GNOME was not tried.
+On Cinnamon, GNOME and KDE Plasma, **Extended display** resizes a single monitor for the session. Pick the computer’s screen to keep its size. With several monitors, pick one by name. Each keeps its size. The same choices apply wherever Laminar can’t add a display.
+
+A separate display needs RandR 1.5 and a layout Laminar can put back. Disconnect restores the monitors at once. After a lost connection they go back about 30 seconds after the viewer’s last sign of life. If the host dies, a helper removes the separate display and puts the monitors back. After Exclusive it also moves windows back.
+
+**Without a monitor** the X screen itself takes the viewer’s size. This also applies to a single output that reports neither a physical size nor monitor information (EDID). When resizing the screen, Laminar adds a mode if the size is missing or available only well below 60 Hz. A monitor that can’t show it may go dark for the session. After a crash the original size returns at the next start.
+
+For a viewer with a dense display the desktop is drawn at 200%, including the computer’s monitors with Extended. The scale goes back with the size, or at the next start after a crash. Open GTK programs, Firefox and Chrome follow at once. Programs that read `Xft.dpi` when they start get it from their next start. On X11, KDE takes a new scale only at the next login. GNOME’s panel scale was not tested.
 
 After a new size, windows larger than the screen or partly outside are brought inside it, and get their size and place back once the screen is as large as before. One that was resized by hand in the meantime stays that way. A game in full screen isn't touched, and a program with a minimum size keeps that.
 

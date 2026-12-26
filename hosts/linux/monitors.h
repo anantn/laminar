@@ -15,11 +15,15 @@ struct Monitors {
     int x = 0, y = 0;
     unsigned w = 0, h = 0;
   };
+  static bool connector(const std::string &id) {
+    return !id.empty() && id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == id.npos;
+  }
   static std::string run(const char *command) {
-    std::unique_ptr<FILE, decltype(&pclose)> in(popen(command, "r"), pclose);
+    std::unique_ptr<FILE, int (*)(FILE *)> in(popen(command, "r"), pclose);
     std::string text;
     char part[4096];
     for (size_t n; in && (n = fread(part, 1, sizeof part, in.get()));) text.append(part, n);
+    if (!in || ferror(in.get()) || pclose(in.release())) return {};
     return text;
   }
   // The name a monitor gives itself: 13 letters behind 000000fc00 in its EDID.
@@ -73,7 +77,7 @@ struct Monitors {
     return all;
   }
   static std::vector<One> now() {
-    return read(run("timeout 2 xrandr --listactivemonitors 2>/dev/null"), run("timeout 2 xrandr --current --props 2>/dev/null"));
+    return read(run("timeout 2 xrandr --current --listactivemonitors 2>/dev/null"), run("timeout 2 xrandr --current --props 2>/dev/null"));
   }
   // What the first output that shows something shows, and how many do.
   struct Mode {

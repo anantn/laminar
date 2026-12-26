@@ -50,7 +50,7 @@ static const char *beside = nullptr;
 #include "windows.h"
 #include "steam.h"
 #include "apps.h"
-#include "monitors.h"
+#include "display.h"
 #include "screens.h"
 #include "size.h"
 #include "renew.h"
@@ -100,6 +100,8 @@ struct Home : Return {
   bool flipped = false;  // flipping was on, and is off for a viewer
   bool flipping = false; // the driver flips, asked before a viewer waits
   std::string monitors;  // while a viewer's size stands in for the computer's own: those from before
+  Outputs outputs;
+  Afterwards guard;
   Monitors::Mode own;    // and what the monitor showed, with its rate
   bool stuck = false;    // the screen refused that: tried again later, and until then it is as it is
   Monitors::Mode refused; // what it showed instead. If it no longer does, somebody set it by hand, and that stays
@@ -111,14 +113,44 @@ struct Home : Return {
     stuck = !refused.mode.empty();
     back();
   }
-  void size(unsigned &width, unsigned &height) {
+  int displays(const Outputs &before) {
+    int code, event, error;
+    if (!before.real) return before.choices(false, {});
+    // A RandR monitor without an output can leave a desktop blank even
+    // though X reports the right size. Ask the running window manager.
+    auto wm = windows.list(windows.root, windows.atom("_NET_SUPPORTING_WM_CHECK"), XA_WINDOW);
+    std::string manager;
+    if (wm.empty()) {
+      XWindowAttributes root{};
+      if (!XGetWindowAttributes(d, windows.root, &root) || (root.all_event_masks & SubstructureRedirectMask)) return 2;
+    } else {
+      XTextProperty name{};
+      if (!XGetTextProperty(d, wm.front(), &name, windows.atom("_NET_WM_NAME"))) return 2;
+      if (name.value) manager.assign(reinterpret_cast<char *>(name.value), name.nitems);
+      XFree(name.value);
+      if (manager.empty()) return 2;
+    }
+    return before.choices(XQueryExtension(d, "NV-GLX", &code, &event, &error), manager);
+  }
+  int choices() {
+    if (beside) return 2;
+    if (guard.pid <= 0) outputs = Outputs::now();
+    // While take() owes the monitor its old size, keep using that way back.
+    // An Exclusive display can hide every output from Monitors::mode().
+    int offered = w ? 2 : displays(outputs);
+    if (offered != 2 || guard.pid > 0) return offered;
+    return outputs.existing(Monitors::mode().shown);
+  }
+  int choices(unsigned &width, unsigned &height) {
     std::lock_guard lock(mutex);
-    if (held()) width = w, height = h;
+    if (guard.pid > 0) width = outputs.w, height = outputs.h;
+    else if (held()) width = w, height = h;
     else rootSize(d, width, height);
     // Of several, the main one is what a viewer gets that asks for this computer's screen.
     unsigned mw, mh;
     if (sscanf(held() ? monitors.c_str() : Monitors::text(Monitors::now()).c_str(), "%*[^\t]\t%*[^\t]\t%*d\t%*d\t%u\t%u", &mw, &mh) == 2) width = mw, height = mh;
     flipping = !beside && !flipped && flips();
+    return choices();
   }
   size_t tell(char *out, size_t size) {
     std::lock_guard lock(mutex);
@@ -127,7 +159,7 @@ struct Home : Return {
     memcpy(out, text.data(), n);
     return n;
   }
-  bool held() const { return w && !stuck; }
+  bool held() const { return guard.pid > 0 || (w && !stuck); }
   bool save() {
     auto next = file + ".new"; // the note is whole or the one from before
     return std::ofstream(next) << w << " " << h << " " << flipped << " " << own.output << " " << own.mode << " " << own.rate << " " << refused.mode << " " << refused.rate << std::endl &&
@@ -146,7 +178,7 @@ struct Home : Return {
     if (!resized) noteWindows();
     bool changed = density.set(scale);
     if (changed) note("Desktop at %d%%\n", scale * 100);
-    if (app) steam.scale(density.ratio());
+    if (app) steam.scale(density.ratio(), place);
     if (changed || resized) windows.refill();
     if (!changed && !resized) return;
     late |= changed;
@@ -170,9 +202,61 @@ struct Home : Return {
     stuck = false, refused = {};
     if (w) save();
   }
-  // The viewer's size in place of the computer's own.
-  void take(unsigned width, unsigned height, unsigned hz) {
+  // A monitor may have come or gone while live_open waited. Read the way
+  // back just before the change, and never change anything outside the guard.
+  bool give(const Settings &s, unsigned hz, bool &resized) {
     std::lock_guard lock(mutex);
+    bool only = s.phone_session == 2;
+    unsigned width = s.width, height = s.height;
+    unsigned nowW, nowH;
+    rootSize(d, nowW, nowH);
+    bool returning = guard.pid > 0;
+    if (returning) {
+      if (place.part != only && nowW == width + place.x && nowH == height + place.below) return true;
+      noteWindows();
+      if (place.part || !only) {
+        if (!restore()) return false;
+        rootSize(d, nowW, nowH);
+      }
+    }
+    place = {};
+    if (!(choices() & (only ? 4 : 1))) return false;
+    if (!outputs.real) {
+      if (nowW != width || nowH != height) take(width, height, hz), resized = true;
+      return true;
+    }
+    if (!returning) noteWindows();
+    if (guard.pid <= 0) {
+      if (w || outputs.w != nowW || outputs.h != nowH) return false;
+      monitors = Monitors::text(Monitors::now());
+      if (monitors.empty()) return false;
+    }
+    if (!outputs.give(guard, only, width, height)) return false;
+    int x = only ? 0 : int(outputs.w);
+    unsigned bottom = only ? height : std::max(outputs.h, height);
+    for (int i = 0; i < 40; ++i) {
+      auto all = Monitors::read(Monitors::run("timeout 2 xrandr --current --listactivemonitors"), "");
+      rootSize(d, nowW, nowH);
+      if (nowW == width + x && nowH == bottom && (!only || all.size() == 1) &&
+          std::any_of(all.begin(), all.end(), [&](auto &m) { return m.id == "Laminar" && m.x == x && !m.y && m.w == width && m.h == height; })) {
+        if (!only) {
+          // NVIDIA keeps the pointer on a monitor. Check other drivers too.
+          Window root, child;
+          int px, py, wx, wy;
+          unsigned mask;
+          XWarpPointer(d, None, DefaultRootWindow(d), 0, 0, 0, 0, x + width / 2, height / 2);
+          if (!XQueryPointer(d, DefaultRootWindow(d), &root, &child, &px, &py, &wx, &wy, &mask) || px < x) return false;
+          place = {x, 0, int(bottom - height), true};
+        }
+        resized = true;
+        return true;
+      }
+      usleep(20000);
+    }
+    return false;
+  }
+  // The X screen itself takes the viewer's size.
+  void take(unsigned width, unsigned height, unsigned hz) {
     noteWindows();
     byHand();
     if (!w || monitors.empty()) monitors = Monitors::text(Monitors::now());
@@ -188,6 +272,13 @@ struct Home : Return {
     resize(d, own.output, width, height, hz);
   }
   bool restore() {
+    if (guard.pid > 0) {
+      bool ok = guard.now();
+      auto now = Outputs::now();
+      if (ok && now.frame == outputs.frame && now.set == outputs.set) return true;
+      fprintf(stderr, "Could not restore the monitors\n");
+      return false;
+    }
     auto done = [&] {
       unsigned nowW, nowH;
       XSync(d, False);
@@ -196,7 +287,7 @@ struct Home : Return {
     };
     if (!own.rate.empty()) {
       auto to = " --output '" + own.output + "' --mode '" + own.mode + "' --rate " + own.rate;
-      if (system(("xrandr" + to + " 2>/dev/null || xrandr --dpi 96" + to).c_str())) fprintf(stderr, "Could not switch to %s at %s Hz\n", own.mode.c_str(), own.rate.c_str());
+      if (system(("xrandr --current" + to + " 2>/dev/null || xrandr --current --dpi 96" + to).c_str())) fprintf(stderr, "Could not switch to %s at %s Hz\n", own.mode.c_str(), own.rate.c_str());
     }
     if (!done()) resize(d, own.output, w, h, 60, true);
     if (own.rate.empty()) return done();
@@ -229,7 +320,8 @@ struct Home : Return {
       auto now = Monitors::mode();
       return now.mode != own.mode || now.rate != own.rate;
     };
-    if (w && (nowW != w || nowH != h || (!own.rate.empty() && other()))) {
+    if (guard.pid > 0) changed = true, restore();
+    else if (w && (nowW != w || nowH != h || (!own.rate.empty() && other()))) {
       changed = true;
       if ((stuck = !restore()) && !own.rate.empty()) refused = Monitors::mode();
       fprintf(stderr, stuck ? "The screen doesn't go back to %ux%u, trying again later\n" : "Screen back to %ux%u\n", w, h);
@@ -347,16 +439,16 @@ struct Host : Session<Host> {
     }
   }
   int run(const char *addr, const Vault &vault, Settings &s, bool ownCode, bool av1) {
-    home.size(s.width, s.height);
+    int choices = home.choices(s.width, s.height);
     s.scale = s.mirror = 1;
     // Offer the viewer's own size, a phone's with twice the pixels. If the screen has
     // just refused that, a phone's without them (1), then this computer's own (2).
     static int refused = 0;
     const int step = std::exchange(refused, 0);
-    // Several monitors stay as they are: a viewer sees one of them.
-    const bool fixed = beside || Monitors::mode().shown > 1;
-    s.phone_session = !fixed && step < 2;
-    live_desktop_scale(live, fixed || step ? 1 : 2);
+    // A refused mode affects this retry, not the single monitor's choices.
+    if (step == 2 && choices != 3) choices = 2;
+    s.phone_session = choices != 2 && step < 2;
+    live_desktop_scale(live, choices == 2 || step ? 1 : 2);
     if (DefaultDepth(d, 0) != 24) return 1;
     // Session reports (rate cuts, frames) go next to the pairing vault, as on the other hosts.
     if (live_reports(live, (std::string(getenv("HOME")) + "/.laminar").c_str()) < 1) return 1;
@@ -381,7 +473,7 @@ struct Host : Session<Host> {
     if (!viewOnly && !beside && live_clipboard(l, DisplayString(d)) < 0) fprintf(stderr, "No clipboard\n");
     if (!beside) live_recognizer(l, nullptr);
     live_set_computer(l, computerName().c_str());
-    live_screens(l, fixed ? 2 : 3); // a separate display, which is this screen at the viewer's size, or this screen as it is
+    live_screens(l, choices);
     if (lanToo) live_listen_lan(l, 1, nullptr);
     // Once: it follows this host for as long as it runs.
     if (page >= 0 && page < 65536) live_page(l, uint16_t(std::exchange(page, -1)));
@@ -444,8 +536,7 @@ struct Host : Session<Host> {
     home.stay();
     // This computer's own screen: as it is without a viewer, in size, scale and windows.
     const bool own = !s.phone_session;
-    place = {};
-    if (own) home.back();
+    if (own) home.back(), place = {};
     beat();
     home.keep(KEEP_MS); // for a session that doesn't get as far as its end
     home.still();
@@ -471,17 +562,18 @@ struct Host : Session<Host> {
         w = m->w, h = m->h;
       }
     }
-    // A second monitor can have come while this waited.
-    bool resized = !own && (w != s.width || h != s.height) && Monitors::mode().shown < 2;
-    if (resized) {
-      home.take(s.width, s.height, hz == 120 ? 120 : 60);
+    bool resized = false;
+    bool given = own || home.give(s, hz == 120 ? 120 : 60, resized);
+    if (!own && given) {
       beat();
       rootSize(d, w, h);
+      w -= place.x, h -= place.below;
       note("Screen %ux%u for viewer %ux%u\n", w, h, s.width, s.height);
       // Modes come in steps of 8 pixels; send the viewer's exact size from the top left.
       if (w >= s.width && h >= s.height && w - s.width < 8 && h - s.height < 8) w = s.width, h = s.height;
     }
-    if (w != s.width || h != s.height) {
+    if (!given || w != s.width || h != s.height) {
+      if (!given) home.keep(0);
       // The size is agreed on for the whole session. End this one once the viewer
       // surely hears it: it dials again at once and gets the screen as it is.
       fprintf(stderr, "The screen keeps its own size, %ux%u\n", w, h);
@@ -494,6 +586,7 @@ struct Host : Session<Host> {
       return 0;
     }
     if (s.phone_session) home.draw(s.scale >= 2 ? 2 : 1, resized);
+    if (home.app) home.app->screen(place.x, w, h);
     rootSize(d, rootW, rootH);
     input.w = w;
     input.h = h;
@@ -510,6 +603,7 @@ struct Host : Session<Host> {
       XChangePointerControl(d, True, True, 1, 1, 1);
     }
     if (!video.setup(w, h) || !capture.prepare(d, w, h)) {
+      home.keep(0);
       live_close(l);
       return 1;
     }
@@ -547,6 +641,15 @@ int main(int argc, char **argv) try {
     if (!serving && write(ending, "", 1) < 0) _exit(1);
   });
   if (argc == 2 && !strcmp(argv[1], "--ask-nvidia")) return alarm(20), !Video::can(); // again.h
+  if (argc == 2 && !strcmp(argv[1], "--restore-windows")) {
+    alarm(5);
+    auto d = XOpenDisplay(nullptr);
+    if (!d) return 1;
+    XSetErrorHandler([](Display *, XErrorEvent *) { return 0; }); // a window may have closed
+    Windows{d}.fit(true, 1);
+    XCloseDisplay(d);
+    return 0;
+  }
   // The code that a new device shows, typed over SSH or in a session.
   if (argc > 2 && !strcmp(argv[1], "--pair"))
     return live_share_type_code(argv[2], argc > 3 ? uint32_t(atoi(argv[3])) : 0) == 1 ? 0 : 1;

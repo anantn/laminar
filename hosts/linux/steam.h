@@ -4,6 +4,7 @@
 #pragma once
 #include "../../core/live/include/Live.h"
 #include "windows.h"
+#include "place.h"
 #include <chrono>
 #include <condition_variable>
 #include <dirent.h>
@@ -22,6 +23,7 @@ class SteamWindow {
   std::string name;
   std::mutex mutex;
   std::condition_variable_any wake;
+  Place part;
   double want = 1;    // the scale against the desktop's own, and since when
   double since = 0;
   Clock::time_point after{}; // a viewer's Big Picture ("Start in") comes first
@@ -80,7 +82,7 @@ class SteamWindow {
       return false;
     }
     // False: not now.
-    bool draw(double scale, double since, std::stop_token stop) {
+    bool draw(double scale, double since, Place part, std::stop_token stop) {
       auto [window, big] = look();
       auto note = kept();
       double at = note.size() == 5 ? note[0] / 1000. : 1;
@@ -91,6 +93,7 @@ class SteamWindow {
       Windows::Place p{}, screen{};
       if (window) windows.at(window, p);
       windows.at(windows.root, screen);
+      screen.w -= part.x, screen.h -= part.below;
       if (note.size() != 5) note = {1000, ulong(p.x), ulong(p.y), ulong(p.w), ulong(p.h)};
       if (!told) {
         auto front = windows.list(windows.root, windows.atom("_NET_ACTIVE_WINDOW"), XA_WINDOW);
@@ -135,8 +138,9 @@ class SteamWindow {
       if (wake.wait_until(lock, stop, after, [&] { return Clock::now() >= after; }); stop.stop_requested()) return;
       if (Clock::now() < after) continue;
       auto [scale, from] = std::pair(want, since);
+      auto screen = part;
       lock.unlock();
-      bool ok = eyes.draw(scale, from, stop);
+      bool ok = eyes.draw(scale, from, screen, stop);
       lock.lock();
       if (ok) done = scale;
       else after = std::max(after, Clock::now() + std::chrono::seconds(5));
@@ -145,8 +149,9 @@ class SteamWindow {
 
 public:
   explicit SteamWindow(Display *d) : name(DisplayString(d)) {}
-  void scale(double now) {
+  void scale(double now, Place screen = {}) {
     std::lock_guard lock(mutex);
+    part = screen;
     if (now == want && worker.joinable()) return;
     want = now, since = uptime(), after = Clock::now() + std::chrono::seconds(2);
     if (!worker.joinable()) worker = std::jthread([this](std::stop_token stop) { run(stop); });

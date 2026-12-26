@@ -9,6 +9,8 @@ C
 c++ -std=c++20 -I. "$t/size.cpp" -o "$t/size"
 cat >"$t/xrandr" <<'X'
 #!/bin/sh
+[ "$1" = --current ] || exit 1
+shift
 [ $# -gt 0 ] || { printf 'HDMI-0 connected 1600x900+0+0\n   1600x900 119.84*+\n   1920x1080 50.00 +\n   3440x1440 29.97 59.94\nDP-1 connected\n   1920x1080 60.00\n'; exit; }
 echo "$*" >>"$LOG"
 [ "$1" != --addmode ] || [ -z "${HAS:-}" ] || exit 1  # X refuses to add a mode twice

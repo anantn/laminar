@@ -76,7 +76,20 @@ wide=1600 high=900
 echo "4. Two monitors"
 xrandr --output DUMMY0 --mode 1280x1024 --rate 75 2>/dev/null; xrandr --addmode DUMMY1 1920x1080; xrandr --output DUMMY1 --mode 1920x1080 --right-of DUMMY0
 two="$one,DUMMY1 1920x1080+1280+0 59.96 Hz"; same "set up" "$(shown)" "$two"; rm -f "$work"/.laminar/*.screen
-start; look 5; same "while it looks" "$(shown)" "$two"; wait $v; sleep 33; stop; same "after it" "$(shown)" "$two"
+before=$(xrandr --listactivemonitors)
+start; look 5; same "Extended" "$(shown)" "$two"
+same "on the right" "$(xrandr --listactivemonitors | awk '/[*]Laminar /{print $3}')" "1600/423x900/238+3200+0"
+wait $v; sleep 1
+same "after Disconnect" "$(xrandr --listactivemonitors)" "$before"
+same "both rates" "$(shown)" "$two"
+wide=902 high=1310
+look 60 2; same "Exclusive" "$(shown)" ""
+same "alone" "$(xrandr --listactivemonitors | awk '/[*]Laminar /{print $3}')" "902/238x1310/346+0+0"
+kill -9 "$h"; wait "$h" 2>/dev/null; sleep 1
+same "after SIGKILL" "$(xrandr --listactivemonitors)" "$before"
+same "both rates" "$(shown)" "$two"
+kill "$v" 2>/dev/null || :
+wide=1600 high=900
 echo "5. A host that only shows, and a key held at the computer"
 xrandr --output DUMMY1 --off; sleep 1
 start --view-only; xdotool keydown Shift_L; held; look 5

@@ -97,6 +97,15 @@ struct OneApp : Programs {
     return copy(out, text);
   }
 
+  Windows::Place viewer{};
+  void screen(int x, unsigned width, unsigned height) {
+    std::lock_guard lock(mutex);
+    viewer = {x, 0, width, height};
+  }
+  void move(Window w, Windows::Place p) {
+    windows.ask(w, "_NET_MOVERESIZE_WINDOW", StaticGravity | 0xf << 8 | 2 << 12, p.x, p.y, p.w, p.h);
+    XSync(d, False);
+  }
   void maximize(Window w, bool on, unsigned which) {
     if (which) windows.ask(w, "_NET_WM_STATE", on, which & Wide ? wide : high, which == (Wide | High) ? high : 0, 2);
     XSync(d, False);
@@ -120,9 +129,13 @@ struct OneApp : Programs {
       XDeleteProperty(d, w, mark);
       auto now = state(w);
       if ((now & (Wide | High)) != (Wide | High) || now & Small) continue;
-      auto ours = unsigned((Wide | High) & ~was[0]);
+      auto ours = was.size() == 5 ? unsigned(Wide | High) : unsigned((Wide | High) & ~was[0]);
       maximize(w, false, ours);
       settled([&] { return !(state(w) & ours); });
+      if (was.size() == 5) {
+        move(w, {int(was[1]), int(was[2]), long(was[3]), long(was[4])});
+        maximize(w, true, was[0] & (Wide | High));
+      }
       if (was[0] & Small) XIconifyWindow(d, w, DefaultScreen(d));
       any = true;
     }
@@ -152,8 +165,16 @@ struct OneApp : Programs {
     back(ours ? w : 0);
     // A game in full screen isn't touched.
     if (!ours && !has(w, whole)) {
-      unsigned long was = now;
-      XChangeProperty(d, w, mark, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<unsigned char *>(&was), 1);
+      Windows::List was{now};
+      // A window manager maximizes on the monitor the window is on.
+      Windows::Place p;
+      if (viewer.x && windows.at(w, p) && p.x < viewer.x) {
+        maximize(w, false, now & (Wide | High));
+        settled([&] { return !(state(w) & (Wide | High)); });
+        if (windows.at(w, p)) was = {now, ulong(p.x), ulong(p.y), ulong(p.w), ulong(p.h)};
+      }
+      XChangeProperty(d, w, mark, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<unsigned char *>(was.data()), was.size());
+      if (was.size() == 5) move(w, {viewer.x + 20, 40, std::min(p.w, viewer.w / 2), std::min(p.h, viewer.h / 2)});
       maximize(w, true, Wide | High);
     }
     windows.ask(w, "_NET_ACTIVE_WINDOW", 2, CurrentTime, 0);
