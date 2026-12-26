@@ -28,6 +28,10 @@ if part scripts; then
   tools/header.sh --check
   python3 tools/lines.py
   tools/python-tests.sh
+  if [[ $(uname -s) == Linux ]]; then
+    g++ -std=c++20 -pthread tests/conform/linux_renew.cpp -o target/ci/linux-renew
+    target/ci/linux-renew
+  fi
 fi
 if part rust; then
   cargo test --locked --release -p laminar-live --lib conform::

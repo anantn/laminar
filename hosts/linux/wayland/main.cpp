@@ -36,7 +36,7 @@
 #include "../audio.h"
 #include "../locked.h"
 
-static volatile sig_atomic_t stopping = 0, serving = 0;
+static volatile sig_atomic_t stopping = 0;
 
 // One way to a desktop: its pictures, its pointer and what the viewer's hands do there.
 struct Way {
@@ -192,6 +192,8 @@ struct Host {
     const Settings before = s;
     while (live_open(live, addr, "", "", "", &s) < 0)
       if (!live_listening(live)) return 1;
+    Renew::Serving on;
+    if (!on.admitted) return live_end(live, 4), live_close(live), 0;
     // As in the X11 host: the list on file counts, not the one from before the wait.
     try {
       Settings onFile = before;
@@ -210,9 +212,9 @@ struct Host {
     way->start(hz);
     say(State::Streaming, "viewer", std::to_string(w) + "×" + std::to_string(h) + " · " + std::to_string(hz) + " Hz");
     auto yes = [](void *) { return true; };
-    serving = 1;
+    Renew::state = Renew::Streaming;
     live_host_run(live, this, yes, yes, [](void *p, uint64_t t, uint64_t) { return static_cast<Host *>(p)->service(t); });
-    serving = 0;
+    Renew::state = Renew::Admitted;
     if (stopping || failed) live_end(live, 4);
     live_close(live);
     hand.finish();
@@ -224,7 +226,7 @@ struct Host {
 int main(int argc, char **argv) try {
   if (int done = live_recognize(); done >= 0) return done;
   signal(SIGPIPE, SIG_IGN);
-  for (int sig : {SIGTERM, SIGINT}) signal(sig, [](int) { if (!serving) _exit(0); stopping = 1; });
+  for (int sig : {SIGTERM, SIGINT}) signal(sig, [](int) { if (Renew::state != Renew::Streaming) _exit(0); stopping = 1; });
   // The code that a new device shows, typed over SSH or in a session.
   if (argc > 2 && !strcmp(argv[1], "--pair") && argv[2][0] != '-')
     return live_share_type_code(argv[2], argc > 3 ? uint32_t(atoi(argv[3])) : 0) == 1 ? 0 : 1;
@@ -277,14 +279,14 @@ int main(int argc, char **argv) try {
     }
   }
   // A desktop that asks each time would wait for somebody at the computer.
-  Renew::watch([] { return serving || Portal::asks; });
+  Renew::watch([] { return Portal::asks.load(); });
   std::unique_ptr<Live, decltype(&live_free)> live{live_new(1), live_free};
   int result;
   do {
     result = Host(live.get()).run(addr.c_str(), vault, reach, settings, output, portal, std::exchange(own, false) && automatic, av1);
     if (result == REFUSED) break;
     if (result && !once) sleep(1);
-  } while (!once && !stopping);
+  } while (!once && !stopping && Renew::state != Renew::Ending);
   return result;
 } catch (const std::exception &e) {
   fprintf(stderr, "%s\n", e.what());

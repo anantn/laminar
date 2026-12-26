@@ -2,15 +2,32 @@
 // says so. The service starts a host again that ends, so one that nobody uses ends by itself, and no
 // session does. Only in the service, whose unit sets LAMINAR_SERVICE: in a terminal it would be gone.
 #pragma once
+#include <atomic>
+#include <climits>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 
 struct Renew {
+  // Idle and up count sessions. Even one that comes and goes during starts() breaks the wait.
+  static constexpr unsigned Admitted = 0, Streaming = 1, Ending = 2, Idle = 3;
+  static inline std::atomic<unsigned> state{Idle};
+  static_assert(decltype(state)::is_always_lock_free);
+  static bool claim(unsigned was, unsigned next) {
+    return was >= Idle && state.compare_exchange_strong(was, next);
+  }
+  struct Serving {
+    const unsigned was = state;
+    const bool admitted = claim(was, Admitted);
+    Serving() = default;
+    Serving(const Serving &) = delete;
+    ~Serving() { if (admitted) state = was == UINT_MAX ? Idle : was + 1; }
+  };
   // Taken out before any thread runs, so that no program started from here has it.
   static inline const bool service = [] {
     bool is = getenv("LAMINAR_SERVICE");
@@ -47,17 +64,21 @@ struct Renew {
     int said = system(("timeout 10 '" + path + "' >/dev/null 2>&1 </dev/null").c_str());
     return WIFEXITED(said) && WEXITSTATUS(said) == 1;
   }
-  // Longer than a lost viewer is waited for, and than the package takes for its other files.
-  static void watch(bool (*busy)()) {
+  // Five checks ten seconds apart: longer than a lost viewer is waited for.
+  unsigned last = Idle, idle = 0;
+  bool check(const std::string &path, auto busy, auto guests, auto starts) {
+    unsigned now = state;
+    if (now != last) last = now, idle = 0;
+    if (path.empty() || now < Idle || busy() || guests()) return idle = 0, false;
+    if (++idle < 5) return false;
+    idle = 0;
+    return starts(path) && !busy() && claim(now, Ending);
+  }
+  static void watch(bool (*busy)() = [] { return false; }) {
     if (!service) return;
     std::thread([busy] {
-      for (int idle = 0;; sleep(10)) {
-        auto path = newer();
-        idle = path.empty() || busy() || guests() ? 0 : idle + 1;
-        if (idle < 5) continue;
-        if (starts(path) && !busy()) break;
-        idle = 0;
-      }
+      Renew renew;
+      while (!renew.check(newer(), busy, guests, starts)) sleep(10);
       fprintf(stderr, "A newer version is installed. This one ends, and the service starts it\n");
       kill(getpid(), SIGTERM);
     }).detach();
