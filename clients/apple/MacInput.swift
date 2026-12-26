@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Combine
 import MetalKit
 import SwiftUI
@@ -159,7 +160,107 @@ final class HostCursor {
   }
 }
 
+/// With process switching off macOS takes no action, but still keeps the
+/// events for its shortcuts. The keys themselves can still be read.
+@MainActor final class FullScreenKeys {
+  weak var surface: Surface?
+  private static let queue = DispatchQueue(label: "full screen keys", qos: .userInteractive)
+  private var timer: DispatchSourceTimer?
+  private var flags: NSEvent.ModifierFlags = []
+  private var shortcuts: [Int: Set<UInt16>] = [cmdKey: [48], cmdKey | shiftKey: [48]]
+  private var allowed = Set<UInt16>(), polling = Set<UInt16>()
+  private var watched = Set<UInt16>(), real = Set<UInt16>()
+  private(set) var sending: NSEvent?
+
+  init(_ surface: Surface) {
+    self.surface = surface
+    // A shortcut turned off in Settings comes through AppKit as usual.
+    var list: Unmanaged<CFArray>?
+    guard CopySymbolicHotKeys(&list) == noErr, let list,
+      let keys = list.takeRetainedValue() as? [[String: Any]] else { return }
+    for key in keys {
+      guard key[kHISymbolicHotKeyEnabled] as? Bool == true, let code = key[kHISymbolicHotKeyCode] as? UInt16,
+        let raw = key[kHISymbolicHotKeyModifiers] as? Int else { continue }
+      let mods = raw & (cmdKey | controlKey | optionKey | shiftKey)
+      if code == 49 && mods == cmdKey || (123...126).contains(code) && mods & ~shiftKey == controlKey {
+        shortcuts[mods, default: []].insert(code)
+      }
+    }
+  }
+
+  func modifiers(_ now: NSEvent.ModifierFlags) {
+    // Let go before the modifier, even if the finger is still on the key.
+    for key in watched where !now.contains(key < 123 ? .command : .control) { changed(key, false) }
+    flags = now
+    let mods = (now.contains(.command) ? cmdKey : 0) | (now.contains(.control) ? controlKey : 0)
+      | (now.contains(.option) ? optionKey : 0) | (now.contains(.shift) ? shiftKey : 0)
+    allowed = shortcuts[mods] ?? []
+    poll()
+  }
+
+  private func poll() {
+    let codes = allowed.union(watched)
+    guard polling != codes else { return }
+    polling = codes
+    timer?.cancel()
+    timer = nil
+    guard !codes.isEmpty else { real.removeAll(); return }
+    // A key already down isn't a press. A key we sent still needs its release.
+    var down = watched.union(codes.filter { CGEventSource.keyState(.combinedSessionState, key: $0) })
+    let tick = DispatchSource.makeTimerSource(queue: Self.queue)
+    timer = tick
+    tick.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8))
+    tick.setEventHandler { [weak self, weak tick] in
+      for code in codes {
+        let pressed = CGEventSource.keyState(.combinedSessionState, key: code)
+        if pressed == down.contains(code) { continue }
+        if pressed { down.insert(code) } else { down.remove(code) }
+        DispatchQueue.main.async {
+          guard let self, let tick, self.timer === tick else { return }
+          self.changed(code, pressed)
+        }
+      }
+    }
+    tick.resume()
+  }
+
+  func stop() {
+    for key in watched { changed(key, false) }
+    allowed.removeAll()
+    poll()
+  }
+
+  /// Whichever saw the press first owns it through release.
+  func duplicate(_ event: NSEvent) -> Bool {
+    guard event !== sending else { return false }
+    if watched.contains(event.keyCode) { return true }
+    if event.type == .keyUp { real.remove(event.keyCode) }
+    else if allowed.contains(event.keyCode) { real.insert(event.keyCode) }
+    return false
+  }
+
+  func changed(_ code: UInt16, _ down: Bool) {
+    if down {
+      guard allowed.contains(code), !real.contains(code), watched.insert(code).inserted else { return }
+    } else {
+      real.remove(code)
+      guard watched.remove(code) != nil else { return }
+    }
+    guard let surface else { return }
+    let text = code == 48 ? (flags.contains(.shift) ? "\u{19}" : "\t") : code == 49 ? " "
+      : ["\u{F702}", "\u{F703}", "\u{F701}", "\u{F700}"][Int(code) - 123]
+    let event = NSEvent.keyEvent(with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: flags,
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: surface.window?.windowNumber ?? 0,
+      context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+    sending = event
+    if down { surface.keyDown(with: event) } else { surface.keyUp(with: event) }
+    sending = nil
+    if !down && !allowed.contains(code) { poll() }
+  }
+}
+
 extension Surface {
+  private var fullKeys: FullScreenKeys? { FullPanel.keys?.surface === self ? FullPanel.keys : nil }
   /// The picture's own cursor area: cursorUpdate comes only while the mouse is
   /// over this view and nothing in front of it, such as the bar.
   func trackCursor() {
@@ -188,6 +289,7 @@ extension Surface {
     if over || bounds.contains(convert(window!.mouseLocationOutsideOfEventStream, from: nil)) { hostCursor.set(over: over && link.controlling) }
   }
   @objc func cancelInput() {
+    fullKeys?.stop()
     link.clearLone()
     releaseButtons()
     // Every key held on the host goes up too (focus left, More opened).
@@ -226,8 +328,14 @@ extension Surface {
       byGame = lock()
     }
   }
+  override func becomeFirstResponder() -> Bool {
+    let took = super.becomeFirstResponder()
+    if took { DispatchQueue.main.async { FullPanel.bars() } }
+    return took
+  }
   override func resignFirstResponder() -> Bool {
     cancelInput()
+    FullPanel.bars(resigning: self)
     return super.resignFirstResponder()
   }
   /// This Mac's modifier keys and the bit that says each is down (left and
@@ -285,11 +393,13 @@ extension Surface {
     link.macKey(e.keyCode, down: down, modifiers: e.wireFlags)
   }
   override func keyUp(with e: NSEvent) {
-    guard link.physicalKeys else { return }
+    guard fullKeys?.duplicate(e) != true, link.physicalKeys else { return }
     link.macKey(e.keyCode, down: false, modifiers: e.wireFlags)
   }
   override func flagsChanged(with e: NSEvent) {
+    fullKeys?.modifiers(e.modifierFlags)
     holdModifier(e)
+    if !e.modifierFlags.contains(.command) { link.commandIsAlt = false }
     let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
     // Command is the Mac's Control: two quick taps open command mode.
     if e.keyCode == 55 || e.keyCode == 54 {
@@ -313,6 +423,7 @@ extension Surface {
     }
   }
   override func keyDown(with e: NSEvent) {
+    if fullKeys?.duplicate(e) == true { return }
     link.controlTap.other()
     link.clearLone()
     if link.controlsOpen {
@@ -336,16 +447,23 @@ extension Surface {
     guard link.controlling else { return }
     // The repeat of a key that Command joined or left while it was down is no
     // new shortcut and no letter: V would paste again and again, or be typed.
+    let commandTab = e.keyCode == 48 && e.wireFlags & 7 == 1
     if link.turnsCommand {
       let command = e.modifierFlags.contains(.command)
       if !e.isARepeat { begun[e.keyCode] = command } else if begun[e.keyCode] ?? command != command { return }
+      link.turnCommand(alt: commandTab, modifiers: e.wireFlags)
+    }
+    if commandTab, fullKeys != nil, !UserDefaults.standard.bool(forKey: "hint.commandTab") {
+      let name = link.hostName
+      link.dictation.notice.send(T("⌘Tab goes to \(name). Press ⌘ twice first to switch apps on this Mac."))
+      UserDefaults.standard.set(true, forKey: "hint.commandTab")
     }
     if link.physicalKeys && (asKey(e) || link.heldHere[e.keyCode] != nil) {
       // Held there for as long as here: games look at which keys are down.
       sendWaiting([54, 55, 58, 61], e.wireFlags)
       link.macKey(e.keyCode, down: true, modifiers: e.wireFlags)
-      // AppKit sends no key-up for a key pressed with Command: up at once.
-      if e.modifierFlags.contains(.command) { link.macKey(e.keyCode, down: false, modifiers: e.wireFlags) }
+      // Only the keys we watch have a reliable key-up under Command.
+      if e.modifierFlags.contains(.command), fullKeys?.sending !== e { link.macKey(e.keyCode, down: false, modifiers: e.wireFlags) }
       return
     }
     if link.physicalKeys {
@@ -470,7 +588,10 @@ extension Surface {
     }
     guard locked || move(e) else { return }
     // Command and a click is Ctrl and a click there. In a game only keys count.
-    if link.turnsCommand, link.physicalKeys, !locked { sendWaiting([54, 55], e.wireFlags) }
+    if link.turnsCommand, link.physicalKeys, !locked {
+      link.turnCommand(alt: false, modifiers: e.wireFlags)
+      sendWaiting([54, 55], e.wireFlags)
+    }
     press(UInt16(e.buttonNumber), modifiers: e.wireFlags)
   }
   override func mouseUp(with e: NSEvent) {
@@ -609,6 +730,7 @@ struct SessionView: View {
       if !active { link.surface?.cancelInput() }
     }
     .onChange(of: active, initial: true) { link.dictation.seen = active }
+    .onReceive(link.lockedScreens.$open.dropFirst()) { _ in DispatchQueue.main.async { FullPanel.bars() } }
     .onChange(of: link.active, initial: true) {
       guard !link.active else { return }
       let window = link.surface?.window
@@ -785,23 +907,35 @@ extension NSWindow {
     NotificationCenter.default.post(name: Self.turned, object: window)
   }
 
-  /// Full screen shows the other computer's menu bar only: this Mac's own and its
-  /// Dock never come in at an edge, with Laminar's menu or
-  /// a dialog open neither. Command-Tab leads out, which macOS never passes on, and
-  /// Control-Command-F; another app in front has its menu bar as always.
-  static func bars() {
+  static var keys: FullScreenKeys?
+  /// The bars stay away even with the menu or a dialog open. Command-Tab
+  /// goes to the computer only while the picture takes the keys.
+  static func bars(resigning: Surface? = nil) {
+    guard !all.isEmpty || ours else { return }
     let key = NSApp.keyWindow
     let hidden: NSApplication.PresentationOptions = [.hideDock, .hideMenuBar], waiting: NSApplication.PresentationOptions = [.autoHideDock, .autoHideMenuBar]
-    let full = links.keyEnumerator().allObjects.contains {
-      guard let w = $0 as? NSWindow else { return false }
-      return has(w) && w.isVisible && w.isOnActiveSpace && (key == nil || key?.screen == w.screen)
+    let full = all.values.contains {
+      guard let w = $0.window else { return false }
+      return w.isVisible && w.isOnActiveSpace && (key == nil || key?.screen == w.screen)
     }
     guard full || ours else { return }
     ours = full
+    var picture: Surface?
+    if full, NSApp.isActive, let key, has(key), key.isKeyWindow, key.attachedSheet == nil,
+      let s = key.firstResponder as? Surface, s !== resigning, let link = links.object(forKey: key),
+      s.link === link, link.active, link.controlling, !link.controlsOpen, !link.lockedScreens.open,
+      link.reconnecting == nil, !link.lost {
+      picture = s
+    }
+    if picture == nil || keys?.surface !== picture {
+      keys?.stop()
+      keys = picture.map(FullScreenKeys.init)
+    }
     var now = NSApp.presentationOptions
     let had = now
-    now.subtract(hidden.union(waiting))
+    now.subtract(hidden.union(waiting).union(.disableProcessSwitching))
     if full { now.formUnion(hidden) } else if now.contains(.fullScreen) { now.formUnion(waiting) }
+    if picture != nil { now.insert(.disableProcessSwitching) }
     if now != had { NSApp.presentationOptions = now }
   }
   private static var ours = false
@@ -815,12 +949,15 @@ extension NSWindow {
     }
     on(NSWindow.didBecomeKeyNotification) { _ in bars() }
     on(NSWindow.didResignKeyNotification) { _ in DispatchQueue.main.async { bars() } }
+    on(NSWindow.willBeginSheetNotification) { _ in DispatchQueue.main.async { bars() } }
+    on(NSWindow.didEndSheetNotification) { _ in DispatchQueue.main.async { bars() } }
     // SwiftUI opens the same window for the next session, so it gets its frame back.
     on(NSWindow.willCloseNotification) { w in
       guard let w, let panel = all[ObjectIdentifier(w)], panel.window === w else { return }
       DispatchQueue.main.async { panel.leave() }
     }
     on(NSApplication.didBecomeActiveNotification) { _ in bars() }
+    on(NSApplication.didResignActiveNotification) { _ in bars() }
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated { bars() }
     }
