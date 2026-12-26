@@ -2694,6 +2694,24 @@ fn a_radio_a_little_slower_than_the_estimate_keeps_no_queue() {
     }
 }
 
+/// Somebody walks away from the access point while a film runs. Its pictures are too small
+/// to leave a queue, and the next game began at the speed from before.
+#[test]
+fn a_film_shows_that_the_link_became_slower() {
+    let rate = |link: u64, jitter: u64, every: u64, seed: u32| {
+        let link = hard(move |_| link * MBIT, jitter, every);
+        picture_times(Trains::known(34 * MBIT).c, (60, 16_000), 16 * MS, link, 10, seed, false)[2]
+    };
+    for seed in 0..10 {
+        for (jitter, every) in [(5 * MS, 1), (2 * MS, MS), (0, 3_300_000)] {
+            let slow = rate(20, jitter, every, 5 + seed * 77);
+            assert!(slow < 27, "{slow} Mb/s on 20, {jitter} {every} {seed}");
+            let fast = rate(100, jitter, every, 5 + seed * 77);
+            assert!(fast >= 33, "{fast} Mb/s on 100, {jitter} {every} {seed}");
+        }
+    }
+}
+
 /// A packet is lost while the ones around it are this late, on a path where some
 /// were 30 ms late before. `alone`: only the one before it.
 fn overflowed(late: u64, alone: bool) -> bool {

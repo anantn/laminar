@@ -1535,8 +1535,7 @@ mod pairing_tests {
         let id: pair::Vault = serde_json::from_slice(b.credentials()?)?;
         let id = id.viewer_id();
         // As if `b` had paired during the last session and not been saved.
-        let hex = std::ffi::CString::new(format!("{id:016x}"))?;
-        assert_eq!(unsafe { live_remove_viewer(&mut hs, hex.as_ptr()) }, 1);
+        hs = without(&hs, &b)?;
         let mut host = Live::new(true);
         host.gate.ui.automatic = true;
         host.listener.set(listener);
@@ -1718,6 +1717,31 @@ mod pairing_tests {
         assert_eq!(b.credentials()?, &saved[..]);
         Ok(())
     }
+    // The app removes it after the host has read its list, and before it waits with that.
+    #[test]
+    fn one_removed_just_before_the_host_waits_is_off_its_list() -> Result<()> {
+        within(Duration::from_secs(20), || {
+            let (listener, addr, mut hs, mut vs) = pair_viewers(2)?;
+            let mut b = vs.remove(1);
+            let id = serde_json::from_slice::<pair::Vault>(b.credentials()?)?.viewer_id();
+            let mut app = settings(320, 240);
+            app.store(hs.credentials()?)?;
+            let hex = std::ffi::CString::new(format!("{id:016x}"))?;
+            assert_eq!(unsafe { live_remove_viewer(&mut app, hex.as_ptr()) }, 1);
+            assert!(serde_json::from_slice::<pair::Vault>(hs.credentials()?)?.has(id), "the host has the old one");
+            let mut host = Live::new(true);
+            host.gate.ui.automatic = true;
+            host.listener.set(listener);
+            thread::scope(|scope| -> Result<()> {
+                let viewer = scope.spawn(|| Live::new(false).connect(&addr, "", "", "", &mut b).unwrap_err().to_string());
+                assert!(host.connect(&addr, "", "", "", &mut hs).is_err());
+                assert_eq!(viewer.join().unwrap(), pair::FORGOTTEN);
+                Ok(())
+            })?;
+            assert!(!serde_json::from_slice::<pair::Vault>(hs.credentials()?)?.has(id));
+            Ok(())
+        })
+    }
     fn live_path_text(v: &Live) -> String {
         v.path.to_owned()
     }
@@ -1810,13 +1834,13 @@ mod pairing_tests {
         })
     }
 
+    /// The list without this viewer, as another process or time has it: no host here hears of it.
     fn without(s: &Settings, viewer: &Settings) -> Result<Settings> {
         let id = serde_json::from_slice::<pair::Vault>(viewer.credentials()?)?.viewer_id();
-        let mut c = settings(320, 240);
-        c.saved = s.saved;
-        c.length = s.length;
-        let id = std::ffi::CString::new(format!("{id:016x}"))?;
-        ensure!(unsafe { live_remove_viewer(&mut c, id.as_ptr()) } == 1);
+        let mut c = settings_with(s);
+        let mut vault: pair::Vault = serde_json::from_slice(c.credentials()?)?;
+        vault.remove(&format!("{id:016x}"))?;
+        c.store(&serde_json::to_vec(&vault)?)?;
         Ok(c)
     }
 
@@ -1854,7 +1878,10 @@ mod pairing_tests {
                 Ok(settled)
             });
             let before = knock();
-            assert!(left.set(without(&file, &vs[3])?).is_ok());
+            let mut list = settings_with(&file);
+            let gone = std::ffi::CString::new(format!("{:016x}", serde_json::from_slice::<pair::Vault>(vs[3].credentials()?)?.viewer_id()))?;
+            assert_eq!(unsafe { live_remove_viewer(&mut list, gone.as_ptr()) }, 1);
+            assert!(left.set(list).is_ok());
             // The wait looks every 25 ms.
             thread::sleep(Duration::from_millis(300));
             let after = knock();

@@ -1508,6 +1508,12 @@ impl Layer {
             usize::MAX
         } else {
             let more = 6. * (share / spent as f32).log2();
+            // In AV1 the encoder goes to a new finest step at once, and what it makes finer
+            // costs far more than the pictures after it: from 17 to 8 a film took 150 kB, and the
+            // next ones waited 50 ms at 20 Mb/s. So on such a link it goes there in steps,
+            // each about half a refresh long. Full HD takes about 16 kB for one step.
+            let step = rate as f32 / 120. / (area * SIDE * SIDE).max(1) as f32 / 0.008;
+            let finest = if self.av1 { finest.max((f32::from(quality) / 4. - step.max(1.)).min(22.)) } else { finest };
             (f32::from(quality) / self.scale() as f32 - more).clamp(finest, 51.) as usize
         };
         // Four times 51 is only as coarse in AV1 as 41 in HEVC. There a new page
@@ -3038,7 +3044,7 @@ mod budget_tests {
         let mut after = |tenths: usize| {
             let mut map = vec![0; g.len().div_ceil(8)];
             (0..g.len() * tenths / 10).for_each(|i| map[i / 8] |= 1 << (i % 8));
-            for _ in 0..3 {
+            for _ in 0..10 {
                 layer.encode(g, &[], pts, 12_500_000, &map).unwrap();
                 pts += 20_000_000;
             }
@@ -3048,6 +3054,30 @@ mod budget_tests {
         assert_eq!(after(4), 8);
         assert!(after(2) > 14);
         assert!(after(3) < 14);
+    }
+
+    #[test]
+    fn a_film_in_av1_gets_finer_in_steps_that_the_link_can_carry() {
+        let steps = |rate| {
+            let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+            let mut layer =
+                Layer { surface: Some(Box::new(Finest(asked.clone(), 4_000))), av1: true, hz: 60, ..Default::default() };
+            let g = Grid { w: 1920, h: 1080 };
+            let map = vec![255; g.len().div_ceil(8)];
+            let mut steps = vec![];
+            for i in 0..30 {
+                layer.encode(g, &[], i * 16_700_000, rate, &map).unwrap();
+                steps.push(asked.get());
+            }
+            steps.into_iter().skip_while(|&n| n > 22).collect::<Vec<_>>()
+        };
+        // It went from 17 to 8 in one, and at 20 Mb/s the next pictures came 50 ms later.
+        let slow = steps(2_500_000);
+        assert!(slow.windows(2).all(|w| w[0] <= w[1] + 2), "{slow:?}");
+        assert_eq!(slow.last(), Some(&8), "{slow:?}");
+        // At 100 Mb/s it's there after a few.
+        let quick = steps(12_500_000);
+        assert!(quick.iter().position(|&n| n == 8).is_some_and(|n| n <= 6), "{quick:?}");
     }
 
     #[test]

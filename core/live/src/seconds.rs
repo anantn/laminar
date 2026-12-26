@@ -448,6 +448,14 @@ impl Meter {
         if self.shown.is_some_and(|(g, _, _)| generation <= g) || capture == 0 {
             return;
         }
+        // The same moment once more, only sharper: it's neither late nor a new picture.
+        if let Some(last) = &mut self.shown
+            && last.1 == capture
+        {
+            last.0 = generation;
+            self.at(shown).frames += 1;
+            return;
+        }
         let host_shown = (shown as i64).saturating_add(offset).max(0) as u64;
         let last = self.shown.replace((generation, capture, shown));
         let s = self.at(shown);
@@ -1174,6 +1182,20 @@ mod tests {
         assert_eq!(*ts.last().unwrap(), u32::MAX);
         assert!(ts.windows(2).all(|w| w[0] < w[1]), "{ts:?}");
         assert!(ts[0] >= 100);
+    }
+
+    /// A page that rests is sent again until it's sharp.
+    #[test]
+    fn a_picture_that_gets_sharper_is_not_late() {
+        let (s, ms) = (1_000_000_000, 1_000_000);
+        let mut m = Meter::new(false, 0, 0);
+        m.shown(1, s, 0, s + 20 * ms);
+        m.shown(2, s, 0, s + 400 * ms);
+        m.shown(3, s + 500 * ms, 0, s + 530 * ms);
+        let r = m.due(9 * s, 9000, false)[1];
+        let u16at = |at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
+        // Three pictures, delays of 20 and 30 ms, and the last one 10 ms late.
+        assert_eq!((u16at(8), u16at(12), u16at(16), u16at(54)), (3, 300, 100, 0));
     }
 
     #[test]

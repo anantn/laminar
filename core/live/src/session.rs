@@ -466,8 +466,18 @@ impl Live {
         self.last_control = 0;
         let internet = !rendezvous.is_empty();
         let mut saved = settings.credentials()?.to_vec();
+        // The list was read a while ago, and one removed since then is still on it. Every
+        // pairing has an id of its own, so those removed long before do no harm.
+        let mut removed = 0;
+        if self.host {
+            let gone = pair::GONE.lock().unwrap().clone();
+            removed = gone.len();
+            if let Some(now) = pair::Vault::without(&saved, &gone)? {
+                settings.store(&now)?;
+                saved = now;
+            }
+        }
         let mut full = self.host && pair::Vault::full(&saved)?;
-        let mut removed = pair::GONE.lock().unwrap().len();
         let mut route = None;
         // A device that showed a code of its own, and the code typed for it.
         let mut asked = None;

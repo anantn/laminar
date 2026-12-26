@@ -615,6 +615,8 @@ pub struct Controller {
     busy: Busy,
     flat: Flat,
     long: Long,
+    /// The same at the pace the link is thought to have, for one that became slower.
+    watch: Long,
     standing: Standing,
     /// When all that was sent is paid for at the user's limit.
     pub(crate) paid: u64,
@@ -714,6 +716,7 @@ impl Default for Controller {
             busy: Busy::default(),
             flat: Flat::default(),
             long: Long::default(),
+            watch: Long::default(),
             standing: Standing::default(),
             paid: 0,
             proved: 0,
@@ -1241,6 +1244,16 @@ impl Controller {
         }
         if self.long.pace > 0 && pace == self.long.pace {
             self.long.sent(t);
+        } else if pace == service && self.capacity > COLD {
+            if self.watch.pace.abs_diff(pace) > pace / 20 {
+                self.watch = Long { pace, until: t + 2 * SECOND, ..Default::default() };
+            } else if t >= self.watch.until {
+                self.watch.until = t + 2 * SECOND;
+                let half = self.watch.slopes.len() / 2;
+                self.watch.slopes.drain(..half);
+                self.watch.close(64);
+            }
+            self.watch.sent(t);
         }
         self.schedule(t, n, pace);
         self.fill(t, n as u64 + OVERHEAD);
@@ -1334,6 +1347,27 @@ impl Controller {
                 }
             }
         }
+    }
+
+    /// Whether many pictures together show that the link became slower. A film or a page
+    /// is too small to leave a queue, and none of its pictures alone stands out from the
+    /// variation. The next game then began far above what the link still carried.
+    fn slower(&mut self, packet: Stamp, rx: u64) -> Option<u64> {
+        let watch = &mut self.watch;
+        if watch.pace == 0 || packet.pace.abs_diff(watch.pace) > watch.pace / 20 {
+            return None;
+        }
+        let n = watch.lines.iter().rposition(|line| line.start <= packet.sent)?;
+        let first = watch.lines[n].n == 0.;
+        watch.lines[n].add(packet, rx as i128 - packet.sent as i128);
+        if !first {
+            return None;
+        }
+        watch.close(watch.lines.len() - n + 1);
+        if watch.slopes.len() < 8 {
+            return None;
+        }
+        watch.verdict().map(|(_, most)| most).filter(|most| *most < self.capacity / 4 * 3)
     }
 
     fn long_result(&mut self, now: u64, faster: bool) {
@@ -1477,6 +1511,9 @@ impl Controller {
         }
         if self.long.pace > 0 && packet.pace == self.long.pace {
             self.long_arrival(now, packet, rx);
+        }
+        if let Some(rate) = self.slower(packet, rx) {
+            return self.drain(now, rate, "slopes");
         }
         if seq < self.next_seq || packet.pace == 0 {
             return;
@@ -2187,7 +2224,7 @@ impl Controller {
         self.train = Train::default();
         (self.run, self.proved, self.again) = (Run::default(), 0, true);
         self.fill = Fill::default();
-        self.long = Long::default();
+        (self.long, self.watch) = (Long::default(), Long::default());
         self.standing = Standing::default();
         self.hint = 0;
         self.suspect = None;

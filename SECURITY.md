@@ -4,6 +4,8 @@ Laminar lets one computer see and control another, so please tell us about secur
 
 **[Report a security problem](https://github.com/anantn/laminar/security/advisories/new)** through GitHub. Only the maintainers and you can see it. Please don't open a public issue or pull request for it.
 
+Without a GitHub account, write to hello@laminardesktop.org.
+
 It helps to say:
 - what somebody could do, and what they'd need first (the same network, a paired device, a file you open);
 - the commit you tried it on, and which systems;

@@ -100,6 +100,10 @@ impl Felt {
             self.first = at;
         }
         self.turn(at);
+        // The same moment once more, only sharper: it's neither late nor a new picture.
+        if self.last.is_some_and(|(_, c, _)| c == capture) {
+            return;
+        }
         self.delays.push((at as i64).saturating_add(offset).max(0) as u64);
         if let Some(d) = self.delays.last_mut() {
             *d = d.saturating_sub(capture);
@@ -220,6 +224,18 @@ mod tests {
         let mut p = Play::new().run(10, 20, |_| Some(20 * MS));
         p.show(90 * SECOND, 20 * MS);
         assert!(p.yellow.is_empty());
+    }
+    /// A page that rests is sent again until it's sharp, up to half a second later.
+    #[test]
+    fn a_picture_that_gets_sharper_is_no_stutter() {
+        let mut p = Play::new().run(10, 60, |_| Some(20 * MS));
+        let (capture, id) = (70 * SECOND, p.id + 1);
+        for delay in [20 * MS, 90 * MS, 400 * MS] {
+            p.id = id - 1;
+            p.show(capture, delay);
+        }
+        let p = p.run(71, 10, |_| Some(20 * MS));
+        assert!(p.yellow.is_empty(), "{:?}", p.yellow);
     }
     #[test]
     fn a_stutter_shows_for_two_seconds() {

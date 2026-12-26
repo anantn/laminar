@@ -22,4 +22,4 @@ Laminar has no account and no server of its own. The app sends its maker nothing
 
 **Other services.** Apple's TestFlight and Google Play tell every maker how often an app is installed, and pass on crash reports if your device's settings allow it. If you turn dictation on, the computer downloads the speech model once from huggingface.co, which sees that computer's internet address as with any download. If you use [Tailscale](https://tailscale.com/privacy-policy), its own policy applies to it. If you report a problem on GitHub, what you write there is public.
 
-Questions: [open an issue](https://github.com/anantn/laminar/issues). Changes to this page are in its history.
+Questions: write to hello@laminardesktop.org, or [open an issue](https://github.com/anantn/laminar/issues), which everybody can read. Changes to this page are in its history.

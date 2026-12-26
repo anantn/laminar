@@ -17,7 +17,7 @@ cat >"$root/DEBIAN/control" <<T
 Package: laminar-host
 Version: $version
 Architecture: amd64
-Maintainer: The Laminar authors <noreply@github.com>
+Maintainer: The Laminar authors <hello@laminardesktop.org>
 Depends: $needs, x11-xserver-utils, pulseaudio-utils, curl
 Recommends: libopenh264-8 | libopenh264-7, xcvt, iproute2
 Suggests: nvidia-settings
