@@ -256,6 +256,14 @@ pub fn clipboard() -> Option<crate::clip::Clip> {
     None
 }
 
+/// For one stream per process. Only the viewer in front shares new local
+/// copies. Starts in front. Transfers and explicit pastes go on either way.
+pub fn clipboard_front(front: bool) {
+    if let Some(clip) = clipboard() {
+        clip.front(front);
+    }
+}
+
 pub struct Viewer(Live, bool);
 
 /// A viewer connected without its decoder (see [Viewer::dial]). It holds

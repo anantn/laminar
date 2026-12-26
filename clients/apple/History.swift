@@ -49,7 +49,9 @@ final class HistoryReader: @unchecked Sendable {
   private var handle: OpaquePointer?
   private var known: [UInt64: (Double, [UInt8], HistoryVerdict)] = [:]
 
-  init(folder: URL, peer: UInt64) {
+  private let computer: String?
+  init(folder: URL, peer: UInt64, computer: String? = nil) {
+    self.computer = computer
     self.folder = folder
     self.peer = peer
   }
@@ -121,7 +123,13 @@ final class HistoryReader: @unchecked Sendable {
   }
   /// How many of them couldn't be deleted.
   func delete(_ ids: [UInt64]) async -> Int {
-    await run { h in ids.filter { live_history_delete(h, $0) <= 0 }.count } ?? ids.count
+    await run { [self] h in
+      let failed = ids.filter { live_history_delete(h, $0) <= 0 }.count
+      #if os(macOS)
+      if failed == 0, let computer, live_history_refresh(h) == 0 { FrameRows.remove(computer, root: folder) }
+      #endif
+      return failed
+    } ?? ids.count
   }
 }
 
@@ -135,7 +143,7 @@ extension Computer {
   }
   @MainActor var history: HistoryReader {
     if let kept = HistoryReader.open[historyPeer] { return kept }
-    let new = HistoryReader(folder: viewerDirectory, peer: historyPeer)
+    let new = HistoryReader(folder: viewerDirectory, peer: historyPeer, computer: id)
     HistoryReader.open[historyPeer] = new
     return new
   }

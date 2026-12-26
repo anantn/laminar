@@ -485,7 +485,8 @@ struct ViewerControls: View {
         ForEach(link.further, id: \.self) { m in
           Toggle(m.name, isOn: Binding(get: { link.shownBeside.contains(m.id) }, set: { on in
             open = false
-            if on { openWindow(id: "beside", value: m) } else { dismissWindow(id: "beside", value: m) }
+            let window = BesideWindow(computer: link.streamID, monitor: m)
+            if on { openWindow(id: "beside", value: window) } else { dismissWindow(id: "beside", value: window) }
           }))
         }
       }

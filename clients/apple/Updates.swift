@@ -13,13 +13,13 @@ import Sparkle
   @Published private(set) var waiting: String?
   private var install: (() -> Void)?
   private var timer: Timer?
-  private weak var link: Link?
+  private weak var sessions: Sessions?
   private var quiet = 0
   private var said: NSAlert?
 
-  func start(_ link: Link) {
+  func start(_ sessions: Sessions) {
     guard sparkle == nil else { return }
-    self.link = link
+    self.sessions = sessions
     sparkle = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
     timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { self.tick() } }
   }
@@ -31,7 +31,7 @@ import Sparkle
 
   /// The new version only replaces this app. A session in its window would end with it.
   func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock go: @escaping () -> Void) -> Bool {
-    guard link?.active == true else { return false }
+    guard sessions?.front != nil else { return false }
     (install, waiting) = (go, item.displayVersionString)
     // Its window would go on offering Install and Relaunch, as if the click was lost.
     DispatchQueue.main.async { self.say() }
@@ -40,7 +40,7 @@ import Sparkle
   /// In place of Sparkle's window, over the session, until OK or the update begins.
   private func say() {
     sparkle.userDriver.dismissUpdateInstallation()
-    guard let waiting, said == nil, let window = link?.surface?.window ?? NSApp.mainWindow else { return }
+    guard let waiting, said == nil, let window = sessions?.frontWindow ?? NSApp.mainWindow else { return }
     let alert = NSAlert()
     alert.messageText = T("Version \(waiting) is installed as soon as no session is open.")
     alert.addButton(withTitle: T("OK"))
@@ -48,7 +48,7 @@ import Sparkle
     alert.beginSheetModal(for: window) { _ in self.said = nil }
   }
   private func tick() {
-    if link?.active != true, let install {
+    if sessions?.front == nil, let install {
       (self.install, waiting) = (nil, nil)
       if let sheet = said?.window { sheet.sheetParent?.endSheet(sheet) }
       install()

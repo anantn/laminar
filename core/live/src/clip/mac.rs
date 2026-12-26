@@ -12,7 +12,12 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
     time::Duration,
 };
 
@@ -41,7 +46,7 @@ fn wait<T: Send + 'static, R>(
 ) -> Option<R> {
     let mut asked = false;
     loop {
-        match &mut *what(pasted).lock().unwrap() {
+        match &mut *what(pasted).lock().unwrap_or_else(|e| e.into_inner()) {
             Coming::Here(t) => return Some(give(t)),
             Coming::Waiting => asked = true,
             // It failed: the next paste may try again.
@@ -50,8 +55,8 @@ fn wait<T: Send + 'static, R>(
                 *coming = Coming::Waiting;
                 let pasted = pasted.clone();
                 std::thread::spawn(move || {
-                    let got = fetch(&pasted);
-                    *what(&pasted).lock().unwrap() = got.map_or(Coming::Unasked, Coming::Here);
+                    let got = std::panic::catch_unwind(|| fetch(&pasted)).ok().and_then(Result::ok);
+                    *what(&pasted).lock().unwrap_or_else(|e| e.into_inner()) = got.map_or(Coming::Unasked, Coming::Here);
                 });
             }
         }
@@ -139,8 +144,141 @@ fn files_on(board: &NSPasteboard) -> Vec<PathBuf> {
     urls.filter_map(|u| u.filePathURL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))).collect()
 }
 
+#[derive(Default)]
+struct Windows {
+    front: Option<u32>,
+    // A fresh dial can be here before it has connected, or fail to connect.
+    all: Vec<(u32, Clip)>,
+    thread: Option<thread::Thread>,
+}
+impl Windows {
+    fn current(&self) -> Option<&Clip> {
+        let front = self.front?;
+        self.all.iter()
+            .filter(|(id, _)| *id == front)
+            .filter_map(|(_, clip)| {
+                let s = clip.state();
+                s.open.is_some().then(|| (s.board.as_ref().unwrap().opened, clip))
+            })
+            .max_by_key(|(opened, _)| *opened)
+            .map(|(_, clip)| clip)
+    }
+}
+fn windows() -> std::sync::MutexGuard<'static, Windows> {
+    static WINDOWS: LazyLock<Mutex<Windows>> = LazyLock::new(Default::default);
+    WINDOWS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Order across sessions, even when two copies arrive before the thread wakes.
+fn next() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+pub(super) struct Watch {
+    thread: thread::Thread,
+    window: u32,
+    opened: u64,
+    copied: u64,
+    seen: Option<isize>,
+}
+impl Watch {
+    pub(super) fn copied(&mut self) {
+        self.copied = next();
+        self.thread.unpark();
+    }
+    pub(super) fn open(&mut self, open: bool) {
+        self.thread.unpark();
+        if open {
+            self.opened = next();
+            self.seen = None;
+        }
+    }
+}
+
+pub(crate) fn front(window: u32) {
+    let mut windows = windows();
+    windows.front = Some(window);
+    if let Some(thread) = &windows.thread {
+        thread.unpark();
+    }
+}
+
+#[cfg(test)]
+pub(super) static TEST_BOARD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(crate) fn window(window: u32) -> Result<Option<Clip>> {
+    if window == 0 {
+        return super::shared(None);
+    }
+    let clip = Clip::default();
+    #[cfg(test)]
+    let name = TEST_BOARD.get().map(String::as_str);
+    #[cfg(not(test))]
+    let name = None;
+    if name.is_none() && (cfg!(test) || std::env::var_os("LAMINAR_TRIAL").is_some()) {
+        if std::env::var("LAMINAR_CLIPBOARD").as_deref() != Ok("none") {
+            return Ok(None);
+        }
+        return Ok(Some(clip));
+    }
+    join(clip.clone(), window, name)?;
+    Ok(Some(clip))
+}
+
+pub(crate) fn free(clip: &Clip) {
+    if clip.state().board.is_none() {
+        return;
+    }
+    let mut windows = windows();
+    let Some(i) = windows.all.iter().position(|(_, c)| Arc::ptr_eq(&clip.0, &c.0)) else { return };
+    // Still in front if it was: a redial can free the old Live before it makes the new one.
+    windows.all.swap_remove(i);
+    let live = clip.state().open;
+    if let Some(live) = live {
+        clip.open(live, false, false);
+    }
+}
+
+fn join(clip: Clip, window: u32, name: Option<&str>) -> Result<()> {
+    let mut all = windows();
+    let mut ready = None;
+    if let Some(thread) = &all.thread {
+        thread.unpark();
+    } else {
+        let mut board = Board::new(name);
+        let (tell, told) = mpsc::channel();
+        ready = Some(told);
+        let task = thread::Builder::new().name("clipboard".into()).spawn(move || {
+            autoreleasepool(|_| {
+                // Don't ask permission for a copy made before the first session.
+                if board.name.is_none() {
+                    let pasteboard = board.board();
+                    if pasteboard.accessBehavior() == NSPasteboardAccessBehavior::Default {
+                        board.seen = pasteboard.changeCount();
+                    }
+                }
+            });
+            let _ = tell.send(());
+            loop {
+                // A failed read or write for one window must not stop the others.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| autoreleasepool(|_| board.step())));
+                thread::park_timeout(OFTEN);
+            }
+        })?;
+        all.thread = Some(task.thread().clone());
+    }
+    let thread = all.thread.clone().unwrap();
+    clip.state().board = Some(Watch { thread, window, opened: 0, copied: 0, seen: None });
+    all.front.get_or_insert(window);
+    all.all.push((window, clip));
+    drop(all);
+    if let Some(told) = ready {
+        told.recv()?;
+    }
+    Ok(())
+}
+
 struct Board {
-    clip: Clip,
     name: Option<String>,
     /// How often it had changed when last looked at.
     seen: isize,
@@ -148,22 +286,25 @@ struct Board {
     given: Option<Arc<Pasted>>,
     /// Read once when that could raise macOS's question.
     asked: bool,
+    /// A window's text outlives its session, without keeping the Clip alive.
+    from: Option<(u32, Option<String>)>,
+    latest: u64,
 }
 /// Share a pasteboard through `clip` until the process ends: the one with this
 /// name, or everybody's.
 pub fn watch(clip: Clip, name: Option<&str>) -> Result<()> {
     clip.state().drags = Some(drags);
-    let mut board = Board { clip, name: name.map(Into::into), seen: -1, given: None, asked: false };
+    let mut board = Board::new(name);
     let (tell, told) = mpsc::channel();
     std::thread::Builder::new().name("clipboard".into()).spawn(move || {
-        autoreleasepool(|_| board.look());
+        autoreleasepool(|_| board.look(&clip));
         let _ = tell.send(());
         loop {
-            let news = board.clip.next(OFTEN);
+            let news = clip.next(OFTEN);
             autoreleasepool(|_| {
-                board.look();
+                board.look(&clip);
                 match news {
-                    Some(News::Copied(theirs)) => board.give(theirs),
+                    Some(News::Copied(theirs)) => board.give(&clip, 0, theirs),
                     Some(News::Gone) => board.gone(),
                     Some(News::Wanted(_)) => {}
                     None => {}
@@ -174,6 +315,9 @@ pub fn watch(clip: Clip, name: Option<&str>) -> Result<()> {
     Ok(told.recv()?)
 }
 impl Board {
+    fn new(name: Option<&str>) -> Self {
+        Self { name: name.map(Into::into), seen: -1, given: None, asked: false, from: None, latest: 0 }
+    }
     fn board(&self) -> Retained<NSPasteboard> {
         match &self.name {
             Some(name) => NSPasteboard::pasteboardWithName(&NSString::from_str(name)),
@@ -183,14 +327,14 @@ impl Board {
 
     // What is copied here.
 
-    fn look(&mut self) {
+    fn look(&mut self, clip: &Clip) {
         let board = self.board();
         if board.changeCount() == self.seen {
             return;
         }
         if self.name.is_none() {
             let access = board.accessBehavior();
-            match may_read(access, self.clip.state().open.is_some(), self.asked) {
+            match may_read(access, clip.state().open.is_some(), self.asked) {
                 // This thread, and no other, waits here for the person's answer.
                 Some(true) => self.asked |= access == NSPasteboardAccessBehavior::Default,
                 Some(false) => return,
@@ -205,20 +349,114 @@ impl Board {
         let copied = self.read(&board).unwrap_or_default();
         // Another program's copy may have come in between.
         if board.changeCount() == self.seen {
-            self.clip.copied(copied);
+            clip.copied(copied);
         } else {
             self.seen = -1;
         }
     }
-    fn read(&self, board: &NSPasteboard) -> Result<Copied> {
-        let mut c = Copied::default();
+
+    fn step(&mut self) {
+        let mut latest = None;
+        let front = {
+            let windows = windows();
+            for (id, clip) in &windows.all {
+                let mut s = clip.state();
+                let at = s.board.as_ref().unwrap().copied;
+                if let Some(News::Copied(t)) = s.news(true)
+                    && at > self.latest && s.open.is_some() && t.session == s.session
+                {
+                    self.latest = at;
+                    latest = Some((clip.clone(), *id, t));
+                }
+            }
+            windows.current().cloned()
+        };
+        if let Some((clip, id, theirs)) = latest {
+            self.give(&clip, id, theirs);
+        } else if let Some(p) = &self.given {
+            let gone = {
+                let s = p.clip.state();
+                s.open.is_none() || s.session != p.theirs.session
+            };
+            if gone {
+                self.gone();
+            }
+        }
+        if let Some(clip) = front {
+            self.look_window(&clip);
+        }
+    }
+
+    fn look_window(&mut self, clip: &Clip) {
+        let board = self.board();
+        let count = board.changeCount();
+        let (id, session) = {
+            let s = clip.state();
+            let watch = s.board.as_ref().unwrap();
+            if watch.seen == Some(count) || s.pasting {
+                return;
+            }
+            (watch.window, s.session)
+        };
+        let copied = if count == self.seen {
+            // Never read back a promise: that would fetch the files.
+            let Some((from, text)) = &self.from else { return };
+            if id == *from || self.given.as_ref().is_some_and(|p| p.theirs.count > 0) {
+                return;
+            }
+            let image = self.given.as_ref().and_then(|p| match &*p.image.lock().unwrap_or_else(|e| e.into_inner()) {
+                Coming::Here(image) => Some(image.clone()),
+                _ => None,
+            });
+            if image.is_none() && text.is_none() {
+                return;
+            }
+            Copied { text: text.clone(), image, files: vec![] }
+        } else {
+            self.given = None;
+            self.from = None;
+            if self.name.is_none() {
+                let access = board.accessBehavior();
+                let session = clip.state().open.is_some();
+                match may_read(access, session, self.asked) {
+                    Some(true) => self.asked |= access == NSPasteboardAccessBehavior::Default,
+                    Some(false) => return,
+                    None => {
+                        clip.state().board.as_mut().unwrap().seen = Some(count);
+                        return;
+                    }
+                }
+            }
+            let copied = self.read(&board).unwrap_or_default();
+            // clearContents and writing the marked item can share a change count.
+            if Self::private(&board) { Copied::default() } else { copied }
+        };
+        // A read may wait for another program, or for the person's answer.
+        if board.changeCount() != count {
+            return;
+        }
+        let windows = windows();
+        if !windows.current().is_some_and(|c| Arc::ptr_eq(&c.0, &clip.0)) {
+            return;
+        }
+        let mut s = clip.state();
+        if s.open.is_none() || s.session != session || s.pasting || s.news.is_some() {
+            return;
+        }
+        s.board.as_mut().unwrap().seen = Some(count);
+        Clip::offer_locked(s, copied, false, None);
+    }
+    fn private(board: &NSPasteboard) -> bool {
         let types = board.types().map(|t| t.to_vec()).unwrap_or_default();
         let has = |name: &str| types.iter().any(|t| t.to_string() == name);
         // nspasteboard.org: passwords, and what an app puts there for a moment.
-        if ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "com.agilebits.onepassword"]
+        ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "com.agilebits.onepassword"]
             .into_iter()
             .any(has)
-        {
+    }
+    fn read(&self, board: &NSPasteboard) -> Result<Copied> {
+        let mut c = Copied::default();
+        if Self::private(board) {
             return Ok(c);
         }
         let (png, tiff, text) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF, NSPasteboardTypeString) };
@@ -248,17 +486,19 @@ impl Board {
         board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
         board
     }
-    fn put(&mut self, board: &NSPasteboard, items: &[Retained<ProtocolObject<dyn NSPasteboardWriting>>]) {
-        if !board.writeObjects(&NSArray::from_retained_slice(items)) {
+    fn put(&mut self, board: &NSPasteboard, items: &[Retained<ProtocolObject<dyn NSPasteboardWriting>>]) -> bool {
+        let wrote = board.writeObjects(&NSArray::from_retained_slice(items));
+        if !wrote {
             eprintln!("clipboard: not taken"); // never what is on it
         }
         self.seen = board.changeCount();
+        wrote
     }
-    fn give(&mut self, theirs: Theirs) {
+    fn give(&mut self, clip: &Clip, window: u32, theirs: Theirs) {
         let board = self.clear();
         let (text, image, count) = (theirs.text.clone(), theirs.image, theirs.count);
         let pasted =
-            Arc::new(Pasted { clip: self.clip.clone(), theirs, image: Mutex::new(Coming::Unasked), files: Mutex::new(Coming::Unasked) });
+            Arc::new(Pasted { clip: clip.clone(), theirs, image: Mutex::new(Coming::Unasked), files: Mutex::new(Coming::Unasked) });
         let promise = |i: usize, kind: &NSPasteboardType| {
             let provider = Provider::alloc().set_ivars(Promise(pasted.clone(), i));
             let provider: Retained<Provider> = unsafe { msg_send![super(provider), init] };
@@ -286,8 +526,16 @@ impl Board {
             items[0].setData_forType(&NSData::new(), &mark);
         }
         let items: Vec<_> = items.into_iter().map(ProtocolObject::from_retained).collect();
-        self.put(&board, &items);
-        self.clip.given(&pasted.theirs);
+        if !self.put(&board, &items) && window != 0 {
+            self.given = None;
+            self.from = None;
+            return;
+        }
+        clip.given(&pasted.theirs);
+        if window != 0 {
+            self.from = Some((window, text));
+            clip.state().board.as_mut().unwrap().seen = Some(self.seen);
+        }
         self.given = (count > 0 || image.is_some()).then_some(pasted);
     }
     fn gone(&mut self) {

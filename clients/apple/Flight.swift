@@ -1,6 +1,32 @@
 #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
 import Network
 import QuartzCore
+#if os(macOS)
+import CryptoKit
+
+// The prefix finds every monitor, including ones no longer attached.
+enum FrameRows {
+  private static func hash(_ key: String) -> String {
+    SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+  }
+  static func folder(_ id: String, _ monitor: String, root: URL = viewerDirectory) -> URL {
+    root.appendingPathComponent("rows").appendingPathComponent(hash(id) + hash(monitor))
+  }
+  static func remove(_ id: String, root: URL = viewerDirectory) {
+    let rows = root.appendingPathComponent("rows"), prefix = hash(id)
+    let files = FileManager.default
+    guard (try? rows.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+          let folders = try? files.contentsOfDirectory(at: rows, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { return }
+    for folder in folders {
+      let name = folder.lastPathComponent
+      guard name.hasPrefix(prefix), name.count == 64, name.allSatisfy(\.isHexDigit),
+            (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { continue }
+      for file in ["frames.csv", ".frame-ranges.json"] { unlink(folder.appendingPathComponent(file).path) }
+      rmdir(folder.path)
+    }
+  }
+}
+#endif
 
 // The host's receipt channel never sees these paths. Sample on the session
 // worker, including intervals with no new pictures.
@@ -8,6 +34,9 @@ final class Flight: @unchecked Sendable {
   let directory: URL
   let monitor = NWPathMonitor()
   let frames: FileHandle
+  #if os(macOS)
+  var outbox = FileHandle.nullDevice
+  #endif
   private(set) var network: FileHandle
   // "Keep session logs" was on when the session started.
   let logs = live_logs(-1) == 1
