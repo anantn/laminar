@@ -1134,6 +1134,12 @@ void live_main_late(struct Live *l, uint64_t ns);
 
 int32_t live_reports(struct Live *l, const char *path);
 
+/**
+ * Viewer: keep outgoing frame rows and their journal here. Defaults to
+ * the live_reports folder. Does not change session logs or history.
+ */
+int32_t live_rows(struct Live *l, const char *path);
+
 int32_t live_drain(struct Live *l);
 
 void live_close(struct Live *l);
@@ -1168,6 +1174,22 @@ bool live_new_pairing(const struct Live *l);
  */
 int32_t live_clipboard(struct Live *l,
                        const char *display);
+#endif
+
+#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+/**
+ * Mac viewer: like live_clipboard, for one window. Before live_open.
+ * Use the same number for a redial, or zero for the shared clipboard.
+ */
+int32_t live_clipboard_window(struct Live *l, uint32_t window);
+#endif
+
+#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+/**
+ * Mac viewer: the last stream window in front, even in another app.
+ * Until called, the first window. Any thread.
+ */
+void live_clipboard_front(uint32_t window);
 #endif
 
 #if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)

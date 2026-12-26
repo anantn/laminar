@@ -14,6 +14,18 @@ import SwiftUI
 // Sample current levels on the session worker. Never dispatch a block per
 // hardware callback: a busy decoder must not create a backlog of old input.
 private final class Controllers {
+  #if os(macOS)
+  // Different session workers can finish in either order. Only the one
+  // that still owns the controller may change its light, triggers or sensors.
+  private static let hardware = NSLock()
+  private static weak var owner: Controllers?
+  func focus(_ key: Bool) {
+    Self.hardware.withLock {
+      if key { Self.owner = self }
+      else if Self.owner === self { Self.owner = nil }
+    }
+  }
+  #endif
   private var slots = [GCController?](repeating: nil, count: 4)
   private var motors = [Motor?](repeating: nil, count: 4)
   var paused = false {
@@ -111,7 +123,14 @@ private final class Controllers {
 
   /// The session ended: no stiff triggers, sensors or direct reading are left.
   func release() {
+    #if os(macOS)
+    Self.hardware.lock()
+    defer { Self.hardware.unlock() }
+    #endif
     for c in slots.compactMap({ $0 }) {
+      #if os(macOS)
+      if let owner = Self.owner, owner !== self { break }
+      #endif
       if c.motion?.sensorsRequireManualActivation == true { c.motion?.sensorsActive = false }
       guard let g = c.extendedGamepad as? GCDualSenseGamepad else { continue }
       g.leftTrigger.setModeOff()
@@ -154,6 +173,11 @@ private final class Controllers {
     let now = CACurrentMediaTime()
     guard now >= sample else { return }
     sample = now + 0.007
+    #if os(macOS)
+    Self.hardware.lock()
+    defer { Self.hardware.unlock() }
+    let paused = Self.owner !== self
+    #endif
     if now >= discover {
       discover = now + 0.2
       #if os(tvOS)
@@ -181,8 +205,17 @@ private final class Controllers {
       for c in current where !slots.contains(where: { $0 === c }) {
         guard let i = slots.indices.first(where: { slots[$0] == nil && !taken($0) }) else { continue }
         slots[i] = c
+        #if !os(macOS)
         if c.motion?.sensorsRequireManualActivation == true { c.motion?.sensorsActive = true }
+        #endif
       }
+      #if os(macOS)
+      if !paused {
+        for c in current where c.motion?.sensorsRequireManualActivation == true && c.motion?.sensorsActive == false {
+          c.motion?.sensorsActive = true
+        }
+      }
+      #endif
     }
     for i in slots.indices {
       var p = slots[i].map(state) ?? Pad()
@@ -222,6 +255,13 @@ private final class Controllers {
       _ = live_pad(handle, &p)
       var feel = Feel()
       feel.index = p.index
+      #if os(macOS)
+      if paused {
+        while live_feel(handle, &feel) > 0 {}
+        _ = live_rumble(handle, p.index, 0, 0)
+        continue
+      }
+      #endif
       while live_feel(handle, &feel) > 0 { play(feel, i) }
       guard p.caps & 4 != 0 else { continue }
       let pulse = live_rumble(handle, p.index, 0, 0)
@@ -282,6 +322,11 @@ final class Link: ObservableObject, @unchecked Sendable {
   @MainActor lazy var menu = QuickMenu()
   #endif
   #if os(macOS)
+  weak var sessions: Sessions?
+  var streamID = ""
+  private static let numbers = NSLock()
+  private static var number: UInt32 = 0
+  let clipboardWindow: UInt32 = numbers.withLock { number += 1; return number }
   /// The picture's window is full screen now, however it came to be.
   @MainActor var fills: Bool { surface?.window?.isFull == true }
   /// The points of the picture beside the camera while it has the whole display (FullPanel), else 0.
@@ -323,7 +368,11 @@ final class Link: ObservableObject, @unchecked Sendable {
   #endif
   private let controllers = Controllers()
   func pauseControllers(_ paused: Bool) {
+    #if os(macOS)
+    controllers.focus(!paused && beside == nil)
+    #else
     worker.async { self.controllers.paused = paused }
+    #endif
   }
   @Published var gameHz = Int(argument("--game-hz") ?? "") ?? 0
   // Only the serial worker touches Live. The UI takes the newest
@@ -425,6 +474,9 @@ final class Link: ObservableObject, @unchecked Sendable {
         self.lock.withLock { self.session = nil }
       }
       let removed = Session.forget(host)
+      #if os(macOS)
+      if removed { FrameRows.remove(host) }
+      #endif
       DispatchQueue.main.async {
         if removed {
           completion()
@@ -771,6 +823,13 @@ final class Link: ObservableObject, @unchecked Sendable {
     }
   }
   #if os(macOS)
+  @MainActor static func streamScreen(_ c: Computer?) -> NSScreen? {
+    if let frame = c?.frame {
+      let rect = NSRectFromString(frame)
+      if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: rect.midX, y: rect.midY)) }) { return screen }
+    }
+    return NSScreen.main
+  }
   /// The inside of the stream window as it will open for this computer
   /// (MacInput's Watcher puts it back as it was left): its screen when it
   /// was full screen, else its last frame, else the window's default size.
@@ -778,7 +837,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   @MainActor static func streamSize(_ c: Computer?) -> CGSize {
     let standard = standardInside(NSScreen.main?.visibleFrame)
     guard let c else { return standard }
-    if c.fullScreen == true, let screen = NSScreen.main {
+    if c.fullScreen == true, let screen = streamScreen(c) {
       var size = screen.frame.size
       // On a MacBook the menu bar can be a point taller than the camera strip.
       let strip = FullPanel.strip(screen)
@@ -814,10 +873,32 @@ final class Link: ObservableObject, @unchecked Sendable {
   @Published var shownCode: String?
   /// The link whose connect shows it: the prompt's callback has no context.
   private static weak var asking: Link?
+  #if os(macOS)
+  static var pairingBusy: Bool { asking != nil }
+  private var askingTurn = 0
+  func beginDial(_ code: String) -> Bool {
+    if code.isEmpty { return true }
+    // Another connect on this worker starts only after its predecessor returned.
+    guard Self.asking == nil || Self.asking === self && !desired else { return false }
+    askingTurn = connects + 1
+    Self.asking = self
+    return true
+  }
+  @MainActor func finishedPairing(_ turn: Int) {
+    guard Self.asking === self, askingTurn == turn else { return }
+    Self.asking = nil
+    sessions?.nextPair()
+  }
+  #endif
   @Published var status = ""
   @Published var active = false {
     didSet {
-      if active != oldValue { keyboardChanged() }
+      if active != oldValue {
+        keyboardChanged()
+        #if os(macOS)
+        if let sessions { MainActor.assumeIsolated { sessions.changed(self) } }
+        #endif
+      }
       #if !os(tvOS)
       if oldValue && !active { tellLocked(nil) }
       #endif
@@ -1016,9 +1097,12 @@ final class Link: ObservableObject, @unchecked Sendable {
     waking = nil
     others = computers.saved.filter { $0.id != computer.id && $0.paired && $0.rendezvous.isEmpty }
     saveComputer = { computers.save($0) }
-    didConnect = { computer in
+    didConnect = { [weak self] computer in
       var saved = computer
       saved.lastConnected = Date()
+      #if os(macOS)
+      self?.selected = saved
+      #endif
       computers.save(saved)
     }
     address = computer.address
@@ -1072,6 +1156,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   @Published var shownBeside: Set<String> = []
   @MainActor func start(_ monitor: Computer.Monitor, beside first: Link, _ window: CGSize, _ density: CGFloat) {
     self.first = first
+    code = ""
     beside = monitor.id
     monitorName = monitor.name
     sessionChoice = first.sessionChoice
@@ -1099,6 +1184,9 @@ final class Link: ObservableObject, @unchecked Sendable {
     connects += 1
     return // The window without a computer: FullScreenTests.swift.
     #endif
+    #if os(macOS)
+    guard beginDial(code) else { return }
+    #endif
     watchNetworks()
     dialled = Date()
     connects += 1
@@ -1109,7 +1197,9 @@ final class Link: ObservableObject, @unchecked Sendable {
     live_hurry()  // an earlier session's close stops waiting for its host
     desired = true
     shownCode = nil
+    #if !os(macOS)
     Self.asking = self
+    #endif
     if waking == nil { status = T("Connecting…") }
     let (waking, others) = (waking, others)
     let computer = selected
@@ -1131,12 +1221,14 @@ final class Link: ObservableObject, @unchecked Sendable {
     let factor = density
     let hz = Int32(clamping: gameHz)
     let beside = beside
+    #if os(macOS)
+    let rows = FrameRows.folder(host, beside.map { "beside-" + $0 } ?? "main-" + choice.shown.monitor)
+    #endif
     worker.async { [self] in
       let adopted = self.ready
       self.ready = nil
       if let adopted { self.session = adopted }
-      func create(keep: Bool) -> Session {
-        let made = Session(host: false, account: host, keep: keep)
+      func prompt(_ made: Session) {
         live_pairing(made.handle, { event, text, _ in
           let text = String(cString: text!)
           if event == 5 || event == 0 {
@@ -1144,12 +1236,18 @@ final class Link: ObservableObject, @unchecked Sendable {
           }
           return 1
         }, 0)
+      }
+      func create(keep: Bool) -> Session {
+        let made = Session(host: false, account: host, keep: keep)
+        #if !os(macOS)
+        prompt(made)
+        #endif
         try? FileManager.default.createDirectory(at: viewerDirectory, withIntermediateDirectories: true)
         _ = live_reports(made.handle, viewerDirectory.path)
         #if !os(tvOS)
         #if FIXTURE
         // Never the owner's clipboard in a test. A simulator's own is the Mac's.
-        if let name = argument("--pasteboard") { _ = live_clipboard(made.handle, name) }
+        if beside == nil, let name = argument("--pasteboard") { _ = live_clipboard(made.handle, name) }
         #if os(iOS)
         // --copied FILE: copies what is in it now, a PNG or text, and again after `notifyutil -p laminar.copy`.
         if let file = argument("--copied"), let name = argument("--pasteboard"), Self.copies == 0 {
@@ -1160,10 +1258,14 @@ final class Link: ObservableObject, @unchecked Sendable {
         }
         #endif
         #else
+        #if os(macOS)
+        if beside == nil { _ = live_clipboard_window(made.handle, self.clipboardWindow) }
+        #else
         if beside == nil { _ = live_clipboard(made.handle, nil) }
         #endif
+        #endif
         #if os(macOS)
-        live_can_drag(made.handle)
+        if beside == nil { live_can_drag(made.handle) }
         #endif
         #endif
         return made
@@ -1173,13 +1275,20 @@ final class Link: ObservableObject, @unchecked Sendable {
         self.session = create(keep: beside != nil)
       }
       let s = self.session!
+      #if os(macOS)
+      if !secret.isEmpty { prompt(s) }
+      #endif
       func prepare(_ s: Session, takeover: Bool) {
       _ = live_set_computer(s.handle, own)
       var adapter = Adapter()
       adapter.poll = { ctx, live in
         Unmanaged<Controllers>.fromOpaque(ctx!).takeUnretainedValue().poll(live!)
       }
+      #if os(macOS)
+      _ = live_rows(s.handle, rows.path)
+      #else
       self.controllers.paused = false
+      #endif
       live_adapter(s.handle, adapter)
       _ = live_game(s.handle, hz)
       _ = live_takeover(s.handle, takeover ? 1 : 0)
@@ -1225,6 +1334,12 @@ final class Link: ObservableObject, @unchecked Sendable {
         if connected || !meeting.isEmpty { break }
         if route != unproven && (s.path.hasPrefix("This computer is showing on another device") || s.path.hasPrefix("This computer doesn’t know")) { break }
       }
+      #if os(macOS)
+      if !secret.isEmpty {
+        live_pairing(s.handle, nil, 0)
+        DispatchQueue.main.async { self.finishedPairing(turn) }
+      }
+      #endif
       let reached = tried
       if connected && adopted == nil {
         self.freshRoute = reached
@@ -1323,6 +1438,12 @@ final class Link: ObservableObject, @unchecked Sendable {
       #endif
       #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
       let flight = Flight(self.worker)
+      #if os(macOS)
+      if flight.logs, !FileManager.default.fileExists(atPath: viewerDirectory.appendingPathComponent("logs-off").path),
+        let file = try? FileHandle(forWritingTo: rows.appendingPathComponent("frames.csv")), (try? file.seekToEnd()) != nil {
+        flight.outbox = file
+      }
+      #endif
       self.flight = flight
       _ = live_frames(s.handle, viewerDirectory.path)
       #endif
@@ -1345,6 +1466,9 @@ final class Link: ObservableObject, @unchecked Sendable {
       DispatchQueue.main.async {
         // A stream window may close while live_open is still on the worker.
         guard self.desired else { return }
+        #if os(macOS)
+        guard self.connects == turn else { return }
+        #endif
         self.restarting = nil
         #if os(iOS) || os(tvOS)
         self.watchMouseOnce()
@@ -1628,7 +1752,7 @@ final class Link: ObservableObject, @unchecked Sendable {
       live_poll_controllers(session.handle, Unmanaged.passUnretained(controllers).toOpaque())
       audio.pump(session.handle)
       let now = CACurrentMediaTime()
-      if now > copyingAt + 0.25 {
+      if beside == nil && now > copyingAt + 0.25 {
         copyingAt = now
         var text = [CChar](repeating: 0, count: 256)
         live_copying(session.handle, &text)
@@ -1815,8 +1939,17 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// be starting on the worker, and misses the first call then.
   private func stopAsking() {
     code = ""
+    #if os(macOS)
+    guard Self.asking === self else { return }
+    let turn = connects
+    #endif
     live_stop_asking()
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if !self.desired { live_stop_asking() } }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+      #if os(macOS)
+      guard Self.asking === self, self.connects == turn else { return }
+      #endif
+      if !self.desired { live_stop_asking() }
+    }
   }
   // The host keeps a resumable session either way for now.
   /// Timing log: when a picture was given to the display and when it was seen.
@@ -1824,6 +1957,9 @@ final class Link: ObservableObject, @unchecked Sendable {
     worker.async { if let s = self.session { live_shown(s.handle, generation, submitted, shown) } }
   }
   func disconnect() {
+    #if os(macOS)
+    pendingResize?.cancel()
+    #endif
     if code == newCode && desired && !active { stopAsking() }
     desired = false
     status = ""
@@ -1952,6 +2088,9 @@ final class Link: ObservableObject, @unchecked Sendable {
           usleep(1000)
         }
       }
+      #if os(macOS)
+      if drain { self.base = []; self.movie = [] }
+      #endif
       if resizing { _ = live_reconfigure(s.handle) }
       if away { live_away(s.handle) }
       live_close(s.handle)
@@ -2589,14 +2728,14 @@ private struct InputPanel: View {
 #if os(macOS)
 #if !UI_TEST
 @main struct Viewer: App {
-  @StateObject private var link = Link()
+  @StateObject private var sessions = Sessions()
   @StateObject private var computers = Computers()
   @State private var size = 0
   @State private var scale = 1
-  @Environment(\.displayScale) private var density
 
   init() {
     Say.start()
+    NSWindow.allowsAutomaticWindowTabbing = false // Each computer has a window of its own.
     Self.forwardPairing()
     LastWindow.watch()
     // Control-Command-F always full-screens the viewer's own window, even
@@ -2629,31 +2768,32 @@ private struct InputPanel: View {
   }
 
   /// Brings the list of computers to the front and tells it what the menu bar asked for.
-  private static func list(_ what: Notification.Name) {
-    NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("viewer") == true }?.makeKeyAndOrderFront(nil)
-    NotificationCenter.default.post(name: what, object: nil)
+  private func list(_ what: Notification.Name) {
+    sessions.open?(id: "viewer")
+    DispatchQueue.main.async { NotificationCenter.default.post(name: what, object: nil) }
   }
 
   var body: some Scene {
     Window("Laminar", id: "viewer") {
-      ComputerList(computers: computers, link: link, size: $size, scale: $scale) {
-        // The scene has no screen of its own: its displayScale is 1, so the first
-        // dial was at half size and the window's real one dialled again.
-        link.start($0, $1, $2, computers, size, scale, Link.streamSize($0), NSScreen.main?.backingScaleFactor ?? 2)
+      ComputerList(computers: computers, sessions: sessions, size: $size, scale: $scale) {
+        let link = sessions.link($0.id)
+        guard !link.active, !link.desired else { return }
+        // The scene has no screen of its own: its displayScale is 1.
+        link.start($0, $1, $2, computers, size, scale, Link.streamSize($0), Link.streamScreen($0)?.backingScaleFactor ?? 2)
       }
       #if UPDATES
-      .onAppear { Updates.shared.start(link) }
+      .onAppear { Updates.shared.start(sessions) }
       #endif
     }.windowToolbarStyle(.unified).defaultSize(width: 860, height: 620)
     .commands {
       // The Settings page in the window's sidebar, as on Windows.
       CommandGroup(replacing: .appSettings) {
-        Button(T("Settings…")) { Self.list(ComputerList.openSettings) }.keyboardShortcut(",")
+        Button(T("Settings…")) { list(ComputerList.openSettings) }.keyboardShortcut(",")
       }
       // Here too: SwiftUI builds a menu inside the window only once it opens,
       // so until then the ⌘N that "By address…" shows there did nothing.
       CommandGroup(replacing: .newItem) {
-        Button(T("Add computer…")) { Self.list(ComputerList.addComputer) }.keyboardShortcut("n").disabled(link.active)
+        Button(T("Add computer…")) { list(ComputerList.addComputer) }.keyboardShortcut("n")
       }
       CommandGroup(replacing: .appInfo) {
         Button(T("About Laminar")) {
@@ -2668,19 +2808,18 @@ private struct InputPanel: View {
       // While a session has the keyboard, ⌘Q and ⌘W go to the computer;
       // these stay one click away (and ⌘ twice, then the shortcut).
       CommandMenu(T("Session")) {
-        Button(T("Menu")) {
-          // In the window in front: another monitor's has a link of its own.
-          ((NSApp.keyWindow?.firstResponder as? Surface)?.link ?? link).toggleControls.send()
-        }.disabled(!link.active)
-        Button(T("End session")) { link.disconnect() }.disabled(!link.active)
+        Button(T("Menu")) { sessions.showMenu() }.disabled(sessions.menu == nil)
+        Button(T("End session")) { sessions.end() }.disabled(sessions.menu == nil)
       }
     }
-    Window("Laminar", id: "stream") {
-      SessionView(link: link)
+    WindowGroup("Laminar", id: "stream", for: String.self) { id in
+      if let id = id.wrappedValue, let link = sessions.existing(id) { SessionView(link: link).id(ObjectIdentifier(link)) }
     }.defaultLaunchBehavior(.suppressed).restorationBehavior(.disabled).commandsRemoved()
       .defaultSize(width: 1280, height: 800)
-    WindowGroup("Laminar", id: "beside", for: Computer.Monitor.self) { monitor in
-      if let monitor = monitor.wrappedValue { BesideView(first: link, monitor: monitor) }
+    WindowGroup("Laminar", id: "beside", for: BesideWindow.self) { value in
+      if let value = value.wrappedValue, let first = sessions.existing(value.computer) {
+        BesideView(first: first, monitor: value.monitor).id(value)
+      }
     }.defaultLaunchBehavior(.suppressed).restorationBehavior(.disabled).commandsRemoved()
       .defaultSize(width: 1280, height: 800)
   }

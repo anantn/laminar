@@ -97,9 +97,21 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
   /// Whether an app on the computer listens to this voice, as live_mic_use
   /// tells it: 1, 0, or -1 when the computer can't tell. -2 until it has.
   @Published private var use: Int32 = -2
+  private var front = true
+  #if os(macOS)
+  func inFront(_ value: Bool) {
+    guard value != front else { return }
+    let was = live
+    objectWillChange.send()
+    front = value
+    tellSwitch()
+    if was != live { configure() }
+    if live && use == 1 { watch() }
+  }
+  #endif
   /// The computer's apps get this microphone now. Where the computer can tell,
   /// only while one of them listens, whatever the switches say.
-  var live: Bool { (mic || talk) && use != 0 && use != -2 }
+  var live: Bool { front && (mic || talk) && use != 0 && use != -2 }
   /// Switched on, and closed until an app there listens.
   var waiting: Bool { mic && !live }
   var icon: String { live ? "mic.fill" : mic ? "mic" : "mic.slash" }
@@ -117,7 +129,7 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
   // On the worker and read here, under `state`: what was last told, and when.
   private var told: Int32 = -2, pumped: UInt64 = 0
   private var switched = false  // the switches, for the worker to tell the host
-  private func tellSwitch() { state.withLock { switched = mic || talk } }
+  private func tellSwitch() { state.withLock { switched = front && (mic || talk) } }
   private var watching = false
   private var running = false  // between begin and stop
 
@@ -609,7 +621,14 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
       let pcm = queue.take()
       if !mute && !pcm.isEmpty {
         let recent = Array(pcm.suffix(2880))
+        #if os(macOS)
+        // Focus may have moved while the worker was taking this buffer.
+        state.withLock {
+          if switched && queues === queue { _ = live_capture(handle, recent, recent.count) }
+        }
+        #else
         _ = live_capture(handle, recent, recent.count)
+        #endif
       }
       // The same sound, on its own path: the host's virtual microphone never gets this copy.
       if saying { say(handle, pcm) }

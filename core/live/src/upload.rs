@@ -415,11 +415,30 @@ pub struct Reports {
     pub desktop: bool,
     pub host_id: u64,
     pub dir: Option<PathBuf>,
+    pub rows: Option<PathBuf>,
     pub inbox: Option<Inbox>,
     pub outbox: Option<Outbox>,
     pub quiet_until: u64,
 }
 impl Reports {
+    pub fn open_outbox(&self, dir: &Path, pin: String, id: u64, fresh_only: bool) -> Result<Outbox> {
+        let Some(rows) = &self.rows else { return Outbox::open(dir, pin, id) };
+        fs::create_dir_all(rows)?;
+        // The viewer opens its writer after the handshake. Roll both files
+        // before recording the new range, never under an open writer: a
+        // fresh-only dial runs beside the session that writes there.
+        let csv = rows.join("frames.csv");
+        let journal = rows.join(".frame-ranges.json");
+        if !fresh_only && [&csv, &journal].iter().any(|p| fs::metadata(p).is_ok_and(|m| m.len() > 16 << 20)) {
+            for path in [journal, csv] {
+                if path.try_exists()? {
+                    fs::remove_file(path)?;
+                }
+            }
+        }
+        Outbox::open(rows, pin, id)
+    }
+
     /// Decisions the frame rows don't hold. Never waits: a full queue
     /// drops the row. Columns as before (time_ns,event,... 22 in all).
     fn record(&mut self, write: impl FnOnce(&mut Vec<u8>) -> std::io::Result<()>) {
@@ -636,6 +655,40 @@ mod tests {
             let text = fs::read(f?.path()).unwrap_or_default();
             assert!(!String::from_utf8_lossy(&text).contains("energy"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn separate_rows_keep_the_log_folder_and_roll_with_their_journal() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let mut viewer = crate::Live::new(false);
+        viewer.reports.dir = Some(dir.into());
+        let open = |l: &crate::Live, id| l.reports.open_outbox(dir, "pin".into(), id, l.fresh_only);
+        assert_eq!(open(&viewer, 1)?.csv, dir.join("frames.csv"));
+        let select = |l: &mut crate::Live, name: &str| {
+            let path = std::ffi::CString::new(dir.join("rows").join(name).to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { crate::ffi::live_rows(l, path.as_ptr()) }, 1);
+            assert_eq!(l.reports.dir.as_deref(), Some(dir));
+        };
+        select(&mut viewer, "first");
+        let a = open(&viewer, 2)?;
+        File::options().write(true).open(&a.csv)?.set_len((16 << 20) + 1)?;
+        select(&mut viewer, "second");
+        let b = open(&viewer, 3)?;
+        fs::write(&b.csv, "second")?;
+        assert_ne!(a.journal, b.journal);
+        select(&mut viewer, "first");
+        viewer.fresh_only = true;
+        let beside = open(&viewer, 5)?;
+        assert_eq!(fs::metadata(&beside.csv)?.len(), (16 << 20) + 1);
+        assert_eq!(beside.ranges.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 5]);
+        viewer.fresh_only = false;
+        let rolled = open(&viewer, 4)?;
+        assert_eq!(fs::metadata(&rolled.csv)?.len(), 0);
+        assert_eq!(rolled.ranges.len(), 1);
+        assert_eq!(rolled.ranges[0].id, 4);
+        assert_eq!(fs::read_to_string(&b.csv)?, "second");
         Ok(())
     }
 

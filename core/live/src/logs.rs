@@ -50,10 +50,16 @@ fn flight(path: &Path, name: &str) -> Option<u64> {
             if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() }
         });
     uuid.then_some(())?;
+    newest(path, &FLIGHT)
+}
+
+const ROWS: [&str; 2] = ["frames.csv", ".frame-ranges.json"];
+
+fn newest(path: &Path, files: &[&str]) -> Option<u64> {
     let mut newest = None;
     for e in std::fs::read_dir(path).ok()? {
         let e = e.ok()?;
-        let ours = e.file_type().ok()?.is_file() && FLIGHT.iter().any(|f| e.file_name() == *f);
+        let ours = e.file_type().ok()?.is_file() && files.iter().any(|f| e.file_name() == *f);
         ours.then_some(())?;
         newest = newest.max(Some(e.metadata().ok()?.modified().ok()?));
     }
@@ -61,8 +67,8 @@ fn flight(path: &Path, name: &str) -> Option<u64> {
     Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_micros() as u64)
 }
 /// Only our files, and the folder if nothing else is in it.
-fn remove_flight(folder: &Path) -> std::io::Result<()> {
-    for file in FLIGHT {
+fn remove_folder(folder: &Path, files: &[&str]) -> std::io::Result<()> {
+    for file in files {
         let _ = std::fs::remove_file(folder.join(file));
     }
     std::fs::remove_dir(folder)
@@ -172,6 +178,19 @@ fn plan(dir: &Path) -> Vec<(u8, u64, u64, PathBuf)> {
             all.push((if detail(&name) { 0 } else { 1 }, id, size(&path), path));
         } else if let Some(t) = flight(&path, &name).filter(|_| kind.is_dir()) {
             all.push((1, t, size(&path), path));
+        } else if name == "rows" && kind.is_dir() {
+            // Mac viewer: a hash per computer and monitor. Count the CSV
+            // and its journal as one piece of frame detail.
+            for row in std::fs::read_dir(path).into_iter().flatten().flatten() {
+                let hash = row.file_name();
+                let hash = hash.to_string_lossy();
+                if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    && row.file_type().is_ok_and(|t| t.is_dir())
+                    && let Some(t) = newest(&row.path(), &ROWS)
+                {
+                    all.push((0, t, size(&row.path()), row.path()));
+                }
+            }
         }
     }
     all.sort_by_key(|a| (a.0, a.1));
@@ -284,8 +303,9 @@ fn prune_together(dir: &Path, homes: &[PathBuf], running: &[u64], mut short: u64
         .filter(|p| !p.3.is_dir() && (running.contains(&p.1) || live(&p.3)))
         .map(|p| p.1)
         .collect();
-    for (_, id, bytes, path) in plan {
-        let own = path.parent() == Some(dir);
+    for (order, id, bytes, path) in plan {
+        let rows = order == 0 && path.is_dir();
+        let own = if rows { path.parent().and_then(Path::parent) } else { path.parent() } == Some(dir);
         if logs <= BUDGET && (short == 0 || !own) {
             continue;
         }
@@ -295,7 +315,7 @@ fn prune_together(dir: &Path, homes: &[PathBuf], running: &[u64], mut short: u64
             continue;
         }
         let gone = if path.is_dir() {
-            remove_flight(&path)
+            remove_folder(&path, if rows { &ROWS } else { &FLIGHT })
         } else {
             std::fs::remove_file(&path)
         };
@@ -356,7 +376,7 @@ pub fn delete_flights(dir: &Path, from: u32, to: u32) {
         let Some(t) = flight(&e.path(), &e.file_name().to_string_lossy()).filter(|_| folder) else { continue };
         let s = t / 1_000_000;
         if (u64::from(from)..=u64::from(to)).contains(&s) && now_us().saturating_sub(t) > 10_000_000 {
-            let _ = remove_flight(&e.path());
+            let _ = remove_folder(&e.path(), &FLIGHT);
         }
     }
 }
@@ -545,6 +565,35 @@ mod tests {
         assert!(ours.exists());
         delete_flights(dir.path(), at - 5, at + 5);
         assert!(!ours.exists() && theirs.exists());
+    }
+
+    #[test]
+    fn row_folders_share_the_budget_and_only_our_old_files_go() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let rows = dir.join("rows");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let make = |name: &str| {
+            let folder = rows.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            for file in ROWS {
+                let f = std::fs::File::create(folder.join(file)).unwrap();
+                f.set_len(BUDGET / 2 + 1).unwrap();
+                f.set_modified(old).unwrap();
+            }
+            folder
+        };
+        let stale = make(&"a".repeat(64));
+        let active = make(&"b".repeat(64));
+        std::fs::write(active.join("frames.csv"), "new").unwrap();
+        let mixed = make(&"c".repeat(64));
+        std::fs::write(mixed.join("notes"), "personal").unwrap();
+        let other = make("other");
+        prune_together(dir, &[], &[], 0);
+        assert!(!stale.exists());
+        for folder in [active, mixed, other] {
+            assert!(ROWS.iter().all(|file| folder.join(file).exists()));
+        }
     }
 
     #[test]

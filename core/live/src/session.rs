@@ -801,7 +801,7 @@ impl Live {
                 // Device flight records are local. Keep negotiating receipts
                 // so the host can retain its independent transport logs.
                 let vault: pair::Vault = serde_json::from_slice(&link.saved)?;
-                match upload::Outbox::open(&dir, vault.current.pin, remote.reports) {
+                match self.reports.open_outbox(&dir, vault.current.pin, remote.reports, self.fresh_only) {
                     Ok(outbox) => {
                         self.reports.outbox = Some(outbox);
                     }

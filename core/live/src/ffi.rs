@@ -18,7 +18,12 @@ pub(super) extern "C" fn live_new(host: i32) -> *mut Live {
 }
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn live_free(p: *mut Live) {
-    unsafe { drop(Box::from_raw(p)) }
+    let l = unsafe { Box::from_raw(p) };
+    #[cfg(target_os = "macos")]
+    if let Some(clip) = &l.clip {
+        clip::mac::free(clip);
+    }
+    drop(l);
 }
 /// Keep session logs (1) or not (0), from the next session on. Returns the
 /// setting now in force, so -1 only reads it.
@@ -63,6 +68,15 @@ pub(super) unsafe extern "C" fn live_reports(l: &mut Live, path: *const c_char) 
         crate::logs::folder(&dir);
         laminar_laminar::diag::folder(crate::logs().then_some(dir.as_path()));
         l.reports.dir = Some(dir);
+        Ok(1)
+    })
+}
+/// Viewer: keep outgoing frame rows and their journal here. Defaults to
+/// the live_reports folder. Does not change session logs or history.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn live_rows(l: &mut Live, path: *const c_char) -> i32 {
+    status(|| {
+        l.reports.rows = Some(unsafe { CStr::from_ptr(path) }.to_str()?.into());
         Ok(1)
     })
 }
@@ -185,6 +199,15 @@ pub(super) extern "C" fn live_new_pairing(l: &Live) -> bool {
     // by this open: the host saves them now as after any pairing.
     l.link.as_ref().is_some_and(|link| link.pairing) || l.adopted
 }
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", windows))]
+fn set_clipboard(l: &mut Live, clip: Option<clip::Clip>) -> i32 {
+    #[cfg(target_os = "macos")]
+    if let Some(old) = &l.clip {
+        clip::mac::free(old);
+    }
+    l.clip = clip;
+    l.clip.is_some().into()
+}
 /// Share this computer's clipboard, text, images and files, in every session
 /// of `l` whose viewer has control, until the process ends. `display` is an
 /// X11 name (with a colon), the Wayland host's WAYLAND_DISPLAY, or a Mac's
@@ -195,9 +218,25 @@ pub(super) extern "C" fn live_new_pairing(l: &Live) -> bool {
 unsafe extern "C" fn live_clipboard(l: &mut Live, display: *const c_char) -> i32 {
     status(|| {
         let display = (!display.is_null()).then(|| unsafe { CStr::from_ptr(display) }.to_str());
-        l.clip = clip::shared(display.transpose()?)?;
-        Ok(l.clip.is_some().into())
+        Ok(set_clipboard(l, clip::shared(display.transpose()?)?))
     })
+}
+/// Mac viewer: like live_clipboard, for one window. Before live_open.
+/// Use the same number for a redial, or zero for the shared clipboard.
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn live_clipboard_window(l: &mut Live, window: u32) -> i32 {
+    status(|| {
+        anyhow::ensure!(!l.host, "only a viewer has a clipboard window");
+        Ok(set_clipboard(l, clip::mac::window(window)?))
+    })
+}
+/// Mac viewer: the last stream window in front, even in another app.
+/// Until called, the first window. Any thread.
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn live_clipboard_front(window: u32) {
+    clip::mac::front(window);
 }
 /// Viewer: the person pasted this into the session: text, or null, and a PNG
 /// image of `n` bytes, or none. The host pastes it where it last typed or
@@ -232,7 +271,7 @@ extern "C" fn live_newer() -> bool {
 /// clicked. The host pastes them there.
 #[cfg(target_os = "macos")]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn live_drop(l: &Live, paths: *const *const c_char, n: usize) {
+pub(super) unsafe extern "C" fn live_drop(l: &Live, paths: *const *const c_char, n: usize) {
     use std::os::unix::ffi::OsStrExt;
     let path = |p: &*const c_char| std::ffi::OsStr::from_bytes(unsafe { CStr::from_ptr(*p) }.to_bytes()).into();
     let files = unsafe { std::slice::from_raw_parts(paths, n) }.iter().map(path).collect();

@@ -4,6 +4,185 @@ import MetalKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct BesideWindow: Codable, Hashable {
+  let computer: String
+  let monitor: Computer.Monitor
+}
+
+@MainActor final class Sessions: ObservableObject {
+  private(set) var idle = Link()
+  private var unsaved: String?
+  private var links: [String: Link] = [:]
+  private var watching: [String: AnyCancellable] = [:]
+  private var order: [Link] = []
+  var front: Link? { order.last }
+  private weak var lastWindow: NSWindow?
+  var frontWindow: NSWindow? {
+    if let lastWindow, lastWindow.isVisible, FullPanel.link(lastWindow)?.primary === front { return lastWindow }
+    return front?.surface?.window
+  }
+  var open: OpenWindowAction?
+  @Published private(set) var pairing: Computer?
+  private var pending: [(computer: Computer, saved: Bool)] = []
+  private var rate: AnyCancellable?
+
+  init() { followRate() }
+  private func followRate() {
+    rate = idle.$gameHz.dropFirst().sink { [weak self] hz in
+      guard let self else { return }
+      for link in links.values { link.selectRate(hz) }
+    }
+  }
+
+  func existing(_ id: String) -> Link? { links[id] }
+
+  func link(_ id: String) -> Link {
+    if let link = links[id] { return link }
+    let link: Link
+    if id == unsaved {
+      link = idle
+      idle = Link()
+      idle.gameHz = link.gameHz
+      followRate()
+    } else { link = Link() }
+    link.sessions = self
+    link.streamID = id
+    link.gameHz = idle.gameHz
+    link.audio.inFront(false)
+    links[id] = link
+    // Published properties notify before the write. Compare what the list
+    // actually draws after it, including just the displayed part of the RTT.
+    var last = Row(link)
+    watching[id] = link.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self, weak link] in
+      guard let self, let link, links[id] === link else { return }
+      if let computer = link.pairRequest {
+        link.pairRequest = nil
+        open?(id: "viewer")
+        pair(computer)
+      }
+      let now = Row(link)
+      if last != now { last = now; objectWillChange.send() }
+    }
+    return link
+  }
+
+  private struct Row: Equatable {
+    let active, waking, busy, forgotten, mustPair, away: Bool
+    let state: LinkState
+    let status: String
+    let ms: Int?
+    init(_ link: Link) {
+      active = link.active
+      waking = link.waking != nil
+      busy = link.busyElsewhere
+      forgotten = link.forgotten
+      mustPair = link.mustPair
+      away = link.away
+      state = link.linkState
+      status = link.status
+      ms = state == .streaming && link.stats.rtt > 0 ? Int(link.stats.rtt.rounded()) : nil
+    }
+  }
+
+  // An edit keeps the Keychain account. Never give a new destination
+  // the previous Link's clipboard, even if it is paired under that account.
+  func edited(_ old: Computer, to new: Computer) {
+    if old.address != new.address || old.route != new.route { forget(old.id) }
+  }
+
+  func forget(_ id: String) {
+    pending.removeAll { $0.computer.id == id }
+    watching[id] = nil
+    links[id] = nil
+  }
+
+  func pair(_ computer: Computer, saved: Bool = true) {
+    guard pairing == nil, !Link.pairingBusy else {
+      if pairing?.id != computer.id && !pending.contains(where: { $0.computer.id == computer.id }) { pending.append((computer, saved)) }
+      return
+    }
+    if let link = existing(computer.id), link.active || link.desired { nextPair(); return }
+    // Pair again may replace the pin, even at the same address.
+    if computer.paired { forget(computer.id) }
+    if !saved { unsaved = computer.id }
+    let link = link(computer.id)
+    link.status = ""
+    pairing = computer
+  }
+
+  func closedPair(_ link: Link) {
+    guard pairing?.id == link.streamID else { return }
+    if !link.active && link.desired { link.disconnect() }
+    if !link.active {
+      link.code = ""
+      link.status = ""
+      if let unsaved { forget(unsaved) }
+    }
+    unsaved = nil
+    pairing = nil
+    nextPair()
+  }
+
+  func nextPair() {
+    objectWillChange.send()
+    guard pairing == nil, !Link.pairingBusy, !pending.isEmpty else { return }
+    let next = pending.removeFirst()
+    pair(next.computer, saved: next.saved)
+  }
+
+  func changed(_ link: Link) {
+    objectWillChange.send()
+    if link.active {
+      if order.isEmpty { focus(link) } else { order.insert(link, at: 0) }
+      let delay = pairing?.id == link.streamID ? 0.6 : 0
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        guard link.active else { return }
+        link.finishingPair = false
+        self?.open?(id: "stream", value: link.streamID)
+      }
+    } else {
+      let wasFront = front === link
+      order.removeAll { $0 === link }
+      if wasFront {
+        lastWindow = nil
+        share(from: link)
+      }
+    }
+  }
+
+  func focus(_ picture: Link, window: NSWindow? = nil) {
+    let link = picture.primary
+    guard link.active, link.sessions === self else { return }
+    lastWindow = window
+    let old = front
+    guard old !== link else { return }
+    order.removeAll { $0 === link }
+    order.append(link)
+    share(from: old)
+  }
+
+  private func share(from previous: Link?) {
+    previous?.audio.inFront(false)
+    live_clipboard_front(front?.clipboardWindow ?? 0)
+    front?.audio.inFront(true)
+  }
+
+  func target(_ key: Link?, list: Bool) -> Link? {
+    if let key, key.active, key.primary.active, key.primary.sessions === self { return key }
+    return list && order.count == 1 ? front : nil
+  }
+  var menu: Link? {
+    let window = NSApp.keyWindow
+    return target(FullPanel.link(window), list: window?.identifier?.rawValue.hasPrefix("viewer") == true)
+  }
+  func showMenu() {
+    guard let link = menu else { return }
+    link.surface?.window?.makeKeyAndOrderFront(nil)
+    link.toggleControls.send()
+  }
+  func end() { menu?.primary.disconnect() }
+}
+
 extension NSEvent {
   var localWindowShortcut: Bool {
     modifierFlags.contains(.command) && ([12, 13, 46, 4, 43].contains(keyCode) ||
@@ -551,7 +730,7 @@ extension Surface {
     move(e)
     dragged = e
     let outside = !locked && buttons == [0] && !bounds.contains(convert(e.locationInWindow, from: nil))
-    if outside && !askedDrag { link.dragOut() }
+    if outside && !askedDrag && link.beside == nil { link.dragOut() }
     askedDrag = outside
   }
   /// The host ended its drag of these files. Go on with one of this Mac's own.
@@ -604,12 +783,14 @@ extension Surface {
   // Files dropped on the picture are pasted there, after a click where they fell.
   override func draggingEntered(_ d: NSDraggingInfo) -> NSDragOperation { draggingUpdated(d) }
   override func draggingUpdated(_ d: NSDraggingInfo) -> NSDragOperation {
-    link.controlling && !locked && buttons.isEmpty && d.draggingSource as? Surface !== self && position(convert(d.draggingLocation, from: nil)) ? .copy : []
+    link.beside == nil && link.controlling && !locked && buttons.isEmpty && d.draggingSource as? Surface !== self && position(convert(d.draggingLocation, from: nil)) ? .copy : []
   }
   override func performDragOperation(_ d: NSDraggingInfo) -> Bool {
     let only: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
     let files = d.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: only) as? [URL] ?? []
     guard !files.isEmpty, draggingUpdated(d) == .copy else { return false }
+    window?.makeKeyAndOrderFront(nil)
+    link.primary.sessions?.focus(link, window: window)
     press(0)
     press(0, down: false)
     link.drop(files)
@@ -725,7 +906,6 @@ struct SessionView: View {
     .navigationSubtitle(link.linkState == .streaming && link.stats.rtt > 0
       ? "\(link.linkState.name) · " + T("\(Int(link.stats.rtt.rounded())) ms") : link.linkState.name)
     .onChange(of: active) {
-      link.pauseControllers(!active)
       // Another window or app in front: nothing stays held on the host.
       if !active { link.surface?.cancelInput() }
     }
@@ -734,11 +914,12 @@ struct SessionView: View {
     .onChange(of: link.active, initial: true) {
       guard !link.active else { return }
       let window = link.surface?.window
-      if link.beside == nil { dismiss(id: "stream") }
+      if link.beside == nil { dismiss(id: "stream", value: link.streamID) }
       // dismissWindow can miss while a sheet is closing; close it directly too.
-      DispatchQueue.main.async { window?.close() }
+      DispatchQueue.main.async {
+        if !link.active, let window, FullPanel.link(window) === link { window.close() }
+      }
     }
-    .onDisappear { if link.active && !FullPanel.restyling && !link.changingKind { link.disconnect() } }
     .background { if link.beside == nil { WindowMemory(link: link) } }
   }
 }
@@ -761,12 +942,13 @@ struct BesideView: View {
     }
     .navigationTitle("\(first.hostName), \(monitor.name)")
     .onAppear {
-      if link.active { return }  // Only the window's frame changed: FullPanel.
+      guard first.active else { return close() }
+      if link.active || link.desired { return }  // Only the window's frame changed: FullPanel.
       first.shownBeside.insert(monitor.id)
       link.start(monitor, beside: first, CGSize(width: 1280, height: 800), density)
     }
     .onDisappear {
-      if FullPanel.restyling || link.changingKind { return }
+      if FullPanel.restyling(link) || link.changingKind { return }
       first.shownBeside.remove(monitor.id)
       link.disconnect()
     }
@@ -777,7 +959,7 @@ struct BesideView: View {
   }
   private func close() {
     link.disconnect()
-    dismissWindow(id: "beside", value: monitor)
+    dismissWindow(id: "beside", value: BesideWindow(computer: first.streamID, monitor: monitor))
   }
 }
 
@@ -798,7 +980,8 @@ extension NSWindow {
   static let turned = Notification.Name("laminar.fullPanel")
   /// macOS takes the content out of the window for a moment then. To SwiftUI it
   /// disappears, which otherwise ends the session.
-  private(set) static var restyling = false
+  private static let restyling = NSHashTable<Link>.weakObjects()
+  static func restyling(_ link: Link) -> Bool { restyling.contains(link) }
   private static var all: [ObjectIdentifier: FullPanel] = [:]
   private static let links = NSMapTable<NSWindow, Link>.weakToWeakObjects()
   private static let changing = NSHashTable<NSWindow>.weakObjects()
@@ -808,6 +991,7 @@ extension NSWindow {
   private weak var window: NSWindow?
   private let before: (style: NSWindow.StyleMask, frame: NSRect, shadow: Bool, colour: NSColor?)
 
+  static func link(_ window: NSWindow?) -> Link? { window.flatMap { links.object(forKey: $0) } }
   static func has(_ window: NSWindow?) -> Bool { window.map { all[ObjectIdentifier($0)]?.window === $0 } ?? false }
   /// The points beside the camera, 0 on a display without one.
   static func strip(_ screen: NSScreen?) -> CGFloat {
@@ -821,7 +1005,14 @@ extension NSWindow {
   /// button does, gets this one.
   static func take(_ window: NSWindow, _ link: Link?) {
     links.setObject(link, forKey: window)
-    if let link { link.strip = has(window) ? strip(window.screen) : 0 }
+    if window.isKeyWindow, let link, link.active {
+      link.primary.sessions?.focus(link, window: window)
+      link.pauseControllers(false)
+    }
+    if let link {
+      let top = has(window) ? strip(window.screen) : 0
+      if link.strip != top { link.strip = top }
+    }
     if !watching { watching = true; watch() }
     let kind: AnyClass = window.classForCoder  // not the one that observing it puts before its own
     guard known.insert(ObjectIdentifier(kind)).inserted else { return }
@@ -946,9 +1137,14 @@ extension NSWindow {
   /// A new style takes the keys away from the picture, and can move the window.
   private func restyle(_ window: NSWindow, _ style: NSWindow.StyleMask, _ frame: NSRect) {
     let (keys, first) = (window.isKeyWindow, window.firstResponder)
-    Self.restyling = true
-    DispatchQueue.main.async { Self.restyling = false }
+    if let link = Self.link(window) {
+      Self.restyling.add(link)
+      DispatchQueue.main.async { Self.restyling.remove(link) }
+    }
     window.styleMask = style
+    window.isExcludedFromWindowsMenu = false
+    window.collectionBehavior.remove(.ignoresCycle)
+    window.collectionBehavior.insert(.participatesInCycle)
     window.setFrame(frame, display: true)
     if keys { window.makeKey() }
     if let first, first !== window { window.makeFirstResponder(first) }
@@ -965,6 +1161,11 @@ extension NSWindow {
   /// The bars stay away even with the menu or a dialog open. Command-Tab
   /// goes to the computer only while the picture takes the keys.
   static func bars(resigning: Surface? = nil) {
+    // Even during a Space transition the previous window must stop polling.
+    if let keys, keys.surface?.window !== NSApp.keyWindow {
+      keys.stop()
+      Self.keys = nil
+    }
     // AppKit sets the presentation options itself between will and did.
     guard changing.anyObject == nil else { return }
     let key = NSApp.keyWindow
@@ -1022,8 +1223,19 @@ extension NSWindow {
     on(NSWindow.willExitFullScreenNotification) { if let w = $0 { changing.add(w) } }
     on(NSWindow.didEnterFullScreenNotification) { if let w = $0 { finished(w) } }
     on(NSWindow.didExitFullScreenNotification) { if let w = $0 { finished(w) } }
-    on(NSWindow.didBecomeKeyNotification) { _ in bars() }
-    on(NSWindow.didResignKeyNotification) { _ in DispatchQueue.main.async { bars() } }
+    on(NSWindow.didBecomeKeyNotification) { w in
+      if let link = link(w) {
+        link.pauseControllers(false)
+        link.primary.sessions?.focus(link, window: w)
+        link.primary.sessions?.objectWillChange.send()
+      }
+      bars()
+    }
+    on(NSWindow.didResignKeyNotification) { w in
+      link(w)?.pauseControllers(true)
+      let sessions = link(w)?.primary.sessions
+      DispatchQueue.main.async { sessions?.objectWillChange.send(); bars() }
+    }
     on(NSWindow.willBeginSheetNotification) { _ in DispatchQueue.main.async { bars() } }
     on(NSWindow.didEndSheetNotification) { _ in DispatchQueue.main.async { bars() } }
     // SwiftUI opens the same window for the next session, so it gets its frame back.
@@ -1031,6 +1243,8 @@ extension NSWindow {
       guard let w else { return }
       if let link = links.object(forKey: w) {
         link.changingKind = false
+        if link.active && link.surface?.window === w { link.disconnect() }
+        links.removeObject(forKey: w)
         if !changing.contains(w), w.styleMask.contains(.fullScreen) { titleBar(w, hidden: false) }
       }
       changing.remove(w)
@@ -1121,7 +1335,7 @@ private struct WindowMemory: NSViewRepresentable {
     deinit { watching.forEach(NotificationCenter.default.removeObserver) }
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
-      if FullPanel.restyling { return }  // Out and into the same window at once.
+      if FullPanel.restyling(link) { return }  // Out and into the same window at once.
       watching.forEach(NotificationCenter.default.removeObserver)
       watching = []
       began = nil
@@ -1129,7 +1343,14 @@ private struct WindowMemory: NSViewRepresentable {
       on(NSWindow.willCloseNotification, window) { $0.closing = true }
       on(NSWindow.willEnterFullScreenNotification, window) { $0.began = Date() }
       on(NSWindow.willExitFullScreenNotification, window) { $0.began = Date() }
-      on(NSWindow.didEnterFullScreenNotification, window) { $0.began = nil; $0.restoring = false; $0.remember() }
+      on(NSWindow.didEnterFullScreenNotification, window) { w in
+        w.began = nil
+        // The last session's Space, on its way out, gives the keyboard to the list.
+        if w.restoring, NSApp.isActive, let list = NSApp.keyWindow, list.attachedSheet == nil,
+           list.identifier?.rawValue.hasPrefix("viewer") == true { w.window?.makeKey() }
+        w.restoring = false
+        w.remember()
+      }
       on(NSWindow.didExitFullScreenNotification, window) { $0.began = nil; $0.remember(left: true) }
       on(FullPanel.turned, window) { w in
         if w.window?.isFull == true { w.restoring = false }
@@ -1150,9 +1371,10 @@ private struct WindowMemory: NSViewRepresentable {
     }
     private func restore() {
       guard let window, link.active, let computer = link.selected else { return }
+      if FullPanel.link(window) !== link { FullPanel.take(window, link) }
       session += 1
       restoring = true
-      if let frame = computer.frame, computer.fullScreen != true {
+      if let frame = computer.frame, !window.isFull {
         let r = NSRectFromString(frame)
         // Only onto a screen that is still there.
         if r.width >= 680, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(r) }) {

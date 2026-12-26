@@ -269,7 +269,11 @@ struct State {
     mine: VecDeque<Arc<Mine>>,
     /// The one that is still on this side's clipboard.
     copy: Option<u32>,
+    /// Only the viewer in front announces automatic copies.
+    front: bool,
     unsent: Option<u32>,
+    /// A drop into a background window borrows unsent until it is acknowledged.
+    after_paste: bool,
     /// The offer whose text is on its way, and how far.
     text: Option<(Arc<Mine>, usize)>,
     arriving: Option<(u32, Offer, Vec<u8>)>,
@@ -278,6 +282,8 @@ struct State {
     /// the same one is taken for it.
     passed: Option<(u64, u64)>,
     news: Option<News>,
+    #[cfg(target_os = "macos")]
+    board: Option<mac::Watch>,
     /// Viewer: the offer that the host is to paste, to be said after the
     /// click before it.
     press: Option<u32>,
@@ -310,10 +316,14 @@ struct State {
     /// The files are offered, and the drag here is to end.
     ending: bool,
 }
-#[derive(Default)]
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+}
+impl Default for Shared {
+    fn default() -> Self {
+        Self { state: Mutex::new(State { front: true, ..State::default() }), changed: Condvar::new() }
+    }
 }
 #[derive(Clone, Default)]
 pub struct Clip(Arc<Shared>);
@@ -390,6 +400,7 @@ impl State {
         (self.press, self.due, self.given) = (None, None, None);
         (self.ahead, self.wanted) = (None, None);
         (self.pasting, self.ends) = (false, None);
+        self.after_paste = false;
         (self.ask, self.dragged, self.held, self.asked) = (None, None, None, None);
         self.ending = false;
         self.mine.retain(|m| !m.paste);
@@ -403,6 +414,20 @@ impl State {
         if self.theirs.take().is_some_and(|t| t.image.is_some() || t.count > 0) {
             self.news = Some(News::Gone);
         }
+    }
+    fn forget_copy(&mut self, keep_drop: bool) {
+        if !keep_drop || self.unsent == self.copy {
+            self.unsent = None;
+        }
+        self.after_paste = false;
+        self.copy = None;
+    }
+    fn news(&mut self, keep_drop: bool) -> Option<News> {
+        let news = self.news.take();
+        if matches!(news, Some(News::Copied(_))) {
+            self.forget_copy(keep_drop || !self.front);
+        }
+        news
     }
     fn arrived(&mut self) {
         let Some((id, offer, text)) = self.arriving.take() else { return };
@@ -427,6 +452,10 @@ impl State {
         };
         self.theirs = Some(theirs.clone());
         (self.news, self.wanted) = (Some(News::Copied(theirs)), None);
+        #[cfg(target_os = "macos")]
+        if let Some(board) = &mut self.board {
+            board.copied();
+        }
     }
 }
 
@@ -446,6 +475,9 @@ fn checked(mut list: Vec<Entry>) -> Result<Vec<Entry>> {
 impl Clip {
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn front(&self, front: bool) {
+        self.state().front = front;
     }
 
     // For the platform.
@@ -474,14 +506,17 @@ impl Clip {
         page: Option<Vec<Entry>>,
         session: Option<u32>,
     ) -> Option<u32> {
+        let s = self.state();
+        if session.is_some_and(|id| s.open.is_none() || s.session != id) {
+            return None;
+        }
+        Self::offer_locked(s, c, paste, page)
+    }
+    fn offer_locked(mut s: MutexGuard<'_, State>, c: Copied, paste: bool, page: Option<Vec<Entry>>) -> Option<u32> {
         // With files, text is only their names here and an image their icon.
         let alone = c.files.is_empty();
         let text = c.text.filter(|t| alone && !t.is_empty() && t.len() <= TEXT_LIMIT);
         let image = c.image.filter(|i| alone && !i.is_empty() && i.len() <= IMAGE_LIMIT);
-        let mut s = self.state();
-        if session.is_some_and(|id| s.open.is_none() || s.session != id) {
-            return None;
-        }
         if !paste {
             // A drop still to be pasted here must not become this instead.
             (s.given, s.wanted) = (None, None);
@@ -493,24 +528,34 @@ impl Clip {
             && uptime() < until
             && !paste
         {
+            // This text replaced whatever was waiting for the window to come forward.
+            if !s.front {
+                s.forget_copy(true);
+            }
             return None;
         }
         if paste && s.open.is_none() {
             return None;
         }
-        if !paste {
+        let keep_drop = !s.front && s.pasting && !paste;
+        if paste {
+            s.after_paste |= !s.front && s.unsent.is_some() && s.unsent == s.copy;
+        } else {
             s.copy = None;
+            s.after_paste = false;
         }
         // Nothing of an older copy stays here, but its files may still be read.
         let (copy, mut older) = (s.copy, 0);
         s.mine.retain(|m| {
             older += usize::from(!m.files.is_empty());
-            Some(m.id) == copy || !m.files.is_empty() && older <= 3
+            Some(m.id) == copy || keep_drop && m.paste || !m.files.is_empty() && older <= 3
         });
-        (s.unsent, s.text, s.press) = (None, None, None);
+        if !keep_drop {
+            (s.unsent, s.text, s.press) = (None, None, None);
+        }
         if text.is_none() && image.is_none() && c.files.is_empty() {
             // What is here now is private, so not even the last one is offered.
-            s.mine.clear();
+            s.mine.retain(|m| keep_drop && m.paste);
             return None;
         }
         let id = s.number();
@@ -525,7 +570,11 @@ impl Clip {
                 l.into_iter().map(|e| (PathBuf::new(), e)).collect::<Vec<_>>().into()
             }),
         }));
-        s.unsent = Some(id);
+        if keep_drop {
+            s.after_paste = true;
+        } else {
+            s.unsent = Some(id);
+        }
         *(if paste { &mut s.press } else { &mut s.copy }) = Some(id);
         if paste {
             (s.pasting, s.ends) = (true, None);
@@ -594,12 +643,7 @@ impl Clip {
         Keys::Wait
     }
     fn news(&self) -> Option<News> {
-        let mut s = self.state();
-        let news = s.news.take();
-        if matches!(news, Some(News::Copied(_))) {
-            (s.unsent, s.copy) = (None, None);
-        }
-        news
+        self.state().news(false)
     }
     /// Files that were copied there last, for a viewer whose clipboard can't
     /// promise them: it offers to save them.
@@ -853,6 +897,14 @@ impl Clip {
             s.session = s.session.wrapping_add(1);
             s.unsent = s.copy.filter(|_| !host);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(board) = &mut s.board {
+            // A window gets the current pasteboard only when it is in front.
+            board.open(open);
+            if open {
+                (s.copy, s.unsent, s.passed) = (None, None, None);
+            }
+        }
         drop(s);
         self.0.changed.notify_all();
     }
@@ -862,7 +914,8 @@ impl Clip {
         if s.open.is_none() {
             return Ok(None);
         }
-        if s.unsent.is_some() {
+        // A drop or explicit paste belongs to this window even when it is behind.
+        if s.unsent.is_some() && (s.front || s.unsent != s.copy) {
             s.announce()?;
         }
         if let Some(m) = s.out.pop_front() {
@@ -1317,6 +1370,9 @@ impl super::Live {
         }
         if s.ends.is_some_and(|ends| self.pipe.there >= ends) {
             (s.pasting, s.ends) = (false, None);
+            if std::mem::take(&mut s.after_paste) {
+                s.unsent = s.copy;
+            }
         }
         drop(s);
         // At once, so that none takes a picture's place in the pacer.
@@ -1492,7 +1548,7 @@ mod x11;
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
 #[cfg(target_os = "macos")]
-mod mac;
+pub(crate) mod mac;
 #[cfg(windows)]
 mod windows;
 

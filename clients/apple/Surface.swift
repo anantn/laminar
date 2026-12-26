@@ -280,6 +280,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   #else
   let pointer = NSImageView(frame: CGRect(x: 0, y: 0, width: 12, height: 12))
   #endif
+  #if !os(macOS)
   /// Nothing with session logs off, and never more than 64 MB and a launch's rows.
   static var file: FileHandle { live_logs(-1) == 1 ? rows : .nullDevice }
   private static let rows: FileHandle = {
@@ -292,6 +293,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
     _ = try? f.seekToEnd()
     return f
   }()
+  #endif
   init(_ link: Link) {
     self.link = link
     revision = link.revision
@@ -707,7 +709,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
       let file = Self.file
       #endif
       #if os(macOS)
-      let outbox = Self.file
+      let outbox = live_logs(-1) == 1 ? link.shown?.outbox : nil
       #endif
       let presentations = link.presentations
       presentations.enter()
@@ -743,7 +745,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
           try? file.write(contentsOf: Data((line + timing + "\n").utf8))
           #if os(macOS)
           // What goes to the host has the 17 columns that core/live/src/batch.rs packs.
-          try? outbox.write(contentsOf: Data((line + "\n").utf8))
+          try? outbox?.write(contentsOf: Data((line + "\n").utf8))
           #endif
         }
       #endif

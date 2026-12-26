@@ -2,6 +2,35 @@ use super::*;
 use crate::clip::tests::*;
 use std::time::Instant;
 
+#[test]
+fn shared_keeps_text_without_a_promise_or_an_echo() {
+    let name = format!("in.kix.laminar.shared.{}", std::process::id());
+    let mut board = Board::new(Some(&name));
+    let pasteboard = board.board();
+    let clip = Clip::default();
+    clip.open(1, true, true);
+    let theirs = Theirs { id: 1, text: Some("shared".into()), image: None, files: vec![], count: 0, session: 1 };
+    board.give(&clip, 0, theirs.clone());
+    let count = pasteboard.changeCount();
+    assert!(board.given.is_none() && board.from.is_none());
+    assert_eq!(clip.state().given, Some(1));
+    board.look(&clip);
+    assert_eq!(clip.message(100).unwrap(), None);
+    board.gone();
+    assert_eq!(pasteboard.changeCount(), count);
+    let string = unsafe { NSPasteboardTypeString };
+    assert_eq!(pasteboard.stringForType(string).unwrap().to_string(), "shared");
+
+    board.give(&clip, 0, Theirs { image: Some(100), ..theirs });
+    assert!(board.given.is_some());
+    board.gone();
+    assert_eq!(pasteboard.stringForType(string).unwrap().to_string(), "shared");
+    assert!(board.given.is_none());
+    board.look(&clip);
+    assert_eq!(clip.message(100).unwrap(), None);
+    unsafe { let _: () = msg_send![&pasteboard, releaseGlobally]; }
+}
+
 /// A named pasteboard is nobody's clipboard, and reading one asks nobody.
 #[test]
 fn programs_copy_and_paste() {

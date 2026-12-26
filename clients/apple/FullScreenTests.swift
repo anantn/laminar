@@ -4,7 +4,8 @@
 import SwiftUI
 
 @MainActor enum Trial {
-  static let link = Link()
+  static let sessions = Sessions()
+  static var link: Link { sessions.link(saved.id) }
   static let part = ProcessInfo.processInfo.environment["PART"] ?? "all"
   static let initial: FullScreenStyle = ProcessInfo.processInfo.environment["KIND"] == "space" ? .macOS : .borderless
   static var kind: FullScreenStyle { saved.fullScreenStyle ?? .borderless }
@@ -59,7 +60,7 @@ import SwiftUI
     let shape = wanted || window?.isFull == false && link.strip == 0 &&
       window?.styleMask.contains([.titled, .closable, .resizable]) == true && window?.standardWindowButton(.closeButton)?.isHidden == false
     let ok = came != nil && window != nil && full == wanted && (saved.fullScreen == true) == wanted && keys && shape
-    if !ok { say("frame \(window?.frame ?? .zero) picture \(picture ?? .zero) screen \(window?.screen?.frame ?? .zero) strip \(link.strip) style \(window?.styleMask.rawValue ?? 0) keys \(keys) first \(String(describing: window?.firstResponder))") }
+    if !ok { say("frame \(window?.frame ?? .zero) picture \(picture ?? .zero) screen \(window?.screen?.frame ?? .zero) strip \(link.strip) style \(window?.styleMask.rawValue ?? 0) keys \(keys) key window \(NSApp.keyWindow?.identifier?.rawValue ?? "none"), app in front \(NSApp.isActive), first \(String(describing: window?.firstResponder))") }
     if !ok { failed += 1 }
     say("\(ok ? "passed" : "FAILED"): \(what): \(window == nil ? "no window" : full ? "full screen" : "a window")\(came.map { String(format: " after %.1f s", $0) } ?? ""), saved \(saved.fullScreen == true ? "full screen" : "a window")")
   }
@@ -235,6 +236,78 @@ import SwiftUI
     }
     finish()
   }
+  static func computers() async {
+    let first = sessions.link("a"), second = sessions.link("b")
+    func start(_ link: Link, _ style: FullScreenStyle) {
+      link.selected = Computer(id: link.streamID, address: link.streamID,
+        name: link === first ? "Workshop" : "Office PC", pinID: link.streamID, fullScreenStyle: style.saved)
+      link.mirror = true
+      link.desired = true
+      link.controlling = true
+      link.physicalKeys = true
+      link.remoteMac = true
+      link.active = true
+    }
+    func checkKeys(_ link: Link) async {
+      guard let window = link.surface?.window, let surface = link.surface else { return expect("a picture", false) }
+      window.makeKeyAndOrderFront(nil)
+      await wait(1.5)
+      expect("keys for \(link.hostName)", window.isKeyWindow && sessions.front === link && sessions.menu === link &&
+        FullPanel.keys?.surface === surface && takesShortcuts && !window.isExcludedFromWindowsMenu)
+      nonisolated(unsafe) var sent: [UInt32] = []
+      Link.sent = { if $0.key == 48 { sent.append(UInt32($0.kind)) } }
+      FullPanel.keys?.modifiers(.command)
+      FullPanel.keys?.changed(48, true)
+      FullPanel.keys?.changed(48, false)
+      FullPanel.keys?.modifiers([])
+      Link.sent = nil
+      expect("Command-Tab went to the picture once", sent == [11, 12])
+      for i in 0..<4 {
+        surface.flagsChanged(with: NSEvent.keyEvent(with: .flagsChanged, location: .zero,
+          modifierFlags: i.isMultiple(of: 2) ? .command : [], timestamp: 10 + Double(i) * 0.05,
+          windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+          isARepeat: false, keyCode: 55)!)
+      }
+      await wait(0.5)
+      expect("Command twice gave the keys back", link.controlsOpen && FullPanel.keys == nil && !takesShortcuts)
+      if link.controlsOpen { link.toggleControls.send(); await wait(0.5) }
+    }
+    for display in NSScreen.screens.prefix(2) {
+      for style in FullScreenStyle.allCases {
+        start(first, style)
+        await wait(1.5)
+        start(second, style)
+        await wait(1.5)
+        guard let a = first.surface?.window, let b = second.surface?.window, a !== b else {
+          expect("two windows", false); finish()
+        }
+        expect("two stream identifiers", [a,b].allSatisfy { $0.identifier?.rawValue.hasPrefix("stream") == true })
+        for (w, screen) in [(a, NSScreen.screens[0]), (b, display)] {
+          w.setFrame(NSRect(x: screen.visibleFrame.minX + 10, y: screen.visibleFrame.minY + 10, width: 800, height: 500), display: true)
+          w.makeKeyAndOrderFront(nil); await wait(0.5)
+          w.turnFullScreen(); await wait(2)
+          expect("full screen in \(style) on \(screen.frame)", w.screen == screen && w.isFull &&
+            w.styleMask.contains(.fullScreen) == (style == .macOS))
+        }
+        await checkKeys(second)
+        await checkKeys(first)
+        let other: FullScreenStyle = style == .macOS ? .borderless : .macOS
+        first.setFullScreenStyle(other); await wait(3)
+        expect("only Workshop changed style", a.isFull && b.isFull && first.fullScreenStyle == other &&
+          second.fullScreenStyle == style && FullPanel.has(a) == (other == .borderless) &&
+          FullPanel.has(b) == (style == .borderless))
+        a.close(); await wait(2)
+        expect("closed Workshop, Office PC stayed", !first.active && second.active && b.isVisible && sessions.front === second)
+        start(first, style); await wait(2)
+        b.makeKeyAndOrderFront(nil); await wait(1.5)
+        sessions.end(); await wait(2)
+        expect("End session ended Office PC", first.active && !second.active && sessions.front === first && !b.isVisible)
+        first.disconnect(); await wait(1.5)
+      }
+    }
+    finish()
+  }
+
   static func finish() -> Never { say(failed == 0 ? "ALL PASSED" : "\(failed) FAILED"); exit(failed == 0 ? 0 : 1) }
 
   static func run() async {
@@ -244,6 +317,7 @@ import SwiftUI
     case "start": // the last run quit in full screen, or was ended by an update
       expect("kept the style after quitting", kind == initial)
       connect(); await check("the app started anew", full: true); finish()
+    case "computers": await computers()
     case "displays": await displays()
     case "keys": await keys()
     case "changes": await changes()
@@ -284,21 +358,21 @@ import SwiftUI
 }
 
 @main struct FullScreenTrial: App {
-  @ObservedObject private var link = Trial.link
+  @ObservedObject private var sessions = Trial.sessions
   init() { LastWindow.watch(); setvbuf(stdout, nil, _IONBF, 0) }
   // The scenes as in Viewer (Client.swift).
   var body: some Scene {
-    Window("Laminar", id: "viewer") { List(link: link) }.defaultSize(width: 860, height: 620)
-    Window("Laminar", id: "stream") { SessionView(link: link) }
+    Window("Laminar", id: "viewer") { List() }.defaultSize(width: 860, height: 620)
+    WindowGroup("Laminar", id: "stream", for: String.self) { id in
+      if let id = id.wrappedValue, let link = sessions.existing(id) { SessionView(link: link).id(ObjectIdentifier(link)) }
+    }
       .defaultLaunchBehavior(.suppressed).restorationBehavior(.disabled).commandsRemoved().defaultSize(width: 1280, height: 800)
   }
   private struct List: View {
-    @ObservedObject var link: Link
     @Environment(\.openWindow) private var open
     var body: some View {
       Text(verbatim: "Computers").frame(minWidth: 680, minHeight: 460)
-        .task(id: link.active) { if link.active { open(id: "stream") } }
-        .task { await Trial.run() }
+        .task { Trial.sessions.open = open; await Trial.run() }
     }
   }
 }

@@ -833,9 +833,30 @@ struct ComputerEditor: View {
   }
 }
 
+private struct Subline: View {
+  let text: String, live: Bool
+  /// Increased on the selection's blue, where teal can't be read.
+  @Environment(\.backgroundProminence) private var on
+  var body: some View {
+    Text(text).font(.subheadline).foregroundStyle(live && on != .increased ? Color.live : .secondary)
+  }
+}
+
 struct ComputerList: View {
   @ObservedObject var computers: Computers
+  #if os(macOS)
+  @ObservedObject var sessions: Sessions
+  private var link: Link { selected.map(connection) ?? sessions.idle }
+  private func connection(_ computer: Computer) -> Link { sessions.existing(computer.id) ?? sessions.idle }
+  private func unavailable(_ computer: Computer) -> Bool {
+    let link = connection(computer)
+    if link.active || link.waking != nil { return false }
+    return link.desired || link.status == T("Forgetting…") || sessions.pairing?.id == computer.id
+      || !computer.paired && (sessions.pairing != nil || Link.pairingBusy)
+  }
+  #else
   @ObservedObject var link: Link
+  #endif
   @Binding var size: Int
   @Binding var scale: Int
   let connect: (Computer, String, ConnectionChoice) -> Void
@@ -879,7 +900,15 @@ struct ComputerList: View {
   /// File › Add computer… (⌘N) does what "By address…" does in the list.
   static let addComputer = Notification.Name("add computer")
   #endif
-  private var busy: Bool { link.status == T("Connecting…") || link.status == T("Forgetting…") }
+  private func busy(_ link: Link) -> Bool { link.status == T("Connecting…") || link.status == T("Forgetting…") }
+  private var busy: Bool { busy(link) }
+  private var signInCheck: String {
+    #if os(macOS)
+    (link.selected?.id ?? "") + "\0" + link.status
+    #else
+    link.status
+    #endif
+  }
   private var selected: Computer? {
     let rows = computers.rows
     return rows.first { $0.id == selection } ?? recent ?? rows.first
@@ -889,25 +918,41 @@ struct ComputerList: View {
   private var recent: Computer? {
     computers.rows.filter { $0.paired && $0.lastConnected != nil }.max { $0.lastConnected! < $1.lastConnected! }
   }
-  // Connect is instant: a paired computer connects with its own saved options.
+  #if !os(macOS)
   private func openPairRequest() {
     guard let computer = link.pairRequest else { return }
     link.pairRequest = nil
     // The Lost sheet is still going away: a sheet shown now is dropped.
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { editor = Editor(computer: computer, pair: true) }
   }
+  #endif
+  // Connect is instant: a paired computer connects with its own saved options.
   private func choose(_ computer: Computer) {
+    #if os(macOS)
+    guard !unavailable(computer) else { return }
+    if connection(computer).active { open(id: "stream", value: computer.id); return }
+    let link = computer.paired ? sessions.link(computer.id) : connection(computer)
+    #endif
     if link.waking != nil { link.stopWaking(); return }
     link.status = ""
     link.busyElsewhere = false
     link.mustPair = false
     link.forgotten = false
     if computer.paired { connect(computer, "", computer.defaults) }
-    else { editor = Editor(computer: computer, pair: true) }
+    else {
+      #if os(macOS)
+      sessions.pair(computer, saved: computers.saved.contains { $0.id == computer.id })
+      #else
+      editor = Editor(computer: computer, pair: true)
+      #endif
+    }
   }
   private func add() { editor = Editor(computer: Computer(id: "", address: ""), pair: false) }
   private func state(_ computer: Computer) -> LinkState {
-    if link.selected?.id == computer.id && (link.active || busy || link.waking != nil) { return link.linkState }
+    #if os(macOS)
+    let link = connection(computer)
+    #endif
+    if link.selected?.id == computer.id && (link.active || busy(link) || link.waking != nil) { return link.linkState }
     return computers.availability(computer)
   }
   private func subline(_ computer: Computer, _ state: LinkState) -> String {
@@ -918,17 +963,39 @@ struct ComputerList: View {
     if state == .unknown, let date = computer.lastConnected {
       return T("Seen \(date.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)))")
     }
+    #if os(macOS)
+    let link = connection(computer)
+    #endif
     let ms = state == .ready ? computers.probeMS[computer.destination]
       : state == .streaming && link.stats.rtt > 0 ? Int(link.stats.rtt.rounded()) : nil
     return state.name + (ms.map { " · " + T("\($0) ms") } ?? "")
   }
   @ViewBuilder private func actions(_ computer: Computer, connect: Bool = true) -> some View {
     if let saved = computers.saved.first(where: { $0.id == computer.id }) {
+      #if os(macOS)
+      let link = connection(computer)
+      if connect {
+        Button(link.active ? T("Show stream") : link.waking != nil ? T("Stop") : computer.paired ? T("Connect") : T("Pair…")) {
+          choose(computer)
+        }.disabled(unavailable(computer))
+      }
+      Group {
+        Button(T("Edit…")) { editor = Editor(computer: saved, pair: false) }
+        Divider()
+        Button(T("Forget…"), role: .destructive) { removal = saved }
+      }.disabled(link.desired || link.active || unavailable(computer))
+      #else
       if connect { Button(T("Connect")) { choose(saved) }.disabled(busy || link.active) }
       Button(T("Edit…")) { editor = Editor(computer: saved, pair: false) }
       Divider()
       Button(T("Forget…"), role: .destructive) { removal = saved }
-    } else { Button(T("Pair…")) { choose(computer) } }
+      #endif
+    } else {
+      Button(T("Pair…")) { choose(computer) }
+        #if os(macOS)
+        .disabled(unavailable(computer))
+        #endif
+    }
   }
   @ViewBuilder private func row(_ computer: Computer) -> some View {
     let st = state(computer)
@@ -936,12 +1003,15 @@ struct ComputerList: View {
       DeviceIcon(computer: computer, state: st, size: rowMark)
       VStack(alignment: .leading, spacing: 1) {
         Text(computer.title).foregroundStyle(.primary)
-        Text(subline(computer, st)).font(.subheadline).foregroundStyle(st == .streaming ? Color.live : .secondary)
+        Subline(text: subline(computer, st), live: st == .streaming)
       }.lineLimit(1)
       Spacer(minLength: 0)
       #if !os(tvOS)
       if !computer.paired {
         Button(T("Pair")) { choose(computer) }.buttonStyle(.bordered).controlSize(.small)
+          #if os(macOS)
+          .disabled(unavailable(computer))
+          #endif
       }
       #endif
     }.contentShape(Rectangle())
@@ -977,8 +1047,17 @@ struct ComputerList: View {
       .sheet(item: $editor) { item in
         #if !os(tvOS)
         if item.pair {
+          #if os(macOS)
+          let link = sessions.link(item.computer.id)
+          #endif
           PairSheet(computer: item.computer, link: link, address: add) { connect(item.computer, $0, item.computer.defaults) }
-            .interactiveDismissDisabled(busy || link.active).presentationDetents([.medium])
+            .interactiveDismissDisabled(busy(link) || link.active).presentationDetents([.medium])
+            #if os(macOS)
+            .onReceive(link.$finishingPair) { finishing in
+              if link.active && !finishing { selection = item.computer.id; editor = nil }
+            }
+            .onDisappear { sessions.closedPair(link) }
+            #endif
         } else { edit(item) }
         #else
         edit(item)
@@ -990,31 +1069,54 @@ struct ComputerList: View {
       #if os(iOS)
       .sheet(isPresented: $scanning) { ScanPage(letting: Letting(computers.rows)) }
       #endif
+      #if !os(macOS)
       .onChange(of: editor?.id) {
         if !busy { link.code = ""; link.status = "" }
       }
+      #endif
       .confirmationDialog(T("Forget \(removal?.title ?? "")?"),
         isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
         titleVisibility: .visible, presenting: removal
       ) { computer in
-        Button(T("Forget"), role: .destructive) { link.forget(computer.id) { computers.forget(computer) } }
+        Button(T("Forget"), role: .destructive) {
+          #if os(macOS)
+          let link = sessions.link(computer.id)
+          guard !link.active, !link.desired else { return }
+          link.forget(computer.id) { sessions.forget(computer.id); computers.forget(computer) }
+          #else
+          link.forget(computer.id) { computers.forget(computer) }
+          #endif
+        }
       } message: { computer in
         Text(T("You’ll have to pair again to connect."))
       }
+      #if os(macOS)
+      .task(id: sessions.pairing?.id) {
+        guard let computer = sessions.pairing else { return }
+        // Another sheet (including a child page's) may still be going away.
+        while editor != nil || inviting || removal != nil ||
+          NSApp.windows.contains(where: { $0.identifier?.rawValue.hasPrefix("viewer") == true && $0.attachedSheet != nil }) {
+          try? await Task.sleep(for: .milliseconds(100))
+          if Task.isCancelled { return }
+        }
+        editor = Editor(computer: computer, pair: true)
+      }
+      #else
       .onChange(of: link.pairRequest?.id) { openPairRequest() }
       // On the iPhone the list comes back only after Pair again leaves the
       // stream page, so a request made there is still waiting.
       .onAppear { openPairRequest() }
+      #endif
       .onDisappear { computers.stop() }
       #if !os(tvOS) && !UI_TEST
       // Nothing answered: perhaps the PC is on and nobody has signed in yet.
-      .task(id: link.status) {
+      .task(id: signInCheck) {
         if link.person && !link.status.isEmpty && !busy && !link.active { await link.lookForSignIn() }
       }
       #endif
       #if os(macOS)
       .overlay { if !link.active { LockedOverlay(link: link, locked: link.lockedScreens) } }
-      #endif
+      #else
       .task(id: link.active) {
         #if !UI_TEST
         #if os(iOS) && targetEnvironment(simulator)
@@ -1034,9 +1136,6 @@ struct ComputerList: View {
             editor = nil
           }
           link.finishingPair = false
-          #if os(macOS)
-          open(id: "stream")
-          #endif
         } else if !link.desired && argument("--connect") == nil {
           #if !FIXTURE
           computers.start()
@@ -1044,6 +1143,7 @@ struct ComputerList: View {
         }
         #endif
       }
+      #endif
   }
   #if FIXTURE && os(iOS) && targetEnvironment(simulator)
   /// --computers-preview NAME, for pictures of every screen.
@@ -1088,9 +1188,17 @@ struct ComputerList: View {
       var result = result
       // The sheet may be older than what a session kept about its window.
       if let now = computers.saved.first(where: { $0.id == result.id }) { (result.fullScreen, result.frame) = (now.fullScreen, now.frame) }
+      #if os(macOS)
+      if !item.computer.id.isEmpty { sessions.edited(item.computer, to: result) }
+      #endif
       computers.save(result)
       selection = result.id
+      #if os(macOS)
+      editor = nil
+      if item.computer.id.isEmpty { sessions.pair(result) }
+      #else
       editor = item.computer.id.isEmpty ? Editor(computer: result, pair: true) : nil
+      #endif
     }
   }
   @ViewBuilder private var messages: some View {
@@ -1182,7 +1290,7 @@ struct ComputerList: View {
             Button(T("By address…"), action: add).keyboardShortcut("n")
             Button(T("With your phone…")) { inviting = true }
           } label: { SidebarLabel(title: T("Add computer")) { Image(systemName: "plus").foregroundStyle(.tint) } }.menuStyle(.button).buttonStyle(.plain)
-            .menuIndicator(.hidden).disabled(busy || link.active)
+            .menuIndicator(.hidden)
         }
       }
         // Double-click (or Return) on a computer connects, like opening a document.
@@ -1190,8 +1298,7 @@ struct ComputerList: View {
           if let computer = computers.rows.first(where: { ids.contains($0.id) }) { actions(computer) }
         } primaryAction: { ids in
           guard let computer = computers.rows.first(where: { ids.contains($0.id) }) else { return }
-          let current = link.active && link.selected?.id == computer.id
-          if current || !(busy || link.active) { choose(computer) }
+          choose(computer)
         }
         .focused($sidebarFocused)
         // The keyboard starts in the list, never in a field of the page beside it.
@@ -1239,7 +1346,7 @@ struct ComputerList: View {
     } detail: {
       Group {
         if selection == Self.thisMac { SharePage(share: share) }
-        else if selection == Self.settingsPage { SettingsView(link: link) }
+        else if selection == Self.settingsPage { SettingsView(link: sessions.idle) }
         else if let selected { detailStack(selected) }
         else if computers.rows.isEmpty && !share.on {
           // Outside a scroll view, this page left the sidebar beside it empty:
@@ -1266,7 +1373,7 @@ struct ComputerList: View {
     .onReceive(NotificationCenter.default.publisher(for: Self.openSettings)) { _ in selection = Self.settingsPage }
     // Not over a sheet that is open: it would take its place, with what was typed there.
     .onReceive(NotificationCenter.default.publisher(for: Self.addComputer)) { _ in
-      if !busy && !link.active && editor == nil && !inviting && removal == nil { add() }
+      if editor == nil && !inviting && removal == nil { add() }
     }
     // No toolbar band over the page: its background runs to the window's top
     // as the sidebar's does; the pages' soft scroll edge keeps text that
@@ -1277,7 +1384,17 @@ struct ComputerList: View {
     .frame(minWidth: 680, minHeight: 460)
     .onAppear {
       #if !UI_TEST
-      if argument("--connect") != nil && !link.desired {
+      sessions.open = open
+      if let address = argument("--connect") {
+        let endpoint = Computer.endpoint(address)
+        let saved = computers.saved.first { $0.id == endpoint } ?? computers.saved.first {
+          $0.destination == endpoint || $0.candidates.map(Computer.endpoint).contains(endpoint)
+        }
+        let link = sessions.link(saved?.id ?? endpoint)
+        guard link.connects == 0 else { return }
+        link.selected = saved
+        link.saveComputer = { computers.save($0) }
+        selection = saved?.id
         link.native = !CommandLine.arguments.contains("--desktop")
         link.resize(NSScreen.main?.frame.size ?? CGSize(width: 1280, height: 800), NSScreen.main?.backingScaleFactor ?? 2)
         // A launch with --connect is a person asking, as on iOS.
@@ -1285,6 +1402,12 @@ struct ComputerList: View {
       }
       #endif
     }
+    #if !UI_TEST && !FIXTURE
+    // Beside a stream nothing searches or asks the network, unless this window is in use.
+    .onChange(of: active == .key || sessions.front == nil, initial: true) { _, look in
+      if !look { computers.stop(keepRows: true) } else if argument("--connect") == nil || sessions.front != nil { computers.start() }
+    }
+    #endif
     #elseif os(iOS)
     if computers.rows.isEmpty {
       NavigationStack {
@@ -1378,7 +1501,10 @@ struct ComputerList: View {
             Text(paired ? T("Paired") : T("On this network"))
             if !paired && computers.scanning { ProgressView().controlSize(.mini) }
           }
-        }.disabled(busy || link.active)
+        }
+        #if !os(macOS)
+        .disabled(busy || link.active)
+        #endif
       }
     }
   }
@@ -1411,6 +1537,9 @@ struct ComputerList: View {
           ConnectionOptions(computer: computer, choice: options(computer))
             .disabled(busy || link.active)
           HistoryRowLink(computer: computer, live: current)
+            #if os(macOS)
+            .id(computer.id)
+            #endif
           #if !os(tvOS)
           LockedRow(computer: computer)
           #endif
@@ -1422,15 +1551,17 @@ struct ComputerList: View {
           Text(computer.title).font(.title.weight(.semibold)).foregroundStyle(.primary)
           Text(subline(computer, status)).font(.body).foregroundStyle(status.tint)
           Button {
-            #if os(macOS)
-            if current { open(id: "stream"); return }
-            #endif
             choose(computer)
           } label: {
             Text(current ? T("Show stream") : link.waking != nil ? T("Stop") : busy ? T("Connecting…") : computer.paired ? T("Connect") : T("Pair…"))
               .frame(minWidth: 120)
           }.buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
-            .disabled(busy || (link.active && !current)).padding(.top, 12)
+            #if os(macOS)
+            .disabled(unavailable(computer))
+            #else
+            .disabled(busy || (link.active && !current))
+            #endif
+            .padding(.top, 12)
           messages.font(.callout).foregroundStyle(.secondary).padding(.top, 4)
         }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, headerTop).padding(.bottom, 16)
           .textCase(nil)

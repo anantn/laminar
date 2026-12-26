@@ -335,14 +335,14 @@ private final class OffscreenWindow: NSWindow {
     if let session { NotificationCenter.default.post(name: .init("open sessions"), object: session) }
   }
 
-  static func windowShots(_ computers: Computers, _ link: Link, _ mac: Computer, _ pc: Computer) throws {
+  static func windowShots(_ computers: Computers, _ live: Sessions, _ mac: Computer, _ pc: Computer) throws {
     // Every page of the window at its smallest, first and a large size: the
     // traffic lights and the sidebar must not move between them.
     let pages: [(String, Computers, String?)] = [("computer", computers, mac.id), ("pc", computers, pc.id), ("this-mac", computers, ComputerList.thisMac), ("settings", computers, ComputerList.settingsPage),
       ("none", Computers(saved: [], nearby: [], reachable: [:], local: .notAsked), nil)]
     for (page, model, initial) in pages {
       for (size, w, h) in [("small", 680.0, 460.0), ("first", 860.0, 620.0), ("large", 1280.0, 860.0)] {
-        try snapshot("win-\(page)-\(size)", ComputerList(computers: model, link: link, size: .constant(0), scale: .constant(1), connect: { _, _, _ in }, initial: initial),
+        try snapshot("win-\(page)-\(size)", ComputerList(computers: model, sessions: live, size: .constant(0), scale: .constant(1), connect: { _, _, _ in }, initial: initial),
                      size: CGSize(width: w, height: h), settle: 0.8)
       }
     }
@@ -360,7 +360,7 @@ private final class OffscreenWindow: NSWindow {
       for page in ["sessions", "session"] {
         for state in size == "first" ? ["", "-alone"] : [""] {
           try snapshot("win-\(page)\(state)-\(size)",
-            ComputerList(computers: computers, link: link, size: .constant(0), scale: .constant(1), connect: { _, _, _ in }, initial: mac.id)
+            ComputerList(computers: computers, sessions: live, size: .constant(0), scale: .constant(1), connect: { _, _, _ in }, initial: mac.id)
               .task { await goBack(page == "session" ? long : nil, alone: state == "-alone") },
             size: CGSize(width: w, height: h), settle: 2.4)
         }
@@ -783,11 +783,11 @@ private final class OffscreenWindow: NSWindow {
 
   /// File › Add computer… opens the sheet, and leaves one that is open alone.
   static func addFromMenuBar() {
-    let link = Link()
+    let live = Sessions()
     let window = KeyWindow(contentRect: NSRect(x: -30000, y: -30000, width: 860, height: 580),
       styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
     window.isRestorable = false
-    window.contentView = NSHostingView(rootView: ComputerList(computers: Computers(saved: [], nearby: [], reachable: [:]), link: link,
+    window.contentView = NSHostingView(rootView: ComputerList(computers: Computers(saved: [], nearby: [], reachable: [:]), sessions: live,
       size: .constant(0), scale: .constant(1)) { _, _, _ in preconditionFailure() })
     window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
     window.makeKeyAndOrderFront(nil)
@@ -813,7 +813,8 @@ private final class OffscreenWindow: NSWindow {
       NSImage(contentsOfFile: "\(dir)/\(name).png")!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
     }
     let (prompt, signin) = (picture("prompt"), picture("signin"))
-    let link = Link()
+    let live = Sessions()
+    let link = live.link("locked-test")
     var pc = Computer(id: "locked-test", address: "192.168.1.30", name: "Office PC", pinID: "b", lastConnected: Date())
     pc.windows = true
     link.selected = pc
@@ -851,7 +852,7 @@ private final class OffscreenWindow: NSWindow {
       scheme = each
       try snapshot("locked-setup", LockedSetup(computer: pc) {})
       try snapshot("locked-setup-sheet", LockedSetup(computer: pc) {}.background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 460, height: 260), settle: 0.4)
-      try snapshot("locked-page", ComputerList(computers: Computers(saved: [pc], nearby: [], reachable: [pc.destination: 1]), link: link,
+      try snapshot("locked-page", ComputerList(computers: Computers(saved: [pc], nearby: [], reachable: [pc.destination: 1]), sessions: live,
         size: .constant(0), scale: .constant(1), connect: { _, _, _ in }), size: CGSize(width: 860, height: 700))
     }
   }
@@ -1068,7 +1069,8 @@ private final class OffscreenWindow: NSWindow {
     precondition(menu.accept(&stale, new: [before[0].id]) && menu.paired == before[0].name)
     try snapshot("paired", HostPopover(menu: menu))
 
-    let link = Link()
+    let live = Sessions()
+    let link = live.link("mac")
     link.resize(CGSize(width: 3008, height: 1692), 2)
     precondition(link.width <= 3840 && link.width * link.height <= 3840 * 2160)
     let mac = Computer(id: "mac", address: "192.168.1.20", name: "Workshop", pinID: "a",
@@ -1098,24 +1100,33 @@ private final class OffscreenWindow: NSWindow {
     precondition(Computers.mayCheck(Computer(id: "h", address: "192.168.1.30"), asked: true))
     precondition(Computers.mayCheck(Computer(id: "t", address: "100.64.0.24:49761"), asked: false))
     func list(_ model: Computers) -> some View {
-      ComputerList(computers: model, link: link, 
+      ComputerList(computers: model, sessions: live,
                    size: .constant(0), scale: .constant(1)) { _, _, _ in preconditionFailure() }
     }
     if ProcessInfo.processInfo.environment["LAMINAR_SESSION_WINDOW"] == "1" {
       return try sessionWindow(list(computers), mac)
     }
-    if ProcessInfo.processInfo.environment["LAMINAR_SESSION_WINDOW"] == "pages" { return try windowShots(computers, link, mac, pc) }
+    if ProcessInfo.processInfo.environment["LAMINAR_SESSION_WINDOW"] == "pages" { return try windowShots(computers, live, mac, pc) }
     var windows = pc
     windows.windows = true
     for each in [ColorScheme.dark, .light] {
       scheme = each
       backdrop = AnyView(list(computers).frame(width: 860, height: 580))
       try snapshot("computers", list(computers), size: CGSize(width: 860, height: 580))
+      let two = Sessions()
+      for (computer, ms) in [(mac, 9.0), (pc, 22.0)] {
+        let stream = two.link(computer.id)
+        stream.selected = computer
+        stream.stats.rtt = ms
+        stream.active = true
+      }
+      try snapshot("two-computers", ComputerList(computers: computers, sessions: two, size: .constant(0), scale: .constant(1),
+        connect: { _, _, _ in }, initial: mac.id), size: CGSize(width: 860, height: 580))
       for style in FullScreenStyle.allCases {
         var computer = mac
         computer.defaults.fullScreenStyle = style
         let model = Computers(saved: [computer, pc], nearby: [], reachable: [computer.destination: 1])
-        try snapshot("computer-full-screen-\(style.rawValue)", ComputerList(computers: model, link: link,
+        try snapshot("computer-full-screen-\(style.rawValue)", ComputerList(computers: model, sessions: live,
           size: .constant(0), scale: .constant(1), connect: { _, _, _ in }, initial: computer.id),
           size: CGSize(width: 860, height: 740), settle: 0.8)
       }
@@ -1123,7 +1134,7 @@ private final class OffscreenWindow: NSWindow {
       try snapshot("refused", list(Computers(saved: [], nearby: [], reachable: [:], local: .denied)), size: CGSize(width: 860, height: 580))
       // A new Mac: nothing added, and not shared.
       let nowhere = ShareModel(files: ShareFiles(environment: ["LAMINAR_SHARE_HOME": NSTemporaryDirectory() + "laminar-new-mac"]))
-      try snapshot("begin", ComputerList(computers: Computers(saved: [], nearby: [], reachable: [:], local: .notAsked), link: link, 
+      try snapshot("begin", ComputerList(computers: Computers(saved: [], nearby: [], reachable: [:], local: .notAsked), sessions: live,
                                          size: .constant(0), scale: .constant(1), connect: { _, _, _ in }, share: nowhere), size: CGSize(width: 860, height: 580))
       try snapshot("editor", ComputerEditor(draft: mac, existing: computers.saved, forget: {}) { _ in })
       try snapshot("add", ComputerEditor(draft: Computer(id: "", address: ""), existing: computers.saved) { _ in })
@@ -1174,7 +1185,7 @@ private final class OffscreenWindow: NSWindow {
     asked.news = [LetIn(name: "Steam Deck", by: "Duo")]
     for (name, status) in [("share-off", nil), ("share-ready", waiting), ("share-ask", asked), ("share-alone", alone), ("share-streaming", streaming)] as [(String, ShareStatus?)] {
       let model = ShareModel(files: profile, preview: status)
-      let view = ComputerList(computers: computers, link: link, size: .constant(0),
+      let view = ComputerList(computers: computers, sessions: live, size: .constant(0),
                               scale: .constant(1), connect: { _, _, _ in preconditionFailure() },
                               share: model, initial: ComputerList.thisMac)
       for each in [ColorScheme.dark, .light] {
@@ -1355,7 +1366,7 @@ private final class OffscreenWindow: NSWindow {
     try snapshot("retry", PairSheet(computer: computer, link: link, address: {}, submit: { _ in }))
 
     link.status = ""
-    try windowShots(computers, link, mac, pc)
+    try windowShots(computers, live, mac, pc)
     if sheet {
       link.selected = mac
       func window(_ name: String, _ view: some View) throws { try snapshot(name, view, size: CGSize(width: 860, height: 580), settle: 0.8) }
@@ -1374,7 +1385,7 @@ private final class OffscreenWindow: NSWindow {
       link.active = true
       try window("streaming", list(computers))
       link.active = false
-      try window("forget", ComputerList(computers: computers, link: link, size: .constant(0), scale: .constant(1), connect: { _, _, _ in }, removal: mac))
+      try window("forget", ComputerList(computers: computers, sessions: live, size: .constant(0), scale: .constant(1), connect: { _, _, _ in }, removal: mac))
       try snapshot("invite-phone", InvitePage(computers: computers, invite: Inviting(squares: .example, until: Date().addingTimeInterval(230), phone: "Sam\u{2019}s iPhone")))
       try snapshot("invite-over", InvitePage(computers: computers, invite: Inviting(squares: .example, until: nil, over: true)))
     }

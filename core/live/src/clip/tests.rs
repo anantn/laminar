@@ -832,6 +832,340 @@ fn a_session_gets_only_what_it_was_offered() {
 }
 
 #[test]
+fn only_the_front_viewer_announces_the_latest_copy() {
+    let (viewer, host) = (Clip::default(), Clip::default());
+    let connect = |live| {
+        viewer.open(live, true, false);
+        host.open(live, true, true);
+    };
+    let quiet = || assert_eq!(viewer.message(PART).unwrap(), None);
+    let pass = |live, from: &Clip, to: &Clip, expected: &str| {
+        assert_eq!(from.state().open, Some(live));
+        for kind in [OFFER, TEXT] {
+            let m = from.message(PART).unwrap().unwrap();
+            assert_eq!(m[0], kind);
+            to.handle(live, &m).unwrap();
+        }
+        let got = theirs(to);
+        assert_eq!(got.text.as_deref(), Some(expected));
+        to.given(&got);
+        assert_eq!(from.message(PART).unwrap(), None);
+    };
+    viewer.front(false);
+    viewer.copied(text("before"));
+    connect(1);
+    quiet();
+    viewer.copied(text("replaced"));
+    quiet();
+    viewer.copied(text("newest"));
+    quiet();
+    viewer.front(true);
+    pass(1, &viewer, &host, "newest");
+    viewer.front(false);
+    viewer.front(true);
+    quiet();
+
+    viewer.front(false);
+    viewer.copied(text("also replaced"));
+    viewer.copied(text("newest")); // the host has this already
+    viewer.front(true);
+    quiet();
+    viewer.front(false);
+    viewer.copied(text("before a password"));
+    viewer.copied(Copied::default());
+    viewer.front(true);
+    quiet();
+
+    viewer.front(false);
+    viewer.copied(text("before redial"));
+    connect(2);
+    quiet();
+    viewer.front(true);
+    pass(2, &viewer, &host, "before redial");
+    viewer.front(false);
+    viewer.copied(text("superseded here"));
+    host.copied(text("from the host"));
+    pass(2, &host, &viewer, "from the host");
+    viewer.front(true);
+    quiet();
+}
+
+#[test]
+fn a_viewer_behind_still_serves_files_and_pastes() {
+    let p = pair(true, calm).ready();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("here");
+    fs::write(&file, "contents").unwrap();
+    p.viewer.copied(copied(vec![file.clone()]));
+    let offer = theirs(&p.host);
+    p.viewer.front(false);
+    p.viewer.copied(text("waiting"));
+    let mut got = String::new();
+    p.host.files(&offer, 0, 8).unwrap().read_to_string(&mut got).unwrap();
+    assert_eq!(got, "contents");
+    assert_eq!(p.host.next(SHORT), None);
+    assert!(p.viewer.paste(copied(vec![file])));
+    let drop = theirs(&p.host);
+    assert_eq!(drop.files, ["here"]);
+    p.host.given(&drop);
+    assert_eq!(p.host.next(SHORT), None);
+    p.viewer.front(true);
+    assert_eq!(theirs(&p.host).text.as_deref(), Some("waiting"));
+    p.viewer.front(false);
+    assert!(p.viewer.paste(text("explicit")));
+    p.viewer.copied(text("while pasting"));
+    assert_eq!(theirs(&p.host).text.as_deref(), Some("explicit"));
+    p.viewer.front(true);
+    assert_eq!(theirs(&p.host).text.as_deref(), Some("while pasting"));
+    p.viewer.front(false);
+    p.viewer.front(true);
+    assert_eq!(p.host.next(SHORT), None);
+    p.end();
+}
+
+#[test]
+fn a_redial_does_not_replace_the_hosts_copy_with_an_older_one() {
+    let (viewer, host) = (Clip::default(), Clip::default());
+    let connect = |live, open| {
+        viewer.open(live, open, false);
+        host.open(live, open, true);
+    };
+    let copy = |from: &Clip, to: &Clip, what: &str| {
+        from.copied(text(what));
+        while let Some(m) = from.message(PART).unwrap() {
+            to.handle(1, &m).unwrap();
+        }
+        let got = theirs(to);
+        assert_eq!(got.text.as_deref(), Some(what));
+        to.given(&got);
+    };
+    connect(1, true);
+    copy(&viewer, &host, "X");
+    copy(&host, &viewer, "Y");
+    connect(1, false);
+    connect(2, true);
+    assert_eq!(viewer.message(PART).unwrap(), None);
+    assert_eq!(host.message(PART).unwrap(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn two_windows_share_one_pasteboard() {
+    use crate::{live_clipboard_front as front, live_clipboard_window, live_drop, live_free};
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+
+    let name = format!("in.kix.laminar.windows.{}", std::process::id());
+    let board = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+    mac::TEST_BOARD.set(name).unwrap();
+    let string = unsafe { NSPasteboardTypeString };
+    let put = |value, mark: Option<&str>| {
+        let item = NSPasteboardItem::new();
+        item.setString_forType(&NSString::from_str(value), string);
+        if let Some(mark) = mark {
+            item.setString_forType(&NSString::from_str(""), &NSString::from_str(mark));
+        }
+        board.clearContents();
+        assert!(board.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)])));
+    };
+    let until = |done: &dyn Fn() -> bool| {
+        let begun = Instant::now();
+        while !done() {
+            assert!(begun.elapsed() < LONG);
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let window = |id| {
+        let mut l = Box::new(Live::new(false));
+        assert_eq!(live_clipboard_window(&mut l, id), 1);
+        l.timing.controlling = true;
+        let clip = l.clip.clone().unwrap();
+        clip.open(1, true, false);
+        (l, clip)
+    };
+    let end = |l: Box<Live>| unsafe { live_free(Box::into_raw(l)) };
+    let pass = |from: &Clip, to: &Clip| {
+        while let Some(m) = from.message(PART).unwrap() {
+            to.handle(1, &m).unwrap();
+        }
+    };
+    let receive = |from: &Clip, to: &Clip| {
+        until(&|| {
+            pass(from, to);
+            to.state().news.is_some()
+        });
+        let got = theirs(to);
+        to.given(&got);
+        got
+    };
+    let (a, b) = (Clip::default(), Clip::default());
+    b.copied(text("already on B"));
+    a.open(1, true, true);
+    b.open(1, true, true);
+    put("on the Mac", None);
+    let (one, x) = window(1);
+    let (two, y) = window(2);
+    assert_eq!(receive(&x, &a).text.as_deref(), Some("on the Mac"));
+    assert!(said(&y).is_empty() && said(&b).is_empty());
+    front(2);
+    assert_eq!(receive(&y, &b).text.as_deref(), Some("on the Mac"));
+    front(1);
+    assert!(said(&x).is_empty());
+
+    // The host noticed the copy only after B came to the front.
+    a.copied(text("late"));
+    front(2);
+    pass(&a, &x);
+    assert_eq!(receive(&y, &b).text.as_deref(), Some("late"));
+    assert_eq!(board.stringForType(string).unwrap().to_string(), "late");
+    // Even after the short guard against a text making a round has expired.
+    x.state().passed = None;
+    y.state().passed = None;
+    front(1);
+    assert!(said(&x).is_empty());
+    front(2);
+    assert!(said(&y).is_empty());
+
+    for mark in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "com.agilebits.onepassword"] {
+        put("private", Some(mark));
+        assert!(said(&y).is_empty());
+        front(1);
+        assert!(said(&x).is_empty());
+        front(2);
+    }
+
+    // Text belongs to the pasteboard even when its window is gone.
+    front(1);
+    a.copied(text("after A"));
+    pass(&a, &x);
+    let reads = |value: &str| board.stringForType(string).is_some_and(|s| s.to_string() == value);
+    until(&|| reads("after A"));
+    let count = board.changeCount();
+    let old = Arc::downgrade(&x.0);
+    end(one);
+    drop(x);
+    until(&|| old.upgrade().is_none());
+    assert!(reads("after A"));
+    assert_eq!(board.changeCount(), count);
+    front(2);
+    assert_eq!(receive(&y, &b).text.as_deref(), Some("after A"));
+    let (one, x) = window(1);
+    front(1);
+    assert!(said(&x).is_empty());
+
+    // A redial removes a promised image but leaves its text and its origin.
+    let png = unsafe { objc2_app_kit::NSPasteboardTypePNG };
+    let promised = |kind: &objc2_app_kit::NSPasteboardType| board.types().is_some_and(|all| all.iter().any(|t| *t == *kind));
+    a.copied(Copied { image: Some(noise(100)), ..text("with an image") });
+    pass(&a, &x);
+    until(&|| promised(png) && reads("with an image"));
+    x.open(2, true, false);
+    until(&|| !promised(png) && reads("with an image"));
+    assert!(said(&x).is_empty());
+    front(2);
+    let got = receive(&y, &b);
+    assert_eq!((got.text.as_deref(), got.image), (Some("with an image"), None));
+    x.open(1, true, false);
+
+    // A pastes the Mac's file in the background. Hold its transfer open
+    // while the person drops a different file on B.
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("here");
+    fs::write(&file, "hello").unwrap();
+    let url = NSURL::fileURLWithPath(&NSString::from_str(file.to_str().unwrap()));
+    board.clearContents();
+    assert!(board.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)])));
+    front(1);
+    let t = receive(&x, &a);
+    assert_eq!(t.files, ["here"]);
+    front(2);
+    assert_eq!(receive(&y, &b).files, ["here"]);
+    let mut get = a.files(&t, 0, 5).unwrap();
+    pass(&a, &x);
+    until(&|| x.progress().is_some());
+    let path = std::ffi::CString::new(folder.path().join("drop").as_os_str().as_encoded_bytes()).unwrap();
+    unsafe { live_drop(&two, &path.as_ptr(), 1) };
+    let t = receive(&y, &b);
+    assert_eq!(t.files, ["drop"]);
+    b.press(y.state().press.take().unwrap());
+    assert!(b.pressing(uptime(), FOCUS));
+    y.state().pasting = false; // the pipe acknowledged the drop
+    assert!(x.state().press.is_none() && y.progress().is_none());
+    y.cancel();
+    until(&|| {
+        pass(&x, &a);
+        a.progress().is_none()
+    });
+    let mut got = String::new();
+    get.read_to_string(&mut got).unwrap();
+    assert_eq!(got, "hello");
+    assert_eq!(a.next(Duration::ZERO), None);
+
+    // A redials behind B. Neither the old close nor the new open takes B's copy.
+    b.copied(text("from B"));
+    pass(&b, &y);
+    until(&|| board.stringForType(string).is_some_and(|s| s.to_string() == "from B"));
+    x.open(1, false, false);
+    x.open(1, true, false);
+    assert!(said(&x).is_empty());
+    let (again, z) = window(1);
+    end(one);
+    assert!(said(&z).is_empty() && said(&y).is_empty());
+    front(1);
+    assert_eq!(receive(&z, &a).text.as_deref(), Some("from B"));
+
+    let paste = |read: &dyn Fn()| {
+        let done = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let begun = Instant::now();
+                while !done.load(SeqCst) && begun.elapsed() < LONG {
+                    pass(&z, &a);
+                    pass(&a, &z);
+                    thread::sleep(Duration::from_millis(1));
+                }
+            });
+            read();
+            done.store(true, SeqCst);
+        });
+    };
+    // Looking at B doesn't fetch an image. Pasting it here does.
+    a.copied(Copied { image: Some(noise(100)), ..Default::default() });
+    pass(&a, &z);
+    until(&|| promised(png));
+    front(2);
+    assert!(said(&y).is_empty() && z.state().out.is_empty());
+    paste(&|| assert_eq!(board.dataForType(png).unwrap().to_vec(), noise(100)));
+    assert_eq!(receive(&y, &b).image, Some(100));
+
+    // A's promise stays on the pasteboard while B is in front and when B ends.
+    a.copied(copied(vec![file]));
+    pass(&a, &z);
+    let kind = unsafe { NSPasteboardTypeFileURL };
+    until(&|| promised(kind));
+    assert!(said(&y).is_empty());
+    paste(&|| {
+        let url = board.stringForType(kind).unwrap();
+        let path = NSURL::URLWithString(&url).unwrap().path().unwrap();
+        assert_eq!(fs::read(path.to_string()).unwrap(), b"hello");
+    });
+    end(two);
+    thread::sleep(SHORT);
+    assert!(promised(kind));
+    front(1);
+    end(again);
+    until(&|| !promised(kind));
+
+    // The window in front frees its only Live before the redial makes the next.
+    let (last, w) = window(1);
+    put("after the redial", None);
+    assert_eq!(receive(&w, &a).text.as_deref(), Some("after the redial"));
+    end(last);
+    unsafe { let _: () = objc2::msg_send![&board, releaseGlobally]; }
+}
+
+#[test]
 fn a_session_that_closes_late_leaves_the_next_alone() {
     let clip = Clip::default();
     clip.copied(text("mine"));
