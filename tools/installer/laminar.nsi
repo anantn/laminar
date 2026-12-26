@@ -12,6 +12,8 @@ Icon "${ICON}"
 UninstallIcon "${ICON}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+; Laminar's programs have much in common, and with the usual 8 MB each is packed as if it were the only one.
+SetCompressorDictSize 64
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 AutoCloseWindow true
@@ -195,6 +197,13 @@ Section
     Call GoBack
     MessageBox MB_ICONSTOP "Laminar’s files couldn’t be written. Make room on the disk and run the installer again." /SD IDOK
     Quit
+  ${EndIf}
+  ; A PC that has Microsoft's runtime keeps to its own, which is as new as its graphics driver needs.
+  ${If} ${FileExists} "$WINDIR\Sysnative\msvcp140.dll"
+  ${AndIf} ${FileExists} "$WINDIR\Sysnative\vcruntime140.dll"
+  ${AndIf} ${FileExists} "$WINDIR\Sysnative\vcruntime140_1.dll"
+    Delete "$INSTDIR\speech-0.6.0\msvcp140.dll"
+    Delete "$INSTDIR\speech-0.6.0\vcruntime140*.dll"
   ${EndIf}
   !insertmacro TaskOn
   ; Whoever uses this PC from afar can't repair it, so a host that ran before has to run now.

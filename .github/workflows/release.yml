@@ -39,7 +39,7 @@ jobs:
   page:
     needs: version
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - *checkout
       - run: bash tests/perf/tools.sh web
@@ -50,7 +50,7 @@ jobs:
   linux-host:
     needs: page
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - *checkout
       - &page
@@ -60,7 +60,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends libx11-dev libxext-dev libxfixes-dev libxtst-dev libpulse-dev \
             libva-dev libwayland-dev libwayland-bin libxkbcommon-dev libpipewire-0.3-dev libsystemd-dev dpkg-dev
-          mkdir speech && curl -fLsS "$SPEECH/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz" --output-dir speech -O
+          mkdir speech && curl --retry 5 -fLsS "$SPEECH/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz" --output-dir speech -O
           bash hosts/linux/build.sh
           bash hosts/linux/wayland/build.sh
           UPDATES=1 LAMINAR_SPEECH=$PWD/speech bash hosts/linux/package/deb.sh
@@ -72,7 +72,7 @@ jobs:
   flatpak:
     needs: version
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - *checkout
       - run: |
@@ -86,7 +86,7 @@ jobs:
   windows-app:
     needs: version
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - *checkout
       - working-directory: clients/windows/app
@@ -100,7 +100,7 @@ jobs:
   windows:
     needs: [page, windows-app]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - *checkout
       - *page
@@ -113,7 +113,7 @@ jobs:
         run: |
           sudo apt-get install -qy --no-install-recommends nsis
           sudo locale-gen en_US.UTF-8
-          mkdir speech drivers && curl -fLsS "$SPEECH/transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz" --output-dir speech -O
+          mkdir speech drivers && curl --retry 5 -fLsS "$SPEECH/transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz" --output-dir speech -O
           gh release download windows-drivers --pattern drivers.zip && unzip -q drivers.zip -d drivers
           bash hosts/windows/build.sh
           bash clients/windows/windows.sh

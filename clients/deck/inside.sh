@@ -5,7 +5,7 @@
 set -euo pipefail
 export CARGO_HOME=/cache/cargo RUSTUP_HOME=/cache/rustup PATH=/cache/cargo/bin:$PATH
 if ! command -v rustup >/dev/null; then
-  curl -fsSL https://sh.rustup.rs -o /cache/rustup-init.sh
+  curl --retry 5 -fsSL https://sh.rustup.rs -o /cache/rustup-init.sh
   sh /cache/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain none
 fi
 sdk=/cache/sdk
@@ -13,7 +13,7 @@ mkdir -p /cache/build "$sdk"
 cd /cache/build
 if [[ ! -f $sdk/lib/libSDL3.so ]]; then
   if [[ ! -d SDL3-3.4.22 ]]; then
-    curl -fLsS https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz -o sdl.tar.gz
+    curl --retry 5 -fLsS https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz -o sdl.tar.gz
     echo '60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427  sdl.tar.gz' | sha256sum -c -
     tar -xzf sdl.tar.gz
   fi
@@ -24,7 +24,7 @@ fi
 if [[ ! -f $sdk/include/ffnvcodec/dynlink_loader.h ]]; then
   # Headers only, for decoding on NVIDIA cards; the driver's libraries are loaded at run time.
   if [[ ! -d nv-codec-headers-13.0.19.0 ]]; then
-    curl -fLsS https://github.com/FFmpeg/nv-codec-headers/releases/download/n13.0.19.0/nv-codec-headers-13.0.19.0.tar.gz -o nvh.tar.gz
+    curl --retry 5 -fLsS https://github.com/FFmpeg/nv-codec-headers/releases/download/n13.0.19.0/nv-codec-headers-13.0.19.0.tar.gz -o nvh.tar.gz
     echo '13da39edb3a40ed9713ae390ca89faa2f1202c9dda869ef306a8d4383e242bee  nvh.tar.gz' | sha256sum -c -
     tar -xzf nvh.tar.gz
   fi
@@ -33,12 +33,12 @@ fi
 if [[ ! -f $sdk/ffmpeg-asm-nvdec ]]; then
   # FFmpeg's assembly code decodes several times as fast on the processor, and needs nasm, which the SDK lacks.
   if [[ ! -x nasm/usr/bin/nasm ]]; then
-    curl -fLsS https://archive.debian.org/debian/pool/main/n/nasm/nasm_2.15.05-1_amd64.deb -o nasm.deb
+    curl --retry 5 -fLsS https://archive.debian.org/debian/pool/main/n/nasm/nasm_2.15.05-1_amd64.deb -o nasm.deb
     echo 'c860caec653b865d5b83359452d97b11f1b3ba5b18b07cac554cf72550b3bfc9  nasm.deb' | sha256sum -c -
     dpkg-deb -x nasm.deb nasm
   fi
   if [[ ! -d ffmpeg-8.1 ]]; then
-    curl -fLsS https://ffmpeg.org/releases/ffmpeg-8.1.tar.xz -o ffmpeg.tar.xz
+    curl --retry 5 -fLsS https://ffmpeg.org/releases/ffmpeg-8.1.tar.xz -o ffmpeg.tar.xz
     echo 'b072aed6871998cce9b36e7774033105ca29e33632be5b6347f3206898e0756a  ffmpeg.tar.xz' | sha256sum -c -
     tar -xJf ffmpeg.tar.xz
   fi

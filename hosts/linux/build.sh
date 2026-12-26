@@ -4,13 +4,13 @@ set -euo pipefail
 dir=target/linux
 mkdir -p "$dir"
 if [[ ! -f "$dir/nvEncodeAPI.h" ]]; then
-  curl -fsSL https://raw.githubusercontent.com/FFmpeg/nv-codec-headers/n13.0.19.0/include/ffnvcodec/nvEncodeAPI.h -o "$dir/nvEncodeAPI.h"
+  curl --retry 5 -fsSL https://raw.githubusercontent.com/FFmpeg/nv-codec-headers/n13.0.19.0/include/ffnvcodec/nvEncodeAPI.h -o "$dir/nvEncodeAPI.h"
 fi
 echo "4fe4094541ef0f8a13249d97a8692dc5f835a6e9dd42eeadb3e2f7321d54dc7e  $dir/nvEncodeAPI.h" | sha256sum -c -
 # OpenH264's interface (BSD). The library itself is the system's, loaded at run time.
 mkdir -p "$dir/wels"
 while read -r sum name; do
-  [[ -f "$dir/wels/$name" ]] || curl -fsSL "https://raw.githubusercontent.com/cisco/openh264/v2.7.0/codec/api/wels/$name" -o "$dir/wels/$name"
+  [[ -f "$dir/wels/$name" ]] || curl --retry 5 -fsSL "https://raw.githubusercontent.com/cisco/openh264/v2.7.0/codec/api/wels/$name" -o "$dir/wels/$name"
   echo "$sum  $dir/wels/$name" | sha256sum -c -
 done <<'EOF'
 21f29b20c24f7c7946f2e243d0bc2532fb3542f6c28af338209477e70d9036c9 codec_api.h

@@ -22,7 +22,8 @@ rm -f "$work/files/"{DirectML,onnxruntime}.dll
 cp "$host" "$work/files/laminar-host.exe"
 cp "$viewer" "$work/files/laminar-viewer.exe"
 cp "$guard" "$work/files/laminar-guard.exe"
-cp "$(dirname "$guard")"/laminar-{keeper,door,allow}.exe "$(dirname "$guard")/Laminar Setup.exe" "$work/files/" # The same build made them.
+# The same build made them. laminar-allow.exe has the service's other two programs inside, and takes them from nowhere else.
+cp "$(dirname "$guard")"/{laminar-allow,"Laminar Setup"}.exe "$work/files/"
 mkdir "$work/files/drivers"
 cp -R "$drivers/display" "$drivers/pad" "$work/files/drivers/"
 cp "$here/../../LICENSE" "$work/files/LICENSE.txt"
@@ -34,6 +35,7 @@ if [[ ${UPDATES:-} == 1 ]] && from=$(bash "$here/../updates/from.sh"); then
   cat "$winsparkle/COPYING" "$winsparkle/COPYING.expat" >"$work/files/WinSparkle-license.txt"
 fi
 bash "$here/../speech.sh" windows "$work/files/speech-0.6.0" # as in core/live/src/recognize.rs
+if [[ -d $work/files/speech-0.6.0 ]]; then "$here/runtime.sh" "$work/files/speech-0.6.0"; fi
 # Exactly the signed copies we tried. Another version is a decision, not an accident.
 (cd "$work/files/drivers" && shasum -a 256 -c "$here/drivers.sha256" >/dev/null)
 # The guard carries no mark.

@@ -82,8 +82,9 @@ jobs:
             ~/.cargo/registry
             ~/.cache/laminar-deck
             target/perf/size/target
-          key: size-${{ matrix.on }}-${{ matrix.what }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: size-${{ matrix.on }}-${{ matrix.what }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+          # By number, because a key takes no commas.
+          key: size-${{ matrix.on }}-${{ strategy.job-index }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: size-${{ matrix.on }}-${{ strategy.job-index }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
       - run: bash tests/perf/tools.sh "$WHAT"
         env: { WHAT: "${{ matrix.what }}" }
       - run: set +e; python3 tests/perf/size.py "$WHAT" "$BASE" HEAD --out result | tee -a "$GITHUB_STEP_SUMMARY"; [ "${PIPESTATUS[0]}" -lt 2 ]

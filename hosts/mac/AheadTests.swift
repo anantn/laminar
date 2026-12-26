@@ -97,6 +97,9 @@ func halves() {
     precondition(n > 3 && out[0] == 2, "no key picture: \(n)"); releaseLayer(e!)
     return Array(out[3..<3 + Int(out[1]) * 256 + Int(out[2])])
   }
+  // A virtual Mac has no chip of its own for colours and streams, so there is nothing to compare ours with.
+  var virtual: Int32 = 0, size = MemoryLayout<Int32>.size
+  if sysctlbyname("kern.hv_vmm_present", &virtual, &size, nil, 0) == 0 && virtual != 0 { print("ok changes; a virtual Mac, so no colours or streams"); return }
   let four = w.start(c, 2_010_000_000, replaced: nil)!
   while four.changes() == nil { usleep(200) }
   var tr: VTPixelTransferSession?; VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &tr)

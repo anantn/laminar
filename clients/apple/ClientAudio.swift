@@ -17,10 +17,22 @@ private final class AudioQueue: @unchecked Sendable {
   var play = false
   private var playback = [Float](repeating: 0, count: 480 * 2 * 12)
   private var head = 0, tail = 0
+  #if AUDIO_TEST
+  nonisolated(unsafe) static var refused = 0
+  #endif
+  /// For the devices. The worker holds the lock for microseconds, and a piece
+  /// refused for that is 10 ms of sound lost: ask again for a moment, never wait.
+  private func enter() -> Bool {
+    for _ in 0..<2000 where lock.try() { return true }
+    #if AUDIO_TEST
+    Self.refused += 1
+    #endif
+    return false
+  }
   // Copy one mono channel from the input callback, without allocating or
   // waiting for the worker. Conversion for non-48 kHz routes happens on take.
   func offer(_ data: UnsafePointer<Float>, _ frames: Int, stride: Int = 1) {
-    guard frames <= input.count, lock.try() else { return }
+    guard frames <= input.count, enter() else { return }
     defer { lock.unlock() }
     if filled + frames > input.count { filled = 0 }
     for i in 0..<frames { input[filled + i] = data[i * stride] }
@@ -67,7 +79,7 @@ private final class AudioQueue: @unchecked Sendable {
   }
   func read(_ frames: Int, _ buffers: UnsafeMutableAudioBufferListPointer) {
     for buf in buffers { if let data = buf.mData { memset(data, 0, Int(buf.mDataByteSize)) } }
-    guard buffers.count == 2, lock.try() else { return }
+    guard buffers.count == 2, enter() else { return }
     defer { lock.unlock() }
     let count = min(frames, (head - tail) / 2)
     for ch in 0..<2 {
@@ -233,7 +245,14 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
   private var muted = true
   private var interrupted = false
   private var asking = false
-  private var receiving = false
+  private var receiving = false  // there was sound while it plays here
+  #if AUDIO_TEST
+  nonisolated(unsafe) static var echoes = false
+  #elseif os(iOS)
+  private static let echoes = true
+  #else
+  private static let echoes = false
+  #endif
   private var lastDecoded: UInt64 = 0
   private var lastSound: UInt64 = 0
   private var playing = false
@@ -368,10 +387,14 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
       // Sound comes from `hear`. No device is opened and no permission asked.
       let queue = AudioQueue(keepAll: hush)
       queue.play = listen
-      state.withLock {
-        queues = queue
-        muted = !voice
+      let there = { [self] in
+        guard gen == generation else { return }
+        state.withLock {
+          queues = queue
+          muted = !voice
+        }
       }
+      if Self.openTakes == 0 { there() } else { DispatchQueue.main.asyncAfter(deadline: .now() + Self.openTakes, execute: there) }
     #else
     #if !os(tvOS)
     if record && AVAudioApplication.shared.recordPermission != .granted {
@@ -487,6 +510,11 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
   }
   #if AUDIO_TEST
   var open: Bool { state.withLock { queues != nil } }
+  /// How long a device takes to open, and how often one was opened.
+  nonisolated(unsafe) static var openTakes = 0.0
+  var openings: Int { generation }
+  /// Pieces of 10 ms that a device could not hand over or take.
+  static var refused: Int { AudioQueue.refused }
   func hear(_ pcm: [Float]) { state.withLock { queues }?.offer(pcm, pcm.count) }
   /// What the speakers would take now.
   func played(_ out: AVAudioPCMBuffer) {
@@ -603,8 +631,12 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
       if recent != playing {
         playing = recent
         DispatchQueue.main.async {
-          self.receiving = recent
-          if self.listen && self.live { self.configure() }
+          // An iPhone's microphone takes the speaker's echo out once there is
+          // sound, and has to open again for that. Only once: opening again
+          // makes a pause, and the sound after it begins anew.
+          guard Self.echoes, recent, !self.receiving, self.listen else { return }
+          self.receiving = true
+          if self.live { self.configure() }
         }
       }
     }

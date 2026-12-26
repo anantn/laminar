@@ -27,9 +27,8 @@ same folder. Both must sit together in a private, writable folder.
 
 To share this PC from the app (the This PC page), also copy the host from
 `hosts/windows/build.sh`: `laminar.exe` renamed to `laminar-host.exe`, and
-`laminar-guard.exe`, and beside them `laminar-keeper.exe`, `laminar-door.exe` and
-`laminar-allow.exe`, the service for locked screens (`hosts/windows/locked`),
-and `Laminar Setup.exe`, which asks for an administrator. Share-on registers a per-user logon task "Laminar Share"
+`laminar-guard.exe`, and beside them `laminar-allow.exe`, which has the service for
+locked screens inside (`hosts/windows/locked`), and `Laminar Setup.exe`, which asks for an administrator. Share-on registers a per-user logon task "Laminar Share"
 that runs the host with `--share`; the page talks to it over the named pipe
 `laminar-share-<your SID>`, which only your own account can open.
 `LAMINAR_SHARE_HOME=<folder>` makes a test profile that never registers the
@@ -39,7 +38,7 @@ with `--share-fixture=share-status.json` draws the page for screenshots.
 ## The installer
 
 `tools/installer/build.sh APP HOST VIEWER GUARD DRIVERS OUT.exe` packs all of it into one
-file (about 70 MB, not signed), with the two drivers and the speech recognizer. It needs
+file (about 60 MB, not signed), with the two drivers and the speech recognizer. It needs
 `makensis` (`brew install makensis`). The drivers are the copies their author had signed.
 Their hashes are in `tools/installer/drivers.sha256`, and the files themselves aren't in
 the repository. So you can't build it from this source alone: use the folder above, which shares your own screen without the drivers.

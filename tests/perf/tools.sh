@@ -18,7 +18,7 @@ case $what in
     apt nasm ninja-build
     rustup target add x86_64-pc-windows-gnu
     name=llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64
-    curl -fLsS "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$name.tar.xz" -o "$RUNNER_TEMP/mingw.tar.xz"
+    curl --retry 5 -fLsS "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$name.tar.xz" -o "$RUNNER_TEMP/mingw.tar.xz"
     echo "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be  $RUNNER_TEMP/mingw.tar.xz" | sha256sum -c -
     tar -xJf "$RUNNER_TEMP/mingw.tar.xz" -C "$RUNNER_TEMP"
     echo "$RUNNER_TEMP/$name/bin" >>"$GITHUB_PATH";;

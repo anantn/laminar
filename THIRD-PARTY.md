@@ -32,6 +32,7 @@ Written here after published interfaces and descriptions, without their code: th
 | [WinSparkle 0.9.4](https://github.com/vslavik/winsparkle), only in a release's installer | updates of the Windows app | MIT, also for the Expat in it, and Apache 2.0 for its OpenSSL. The texts come with the app as `WinSparkle-license.txt`, and Apache 2.0 as `LICENSE.txt` |
 | AndroidX, Jetpack Compose and [ZXing](https://github.com/zxing/zxing) | the Android app | Apache 2.0 |
 | [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) with ggml, only if you give the build its archive | dictation, packed with a host | MIT. Its licences come in the archive and go into the Mac app |
+| Microsoft's Visual C++ runtime (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`), only in the Windows installer | dictation on a PC that has none of its own | [Microsoft's licence for Visual Studio](https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/), which lets apps bring these files along unmodified. They are Microsoft's and not open source: use them only with Laminar, and don't change them, take them apart or pass them on by themselves |
 | [Playwright](https://github.com/microsoft/playwright) | recording the test scenes, only if you ask for it | Apache 2.0 |
 | Recorded mobile networks of [Mahimahi](https://github.com/ravinet/mahimahi) | `tests/harness/cellular.py`, only if you run it | see that project |
 | libva, libdrm and libxcb-present, copied from Valve's Steam Runtime | spare copies in the Steam Deck package | MIT |

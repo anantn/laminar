@@ -13,7 +13,7 @@ to=$PWD/target/updates/${url##*/}
 if [[ ! -d $to.d ]]; then
   rm -rf "$to.part"
   mkdir -p "$to.part"
-  curl -fLsS "$url" -o "$to"
+  curl --retry 5 -fLsS "$url" -o "$to"
   echo "$sum  $to" | shasum -a 256 -c - >/dev/null
   if [[ $to == *.zip ]]; then unzip -qo "$to" -d "$to.part"; else tar -xJf "$to" -C "$to.part"; fi
   mv "$to.part" "$to.d"

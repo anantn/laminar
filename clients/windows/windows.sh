@@ -14,7 +14,7 @@ export CC_x86_64_pc_windows_gnu=$triple-gcc CXX_x86_64_pc_windows_gnu=$triple-g+
 cd target/desk2
 if [[ ! -f sdk/lib/libavcodec.a || ! -f sdk/fast-ready ]]; then
   if [[ ! -d ffmpeg-8.1 ]]; then
-    curl -fLsS https://ffmpeg.org/releases/ffmpeg-8.1.tar.xz -o ffmpeg.tar.xz
+    curl --retry 5 -fLsS https://ffmpeg.org/releases/ffmpeg-8.1.tar.xz -o ffmpeg.tar.xz
     echo 'b072aed6871998cce9b36e7774033105ca29e33632be5b6347f3206898e0756a  ffmpeg.tar.xz' | shasum -a 256 -c -
     tar -xJf ffmpeg.tar.xz
   fi
@@ -35,7 +35,7 @@ fi
 # never waits for the previous one to flip. Tearing presents don't change.
 if [[ ! -f sdk/lib/sdl-three-buffers ]]; then
   if [[ ! -d SDL3-3.4.22 ]]; then
-    curl -fLsS https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz -o sdl.tar.gz
+    curl --retry 5 -fLsS https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz -o sdl.tar.gz
     echo '60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427  sdl.tar.gz' | shasum -a 256 -c -
     tar -xzf sdl.tar.gz
   fi
@@ -56,4 +56,5 @@ if [[ -d $sys && -n $(find $sys -name '*.rlib' ! -newer "$SDL3_DIR/lib/libSDL3.a
 fi
 cargo build --locked --release --target x86_64-pc-windows-gnu -p laminar-desktop
 cp target/x86_64-pc-windows-gnu/release/laminar-desktop.exe "$out/laminar-viewer.exe"
+tools/strip-windows.sh "$out/laminar-viewer.exe"
 cp clients/windows/*.cmd "$out/"
