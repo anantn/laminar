@@ -13,9 +13,6 @@ struct Layout {
   }
   static bool kde() { return strstr(getenv("XDG_CURRENT_DESKTOP") ?: "", "KDE") && !access("/usr/bin/kscreen-doctor", X_OK); }
   static bool gnome() { return strstr(getenv("XDG_CURRENT_DESKTOP") ?: "", "GNOME") && !access("/usr/bin/gjs", X_OK); }
-  static bool connector(const std::string &id) {
-    return !id.empty() && id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == id.npos;
-  }
   // Disabling a Hyprland output moves its workspace to the other one.
   // After the temporary output goes away, focus the original workspace.
   static int workspace() {
@@ -27,7 +24,7 @@ struct Layout {
   }
   bool remember(const Desk &desk) {
     for (auto &o : desk.outputs) {
-      if (!connector(o->id)) return false;
+      if (!Monitors::connector(o->id)) return false;
       before.push_back(o->id);
     }
     return !before.empty();
@@ -67,7 +64,7 @@ else printerr("The portal removed the screen before restoration");
       Desk desk;
       if (!direct && display.empty()) {
         for (auto &o : desk.outputs)
-          if (std::find(before.begin(), before.end(), o->id) == before.end() && o->w == s.width && o->h == s.height && connector(o->id))
+          if (std::find(before.begin(), before.end(), o->id) == before.end() && o->w == s.width && o->h == s.height && Monitors::connector(o->id))
             display = o->id;
       }
       if (auto o = desk.find(display); !display.empty() && o && o->w == s.width && o->h == s.height) {

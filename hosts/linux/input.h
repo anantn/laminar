@@ -133,10 +133,18 @@ struct Input {
     return {short(std::clamp(x, place.x, place.x + int(w) - 1)), short(std::clamp(y, place.y, place.y + int(h) - 1))};
   }
   // An app put the pointer elsewhere on this monitor. On another one it is there for the
-  // viewer's window that shows that one (--beside).
+  // viewer's window that shows that one (--beside), or for the person at the computer.
   bool moved(int x, int y) const {
     auto in = inside(x, y);
     return placed.x >= 0 && (x != placed.x || y != placed.y) && in.x == x && in.y == y;
+  }
+  // The X server doesn't let a mouse leave its monitors for the display that a viewer has
+  // beside them. Putting it there works, and from then on it moves freely.
+  void enter(int &x, int &y) {
+    auto in = inside(x, y);
+    if (!place.part || (in.x == x && in.y == y)) return;
+    XWarpPointer(d, None, DefaultRootWindow(d), 0, 0, 0, 0, x = in.x, y = in.y);
+    placed = in;
   }
   bool inject(Action a) {
     if (a.kind == TYPED) return untap(), XFlush(d), true;
@@ -161,6 +169,7 @@ struct Input {
       unsigned mask;
       if (XQueryPointer(d, DefaultRootWindow(d), &root, &child, &px, &py, &wx, &wy, &mask)) {
         if (moved(px, py)) warped = std::chrono::steady_clock::now();
+        enter(px, py);
         placed = inside(px + a.x, py + a.y);
         // Never onto a monitor that the viewer doesn't see. A game that holds the pointer gets every step.
         past = place.part && !locked && !warping(std::chrono::steady_clock::now()) && (placed.x != px + a.x || placed.y != py + a.y);
@@ -179,7 +188,10 @@ struct Input {
       int px, py, wx, wy;
       unsigned mask;
       auto now = std::chrono::steady_clock::now();
-      if (XQueryPointer(d, DefaultRootWindow(d), &root, &child, &px, &py, &wx, &wy, &mask) && moved(px, py)) warped = now;
+      if (XQueryPointer(d, DefaultRootWindow(d), &root, &child, &px, &py, &wx, &wy, &mask)) {
+        if (moved(px, py)) warped = now;
+        enter(px, py);
+      }
       // Right after captured steps nobody holds it any more, and `last` is from before them.
       if (bool after = std::exchange(stepped, false); (locked || (warping(now) && !after)) && last.x >= 0) {
         XTestFakeRelativeMotionEvent(d, x - last.x, y - last.y, 0);
