@@ -13,11 +13,14 @@ struct Return {
     auto silent = live_silent_ms(live);
     keep(left == 1 ? 0 : left ? KEEP_MS : silent < KEEP_MS ? KEEP_MS - silent : 0);
   }
-  void backLater(auto back) {
-    timer = std::jthread([back, until = until](std::stop_token stop) {
+  void backLater(auto back, bool (*defer)() = nullptr) {
+    timer = std::jthread([back, defer, until = until](std::stop_token stop) {
       std::mutex m;
       std::unique_lock lock(m);
-      std::condition_variable_any().wait_until(lock, stop, until, [] { return false; });
+      std::condition_variable_any wake;
+      wake.wait_until(lock, stop, until, [] { return false; });
+      while (!stop.stop_requested() && defer && defer())
+        wake.wait_for(lock, stop, std::chrono::milliseconds(250), [] { return false; });
       if (!stop.stop_requested()) back();
     });
   }

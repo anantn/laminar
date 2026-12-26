@@ -135,14 +135,23 @@ struct Host : Session<Host> {
   std::unique_ptr<Way> way;
   ~Host() { settle(); }
   Desk *watching = nullptr;
+  bool exclusive = false, crowded = false;
+  int holder = -1;
   decltype(Desk::Output().geometry()) geometry;
   std::string monitor;
   void check() {
+    pollfd p{holder, POLLIN, 0};
+    if (holder >= 0 && ::poll(&p, 1, 0) > 0) {
+      fprintf(stderr, "The display helper left\n");
+      failed = true;
+      return;
+    }
     if (!watching) return;
     auto o = watching->turn(0) ? watching->find(monitor) : nullptr;
-    if (!o || o->geometry() != geometry) {
+    if (!o || (exclusive ? watching->outputs.size() != 1 : o->geometry() != geometry)) {
       fprintf(stderr, "The monitor changed\n");
       failed = true;
+      crowded = exclusive && o;
     }
   }
 
@@ -213,7 +222,7 @@ struct Host : Session<Host> {
     std::string id;
     unsigned w = s.width, h = s.height;
     auto retry = [&] {
-      home.failed = s.phone_session;
+      home.failed = s.phone_session && !home.waiting();
       if (home.own && !beside) home.reopen = true;
       home.keep(0);
       live_end(live, 4);
@@ -221,6 +230,8 @@ struct Host : Session<Host> {
       return 1;
     };
     int hz = live_game(live, -1) == 120 ? 120 : 60;
+    // Until we can restore the monitor, only Exclusive can reuse this display.
+    if (s.phone_session != 2 && home.waiting()) return retry();
     if (!s.phone_session) home.back();
     if (home.display.empty() && !home.physical(live)) return retry();
     if (!s.phone_session) {
@@ -244,6 +255,15 @@ struct Host : Session<Host> {
     auto &hand = way->hand();
     hand.w = w, hand.h = h;
     if (s.phone_session && !home.arrange(home.extra.get(), s, hand)) return retry();
+    if (s.phone_session == 2) {
+      // Start after the desktop has taken the other monitor away.
+      home.desk = std::make_unique<Desk>();
+      watching = home.desk.get();
+      if (!watching->d) return retry();
+      monitor = home.display;
+      exclusive = true;
+    }
+    if (home.direct) holder = home.restore.to;
     if (s.phone_session && !home.direct && !static_cast<Polite &>(*way).hands.open(*home.extra)) return retry();
     if (!s.phone_session) hand.output(*home.desk->find(id));
     if (!video.setup(w, h) || !way->prepare()) return retry();
@@ -264,8 +284,13 @@ struct Host : Session<Host> {
     Renew::state = Renew::Admitted;
     if (stopping || failed) live_end(live, beside && stopping ? 2 : 4);
     home.left(live);
-    if (failed && home.own) {
-      home.reopen = true;
+    if (home.own && home.own->shared) {
+      if (live_left(live) == 1) home.own->shared = false;
+      else home.keep(KEEP_MS + 3000); // the core ends the other windows after KEEP_MS, and they use it until then
+    }
+    if (failed) {
+      if (home.own) home.reopen = true;
+      if (crowded) home.failed = true; // a monitor that comes back by itself must not go round in circles
       home.keep(0);
     }
     live_close(live);
@@ -277,6 +302,11 @@ struct Host : Session<Host> {
 };
 
 int main(int argc, char **argv) try {
+  if (argc == 4 && !strcmp(argv[1], "--hold-display")) {
+    if (!Rules().run(argv[2], argv[3])) return 0;
+    // Never leave the monitor off. Without our connection a reload turns it on.
+    return Desktop::request("reload") != "ok";
+  }
   if (int done = live_recognize(); done >= 0) return done;
   signal(SIGPIPE, SIG_IGN);
   for (int sig : {SIGTERM, SIGINT}) signal(sig, [](int) { if (Renew::state != Renew::Streaming) _exit(0); stopping = 1; });
@@ -354,6 +384,7 @@ int main(int argc, char **argv) try {
   if (!beside) Renew::watch([] { return Portal::asks.load(); });
   Screens home(portal, output);
   if (!beside) {
+    if (getenv("HYPRLAND_INSTANCE_SIGNATURE") && !Screens::recover()) return 1;
     Programs::share(home.apps = new StartIn);
     live_monitors(Screens::tell);
   }
@@ -370,7 +401,11 @@ int main(int argc, char **argv) try {
     }
     result = Host(live.get()).run(addr.c_str(), vault, reach, settings, home, std::exchange(own, false) && automatic, av1);
     if (beside && !live_listening(live.get())) break;
-    if (home.own && home.own->refused) return REFUSED;
+    if (!home.timer.joinable() && home.own && home.own->refused) return REFUSED;
+    if (stopping && home.direct) {
+      if (home.apps) home.apps->back(true);
+      _exit(0); // the helpers restore the desktop on EOF
+    }
     if (!beside) home.depart();
     if (result && !once) sleep(1);
   } while (!once && !stopping && Renew::state != Renew::Ending);

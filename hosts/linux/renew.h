@@ -44,8 +44,8 @@ struct Renew {
     was.resize(was.size() - gone.size());
     return access(was.c_str(), X_OK) ? "" : was;
   }
-  // Steam and others that a viewer had started here (launch.rs) have sessions of their own, but
-  // would end with the service. When in doubt there are some.
+  // Steam and others that a viewer had started here (launch.rs) have sessions of their own.
+  // When in doubt there are some.
   static bool guests() {
     std::ifstream mine("/proc/self/cgroup");
     std::string at;

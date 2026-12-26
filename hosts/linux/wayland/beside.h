@@ -16,6 +16,7 @@ struct Beside {
     auto s = std::find_if(all.begin(), all.end(), [&](auto &s) { return s.id == id; });
     if (s == all.end()) return -ENOENT;
     bool pictures = sd_bus_message_is_method_call(request, Portal::cast, "OpenPipeWireRemote");
+    if (pictures) portal.shared = true;
     if (!pictures && (!sd_bus_message_is_method_call(request, Portal::remote, method) ||
                       !std::string_view(method).starts_with("Notify"))) return -EINVAL;
     sd_bus_message *m = nullptr;

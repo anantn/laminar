@@ -6,6 +6,8 @@ After=graphical-session.target
 [Service]
 Environment=LAMINAR_SERVICE=1
 ExecStart=/usr/bin/laminar share
+# The display helpers may need to wait for the desktop to get its monitor back.
+KillMode=process
 Restart=always
 RestartSec=3
 # Somebody at the computer said no to its desktop's question: don't ask again.
