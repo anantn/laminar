@@ -529,7 +529,7 @@ extension Surface {
     // its window, ⌘H hides it, through the menu.
     if link.controlsOpen && e.modifierFlags.contains(.command) {
       link.toggleControls.send()
-      if e.keyCode == 13 { if FullPanel.has(window) { window?.close() } else { window?.performClose(nil) }; return true }
+      if e.keyCode == 13 { if window?.isFull == true { window?.close() } else { window?.performClose(nil) }; return true }
       if e.keyCode == 46 { window?.miniaturize(nil); return true }
       return super.performKeyEquivalent(with: e)
     }
@@ -738,7 +738,7 @@ struct SessionView: View {
       // dismissWindow can miss while a sheet is closing; close it directly too.
       DispatchQueue.main.async { window?.close() }
     }
-    .onDisappear { if link.active && !FullPanel.restyling { link.disconnect() } }
+    .onDisappear { if link.active && !FullPanel.restyling && !link.changingKind { link.disconnect() } }
     .background { if link.beside == nil { WindowMemory(link: link) } }
   }
 }
@@ -766,7 +766,7 @@ struct BesideView: View {
       link.start(monitor, beside: first, CGSize(width: 1280, height: 800), density)
     }
     .onDisappear {
-      if FullPanel.restyling { return }
+      if FullPanel.restyling || link.changingKind { return }
       first.shownBeside.remove(monitor.id)
       link.disconnect()
     }
@@ -791,10 +791,8 @@ extension NSWindow {
   }
 }
 
-/// Full screen for a stream: its window lies over the whole display, without a
-/// frame, on the Space where it was. macOS's own full screen won't do. It stays
-/// below the camera and leaves the strip beside it black, which nothing public
-/// changes, and it lets this Mac's menu bar down over the other computer's.
+/// A stream fills the whole display on its desktop by default. In a separate
+/// Space macOS fits it below the camera and leaves the strip beside it black.
 @MainActor final class FullPanel {
   /// The window went over the whole display, or came back.
   static let turned = Notification.Name("laminar.fullPanel")
@@ -803,6 +801,7 @@ extension NSWindow {
   private(set) static var restyling = false
   private static var all: [ObjectIdentifier: FullPanel] = [:]
   private static let links = NSMapTable<NSWindow, Link>.weakToWeakObjects()
+  private static let changing = NSHashTable<NSWindow>.weakObjects()
   private static var known: Set<ObjectIdentifier> = []
   private static var watching = false
 
@@ -854,15 +853,69 @@ extension NSWindow {
     }
   }
 
-  /// False when this is macOS's own business: no stream, or in its full screen already.
+  /// Leave the kind we're in. Only on the way in does the setting count.
   private static func turn(_ window: NSWindow) -> Bool {
+    if changing.contains(window) { return false }
     if let panel = all[ObjectIdentifier(window)], panel.window === window { panel.leave(); return true }
-    guard !window.styleMask.contains(.fullScreen), links.object(forKey: window) != nil,
+    guard !window.styleMask.contains(.fullScreen), links.object(forKey: window)?.fullScreenStyle == .borderless,
       let screen = window.screen else { return false }
     let panel = FullPanel(window)
     all[ObjectIdentifier(window)] = panel
     panel.cover(screen)
     return true
+  }
+
+  static func choose(for primary: Link) {
+    for case let window as NSWindow in links.keyEnumerator().allObjects {
+      guard let link = links.object(forKey: window), link.primary === primary else { continue }
+      link.objectWillChange.send()
+      // Let AppKit finish telling us if a turn has already begun.
+      DispatchQueue.main.async { choose(window) }
+    }
+  }
+
+  /// Go through a window without saving it. Read the choice again after
+  /// each turn, since it can change while the Space is sliding.
+  private static func choose(_ window: NSWindow, attempts: Int = 0) {
+    guard !changing.contains(window), window.isVisible, let link = links.object(forKey: window), link.active else { return }
+    if window.isFull {
+      if window.styleMask.contains(.fullScreen) == (link.fullScreenStyle == .macOS) {
+        if link.changingKind {
+          window.layoutIfNeeded()
+          link.changingKind = false
+        }
+        return
+      }
+      link.changingKind = true
+    }
+    guard link.changingKind else { return }
+    let wasFull = window.isFull
+    window.turnFullScreen()
+    // AppKit can ignore a turn just after another Space went away.
+    if !changing.contains(window), window.isFull == wasFull {
+      guard attempts < 20 else { link.changingKind = false; return }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        if link.changingKind { choose(window, attempts: attempts + 1) }
+      }
+    }
+  }
+
+  private static func finished(_ window: NSWindow) {
+    changing.remove(window)
+    if let link = links.object(forKey: window) {
+      titleBar(window, hidden: window.styleMask.contains(.fullScreen))
+      link.strip = 0
+    }
+    DispatchQueue.main.async { bars(); choose(window) }
+  }
+
+  private static func titleBar(_ window: NSWindow, hidden: Bool) {
+    window.titleVisibility = hidden ? .hidden : .visible
+    window.titlebarAppearsTransparent = hidden
+    window.titlebarSeparatorStyle = hidden ? .none : .automatic
+    for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      window.standardWindowButton(button)?.isHidden = hidden
+    }
   }
 
   private init(_ window: NSWindow) {
@@ -905,23 +958,27 @@ extension NSWindow {
     link?.strip = Self.has(window) ? Self.strip(window.screen) : 0
     Self.bars()
     NotificationCenter.default.post(name: Self.turned, object: window)
+    if link?.changingKind == true { DispatchQueue.main.async { Self.choose(window) } }
   }
 
   static var keys: FullScreenKeys?
   /// The bars stay away even with the menu or a dialog open. Command-Tab
   /// goes to the computer only while the picture takes the keys.
   static func bars(resigning: Surface? = nil) {
-    guard !all.isEmpty || ours else { return }
+    // AppKit sets the presentation options itself between will and did.
+    guard changing.anyObject == nil else { return }
     let key = NSApp.keyWindow
+    // Back on its Space, macOS puts its own options in a moment later, over whatever was set before.
+    if let key, key.styleMask.contains(.fullScreen), !NSApp.presentationOptions.contains(.fullScreen) { return }
     let hidden: NSApplication.PresentationOptions = [.hideDock, .hideMenuBar], waiting: NSApplication.PresentationOptions = [.autoHideDock, .autoHideMenuBar]
-    let full = all.values.contains {
-      guard let w = $0.window else { return false }
-      return w.isVisible && w.isOnActiveSpace && (key == nil || key?.screen == w.screen)
+    let full = links.keyEnumerator().contains {
+      guard let w = $0 as? NSWindow else { return false }
+      return w.isFull && w.isVisible && w.isOnActiveSpace && (key == nil || key?.screen == w.screen)
     }
     guard full || ours else { return }
     ours = full
     var picture: Surface?
-    if full, NSApp.isActive, let key, has(key), key.isKeyWindow, key.attachedSheet == nil,
+    if full, NSApp.isActive, let key, key.isFull, key.isOnActiveSpace, key.isKeyWindow, key.attachedSheet == nil,
       let s = key.firstResponder as? Surface, s !== resigning, let link = links.object(forKey: key),
       s.link === link, link.active, link.controlling, !link.controlsOpen, !link.lockedScreens.open,
       link.reconnecting == nil, !link.lost {
@@ -934,11 +991,20 @@ extension NSWindow {
     var now = NSApp.presentationOptions
     let had = now
     now.subtract(hidden.union(waiting).union(.disableProcessSwitching))
-    if full { now.formUnion(hidden) } else if now.contains(.fullScreen) { now.formUnion(waiting) }
+    // autoHideToolbar requires both fullScreen and autoHideMenuBar.
+    if full {
+      now.remove(.autoHideToolbar)
+      now.formUnion(hidden)
+    } else if now.contains(.fullScreen) {
+      now.formUnion(waiting)
+    } else if !now.isDisjoint(with: [.disableForceQuit, .disableSessionTermination, .disableMenuBarTransparency]) {
+      now.insert(.autoHideDock)
+    }
     if picture != nil { now.insert(.disableProcessSwitching) }
     if now != had { NSApp.presentationOptions = now }
   }
   private static var ours = false
+  private static var options: NSKeyValueObservation?
 
   private static func watch() {
     func on(_ name: Notification.Name, _ act: @escaping @MainActor (NSWindow?) -> Void) {
@@ -947,15 +1013,31 @@ extension NSWindow {
         MainActor.assumeIsolated { act(window) }
       }
     }
+    on(NSWindow.willEnterFullScreenNotification) { w in
+      guard let w else { return }
+      changing.add(w)
+      // With another app in front macOS brings ours as this window slides in: to it, not to the list used before.
+      if links.object(forKey: w) != nil { LastWindow.used = w }
+    }
+    on(NSWindow.willExitFullScreenNotification) { if let w = $0 { changing.add(w) } }
+    on(NSWindow.didEnterFullScreenNotification) { if let w = $0 { finished(w) } }
+    on(NSWindow.didExitFullScreenNotification) { if let w = $0 { finished(w) } }
     on(NSWindow.didBecomeKeyNotification) { _ in bars() }
     on(NSWindow.didResignKeyNotification) { _ in DispatchQueue.main.async { bars() } }
     on(NSWindow.willBeginSheetNotification) { _ in DispatchQueue.main.async { bars() } }
     on(NSWindow.didEndSheetNotification) { _ in DispatchQueue.main.async { bars() } }
     // SwiftUI opens the same window for the next session, so it gets its frame back.
     on(NSWindow.willCloseNotification) { w in
-      guard let w, let panel = all[ObjectIdentifier(w)], panel.window === w else { return }
+      guard let w else { return }
+      if let link = links.object(forKey: w) {
+        link.changingKind = false
+        if !changing.contains(w), w.styleMask.contains(.fullScreen) { titleBar(w, hidden: false) }
+      }
+      changing.remove(w)
+      guard let panel = all[ObjectIdentifier(w)], panel.window === w else { return }
       DispatchQueue.main.async { panel.leave() }
     }
+    options = NSApp.observe(\.currentSystemPresentationOptions) { _, _ in DispatchQueue.main.async { bars() } }
     on(NSApplication.didBecomeActiveNotification) { _ in bars() }
     on(NSApplication.didResignActiveNotification) { _ in bars() }
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in
@@ -985,7 +1067,7 @@ extension NSWindow {
 /// front. So beside another app the computer list came, not the stream in full
 /// screen that was used last.
 @MainActor enum LastWindow {
-  private static weak var used: NSWindow?
+  fileprivate(set) static weak var used: NSWindow?
   static func watch() {
     on(NSApplication.willResignActiveNotification) { _ in used = NSApp.mainWindow }
     on(NSApplication.didBecomeActiveNotification) { _ in
@@ -1110,7 +1192,7 @@ private struct WindowMemory: NSViewRepresentable {
     /// moved or closes, when the session ended or when the app quits.
     private func remember(left: Bool = false) {
       guard let window, window.isVisible, !restoring, !changing, !closing,
-        link.active, link.desired, var computer = link.selected else { return }
+        link.active, link.desired, !link.changingKind, var computer = link.selected else { return }
       let full = window.isFull
       if full { computer.fullScreen = true } else {
         if left { computer.fullScreen = nil }

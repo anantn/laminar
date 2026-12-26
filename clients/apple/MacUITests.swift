@@ -1111,6 +1111,14 @@ private final class OffscreenWindow: NSWindow {
       scheme = each
       backdrop = AnyView(list(computers).frame(width: 860, height: 580))
       try snapshot("computers", list(computers), size: CGSize(width: 860, height: 580))
+      for style in FullScreenStyle.allCases {
+        var computer = mac
+        computer.defaults.fullScreenStyle = style
+        let model = Computers(saved: [computer, pc], nearby: [], reachable: [computer.destination: 1])
+        try snapshot("computer-full-screen-\(style.rawValue)", ComputerList(computers: model, link: link,
+          size: .constant(0), scale: .constant(1), connect: { _, _, _ in }, initial: computer.id),
+          size: CGSize(width: 860, height: 740), settle: 0.8)
+      }
       try snapshot("empty", list(Computers(saved: [], nearby: [], reachable: [:])), size: CGSize(width: 860, height: 580))
       try snapshot("refused", list(Computers(saved: [], nearby: [], reachable: [:], local: .denied)), size: CGSize(width: 860, height: 580))
       // A new Mac: nothing added, and not shared.
@@ -1286,11 +1294,14 @@ private final class OffscreenWindow: NSWindow {
     windows.defaults.apply(to: handle, settings: &offer)
     precondition(offer.pc_screen == 2 && live_speakers(handle, -1) == 0)
     windows.defaults = ConnectionChoice(shown: .init(screen: .viewerOnly), mute: false)
+    windows.defaults.fullScreenStyle = .macOS
     windows.defaults.apply(to: handle, settings: &offer)
     precondition(offer.pc_screen == 2 && live_speakers(handle, -1) == 1)
     let encoded = try JSONEncoder().encode([mac, windows])
     let decoded = try JSONDecoder().decode([Computer].self, from: encoded)
     precondition(decoded.map(\.windows) == [nil, true])
+    precondition(decoded[0].fullScreenStyle == nil && decoded[0].defaults.fullScreenStyle == .borderless)
+    precondition(decoded[1].defaults.fullScreenStyle == .macOS)
     // A computer that offered only its own screen is still asked for the default,
     // so the first connection after its update gets it, and changing another
     // default doesn't save its own screen. One that says nothing offers all three.
@@ -1419,6 +1430,7 @@ private final class OffscreenWindow: NSWindow {
     precondition(Say.own != nil || PanelItem.detail(rtt: PanelItem.sample.rtt, fps: PanelItem.sample.fps, mbps: PanelItem.sample.mbps) == PanelItem.sample.text)
     precondition(Say.own != nil || PanelItem.detail(rtt: 0, fps: 0, mbps: 0) == PanelItem.sample.unknown)
     precondition(PanelItem.mac(screens: 3, toMac: false) == PanelItem.allCases.filter { $0.on.contains("mac") }, "the Mac's More drifted")
+    precondition(PanelItem.mac(screens: 3, toMac: true) == PanelItem.mac(screens: 3, toMac: false).filter { $0 != .commandCtrl }, "Command is Ctrl only on a PC")
     precondition(PanelItem.phone(keys: true, zoomed: true, here: true, screens: 3, copies: true, newer: true, command: true) == PanelItem.allCases.filter { $0.on.contains("iphone") }, "the phone's More drifted")
     // Full screen chosen while a reconnect was under way survives it:
     // entering full screen resizes, and a resize reconnects.
@@ -1445,10 +1457,11 @@ private final class OffscreenWindow: NSWindow {
     link.toggleControls.send()
     unsetenv("LAMINAR_UI_LIT"); unsetenv("LAMINAR_FLAT_GLASS")
     // More, its glass drawn flat: the shape.
-    for name in ["more-right"] {
+    for each in [ColorScheme.light, .dark] {
+      scheme = each
       setenv("LAMINAR_UI_MORE", "1", 1); setenv("LAMINAR_FLAT_GLASS", "1", 1)
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { link.toggleControls.send() }
-      try snapshot(name, overlay(), size: size, settle: 0.6)
+      try snapshot("more-right", overlay(), size: size, settle: 0.6)
       link.toggleControls.send()
       unsetenv("LAMINAR_UI_MORE"); unsetenv("LAMINAR_FLAT_GLASS")
     }

@@ -286,6 +286,8 @@ final class Link: ObservableObject, @unchecked Sendable {
   @MainActor var fills: Bool { surface?.window?.isFull == true }
   /// The points of the picture beside the camera while it has the whole display (FullPanel), else 0.
   @Published var strip: CGFloat = 0
+  /// Keep the current desktop while the window moves between kinds of full screen.
+  var changingKind = false { didSet { if changingKind { pendingResize?.cancel() } } }
   #endif
   /// The quick menu as arranged for this computer.
   @Published var own = OwnBar() { didSet { follow() } }
@@ -661,6 +663,9 @@ final class Link: ObservableObject, @unchecked Sendable {
     guard size.width > 0, size.height > 0 else { return }
     windowSize = size
     screenScale = scale
+    #if os(macOS)
+    if changingKind { return }
+    #endif
     #if os(iOS)
     let safe = Fit.clear(safe)
     let full = Panels(size, halfOpen, division).display.intersection(CGRect(
@@ -770,11 +775,16 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// (MacInput's Watcher puts it back as it was left): its screen when it
   /// was full screen, else its last frame, else the window's default size.
   /// Dialling at this size spares the host a new desktop a second later.
-  static func streamSize(_ c: Computer?) -> CGSize {
+  @MainActor static func streamSize(_ c: Computer?) -> CGSize {
     let standard = standardInside(NSScreen.main?.visibleFrame)
     guard let c else { return standard }
-    // Also beside a camera: FullPanel.
-    if c.fullScreen == true, let screen = NSScreen.main { return screen.frame.size }
+    if c.fullScreen == true, let screen = NSScreen.main {
+      var size = screen.frame.size
+      // On a MacBook the menu bar can be a point taller than the camera strip.
+      let strip = FullPanel.strip(screen)
+      if c.fullScreenStyle == .macOS && strip > 0 { size.height -= max(strip, screen.frame.maxY - screen.visibleFrame.maxY) }
+      return size
+    }
     if let frame = c.frame {
       let r = NSRectFromString(frame)
       if r.width >= 680, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(r) }) {
@@ -1036,6 +1046,23 @@ final class Link: ObservableObject, @unchecked Sendable {
     connect()
   }
   #if os(macOS)
+  // Only the first window saves the computer, whichever monitor's menu was used.
+  private weak var first: Link?
+  var primary: Link { first ?? self }
+  @MainActor var fullScreenStyle: FullScreenStyle {
+    if let computer = primary.selected { return computer.fullScreenStyle ?? .borderless }
+    return primary.sessionChoice.fullScreenStyle
+  }
+  @MainActor func setFullScreenStyle(_ style: FullScreenStyle) {
+    guard style != fullScreenStyle else { return }
+    primary.sessionChoice.fullScreenStyle = style
+    if var computer = primary.selected {
+      computer.fullScreenStyle = style.saved
+      primary.selected = computer
+      primary.saveComputer?(computer)
+    }
+    FullPanel.choose(for: primary)
+  }
   /// This window shows one more monitor of the computer another window streams from:
   /// a picture, mouse and keyboard, from a second host that ends with the first.
   private(set) var beside: String?
@@ -1044,6 +1071,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   @Published var further: [Computer.Monitor] = []
   @Published var shownBeside: Set<String> = []
   @MainActor func start(_ monitor: Computer.Monitor, beside first: Link, _ window: CGSize, _ density: CGFloat) {
+    self.first = first
     beside = monitor.id
     monitorName = monitor.name
     sessionChoice = first.sessionChoice
@@ -1065,9 +1093,10 @@ final class Link: ObservableObject, @unchecked Sendable {
   let beside: String? = nil
   #endif
   /// Counts the connects. They run one after another, so an earlier one can still be waiting for its answer.
-  private var connects = 0
+  private(set) var connects = 0
   func connect() {
     #if FULL_SCREEN_TEST
+    connects += 1
     return // The window without a computer: FullScreenTests.swift.
     #endif
     watchNetworks()

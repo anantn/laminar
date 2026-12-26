@@ -54,6 +54,7 @@ try {
   const known = panel.items.filter((i) => i.on.includes('web') && !ring.default.desktop.includes(i.id));
   const spare = ring.spots.filter((s) => s.on.includes('web') && !ring.default.desktop.includes(s.id)).map((s) => s.id);
   const shown = await page.locator('#rows button').evaluateAll((all) => all.map((b) => b.id.slice(4)));
+  expect('only the Mac app offers a full screen style', !shown.includes('fullScreenStyle'), shown);
   const same = known.map((i) => i.id).filter((id) => shown.includes(id) && id !== 'sound');
   expect('the spots that the ring lacks come first', shown.slice(0, spare.length).join() === spare.join(), shown);
   expect("rows in every viewer's order", shown.slice(spare.length).filter((id) => id !== 'sound').join() === same.join(), shown);

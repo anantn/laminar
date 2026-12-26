@@ -185,6 +185,31 @@ mod tests {
     }
 
     #[test]
+    fn android_rows_as_everywhere() {
+        let kotlin = include_str!("../../android/src/main/java/in/kix/laminar/PanelItems.kt");
+        let panel = kotlin.split_once("companion object").unwrap().0;
+        let have: Vec<_> = panel
+            .lines()
+            .filter(|line| line.contains("\"android\""))
+            .map(|line| line.trim().split_once('(').unwrap().0)
+            .collect();
+        let want: Vec<_> = rows("android", |_| true).iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(have, want);
+    }
+
+    #[test]
+    fn full_screen_style_is_mac_only() {
+        for (list, after) in [("page", "resolution"), ("panel", "fullScreen")] {
+            let rows = all()[list]["items"].as_array().unwrap();
+            let at = rows.iter().position(|r| r["id"] == after).unwrap();
+            let style = &rows[at + 1];
+            assert_eq!(style["id"], "fullScreenStyle");
+            assert_eq!(style["on"], serde_json::json!(["mac"]));
+            assert!(style["key"].is_null());
+        }
+    }
+
+    #[test]
     fn every_row_named_and_placed() {
         let devices: Vec<&str> = source()["devices"].as_array().unwrap().iter().filter_map(|d| d.as_str()).collect();
         assert!(items().len() >= 5);

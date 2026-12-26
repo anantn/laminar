@@ -702,10 +702,11 @@ enum RingSpot: String, CaseIterable {
 /// More's rows on every viewer, in order (icons.json "panel"). A viewer
 /// shows the ones whose `on` lists it, when it can do them now.
 enum PanelItem: String, CaseIterable {
-  case fullScreen, lockMouse, ctrlCommand, commandCtrl, keyboard, keys, fit, bringHere, bandwidth, screen, sound, microphone, paste, sendFiles, sendKey, editBar, end
+  case fullScreen, fullScreenStyle, lockMouse, ctrlCommand, commandCtrl, keyboard, keys, fit, bringHere, bandwidth, screen, sound, microphone, paste, sendFiles, sendKey, editBar, end
   var title: String {
     switch self {
     case .fullScreen: return T("Full screen")
+    case .fullScreenStyle: return T("Full screen style")
     case .lockMouse: return T("Lock mouse")
     case .ctrlCommand: return T("Ctrl as Command")
     case .commandCtrl: return T("Command as Ctrl")
@@ -728,6 +729,7 @@ enum PanelItem: String, CaseIterable {
   var then: String? {
     switch self {
     case .fullScreen: return T("Exit full screen")
+    case .fullScreenStyle: return nil
     case .lockMouse: return T("Release mouse")
     case .ctrlCommand: return T("Ctrl as Control")
     case .commandCtrl: return T("Command as Windows key")
@@ -750,6 +752,7 @@ enum PanelItem: String, CaseIterable {
   var key: String? {
     switch self {
     case .fullScreen: return "F"
+    case .fullScreenStyle: return nil
     case .lockMouse: return "R"
     case .ctrlCommand: return "M"
     case .commandCtrl: return "M"
@@ -772,6 +775,7 @@ enum PanelItem: String, CaseIterable {
   var on: Set<String> {
     switch self {
     case .fullScreen: return ["mac", "windows", "linux", "web"]
+    case .fullScreenStyle: return ["mac"]
     case .lockMouse: return ["mac", "windows", "linux", "web"]
     case .ctrlCommand: return ["windows", "linux", "web"]
     case .commandCtrl: return ["mac", "iphone"]

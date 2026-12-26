@@ -571,6 +571,19 @@ struct ViewerControls: View {
         open = false
         link.surface?.window?.turnFullScreen()
       }
+    case .fullScreenStyle:
+      HStack {
+        Text(item.title); Spacer()
+        Menu {
+          ForEach(FullScreenStyle.allCases, id: \.self) { style in
+            Toggle(isOn: Binding(get: { style == link.fullScreenStyle }, set: { _ in link.setFullScreenStyle(style) })) {
+              Text(style.name)
+              Text(style.line)
+            }
+          }
+        } label: { panelValue(link.fullScreenStyle.short) }
+          .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+      }.padding(.horizontal, shape.round).frame(height: rh)
     case .lockMouse:
       moreRow(link.surface?.locks == true ? item.then ?? item.title : item.title, item.key) {
         open = false
