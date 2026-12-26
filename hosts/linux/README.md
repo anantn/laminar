@@ -116,7 +116,11 @@ target/linux/wayland/laminar-wayland --pair 1234
 
 Tried on 23 and 24 December 2026 with Hyprland 0.57.2, KDE Plasma 6.8.4 and GNOME 51.2, each on a hidden 1080p screen with an RTX 2080 Super: scrolling text came at 58 to 60 pictures a second, half of them encoded within 9 to 16 ms of the desktop drawing them. Clicks, typed text and the pointer were right on all three. `--lan` was tried on Hyprland, from a second computer on a network inside the test's container. Sound, Intel, AMD and a desktop on a real monitor weren't tried.
 
-It shows one monitor at the size it has. Not there yet: the viewer's own size and extra screens, the clipboard and files, the microphone, controllers, "Start in", locking the pointer for games, and 10-bit monitors on Hyprland. Sway should work like Hyprland, and wasn't tried either.
+Text, pictures and files can be copied both ways while a viewer controls the computer. Tried on hidden desktops with Chromium on Hyprland, KDE and GNOME, and with Thunar on KDE and Files (Nautilus) on GNOME.
+
+On GNOME, if you already gave permission to share the screen without the clipboard, sharing goes on that way. To include the clipboard, run `laminar ask` on that desktop. It asks again and starts the service after a yes. If you start the host by hand, run `laminar-wayland --ask` once before starting it. Saying no keeps your previous permission.
+
+It shows one monitor at the size it has. Not there yet: the viewer's own size and extra screens, the microphone, controllers, "Start in", locking the pointer for games, and 10-bit monitors on Hyprland. Sway should work like Hyprland, and wasn't tried either.
 
 ## Tier 2 test, for developers
 

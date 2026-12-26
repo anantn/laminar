@@ -28,6 +28,7 @@ struct Portal {
   ~Portal() {
     if (bus && !session.empty()) sd_bus_call_method(bus, name, session.c_str(), "org.freedesktop.portal.Session", "Close", nullptr, nullptr, "");
     sd_bus_flush_close_unref(bus);
+    live_clip_free(clip);
   }
   static inline std::atomic<bool> asks{false}; // it gave no leave for the next time
   static std::string kept() { return std::string(getenv("HOME")) + "/.laminar/wayland-permission"; }
@@ -41,13 +42,16 @@ struct Portal {
     auto &a = *static_cast<Answer *>(p);
     a.here = true;
     if (sd_bus_message_read(m, "u", &a.code) < 0 || a.code) return 0;
+    return fields(m, a.take);
+  }
+  static int fields(sd_bus_message *m, const Take &take) {
     if (sd_bus_message_enter_container(m, 'a', "{sv}") < 0) return 0;
     while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
       const char *key;
       if (sd_bus_message_read(m, "s", &key) < 0) break;
       const char *type;
       if (sd_bus_message_peek_type(m, nullptr, &type) < 0 || sd_bus_message_enter_container(m, 'v', type) < 0) break;
-      if (a.take) a.take(key, m);
+      if (take) take(key, m);
       while (!sd_bus_message_at_end(m, false)) if (sd_bus_message_skip(m, nullptr) < 0) return 0;
       sd_bus_message_exit_container(m), sd_bus_message_exit_container(m);
     }
@@ -84,7 +88,86 @@ struct Portal {
     sd_bus_error_free(&e), sd_bus_message_unref(m), sd_bus_slot_unref(slot);
     return r >= 0 && answer.here && !answer.code;
   }
-  bool open() {
+  // Clipboard calls share the session's bus. Only their replies come back
+  // here. The programs at either end of a pipe may take their time.
+  static constexpr const char *clipboard = "org.freedesktop.portal.Clipboard";
+  int enabled = 0;
+  PortalClip *clip = nullptr;
+  uint64_t selection = 0;
+  struct Pipe {
+    Portal *owner;
+    uint64_t change;
+    std::string kind;
+    uint32_t serial;
+  };
+  void pipe(uint64_t change, const char *kind, uint32_t serial, bool write) {
+    auto p = new Pipe{this, change, write ? kind : "", serial};
+    auto received = [](sd_bus_message *m, void *data, sd_bus_error *) {
+      auto &p = *static_cast<Pipe *>(data);
+      int fd;
+      fd = sd_bus_message_read(m, "h", &fd) > 0 ? fcntl(fd, F_DUPFD_CLOEXEC, 3) : -1;
+      live_clip_fd(p.owner->clip, p.change, p.kind.empty() ? nullptr : p.kind.c_str(), p.serial, fd);
+      return 0;
+    };
+    sd_bus_slot *slot = nullptr;
+    int r = write ? sd_bus_call_method_async(bus, &slot, name, path, clipboard, "SelectionWrite", received, p, "ou", session.c_str(), serial)
+                  : sd_bus_call_method_async(bus, &slot, name, path, clipboard, "SelectionRead", received, p, "os", session.c_str(), kind);
+    if (r < 0) {
+      delete p;
+      return;
+    }
+    sd_bus_slot_set_destroy_callback(slot, [](void *data) { delete static_cast<Pipe *>(data); });
+    sd_bus_slot_set_floating(slot, 1);
+  }
+  void listen() {
+    if (!clip) return;
+    sd_bus_match_signal_async(bus, nullptr, name, path, clipboard, nullptr, [](sd_bus_message *m, void *p, sd_bus_error *) {
+      auto &me = *static_cast<Portal *>(p);
+      const char *s, *kind;
+      if (sd_bus_message_read(m, "o", &s) <= 0 || s != me.session) return 0;
+      if (sd_bus_message_is_signal(m, clipboard, "SelectionOwnerChanged")) {
+        std::vector<const char *> kinds;
+        int own = 0;
+        fields(m, [&](std::string_view key, sd_bus_message *v) {
+          if (key == "session_is_owner") sd_bus_message_read(v, "b", &own);
+          if (key == "mime_types" && sd_bus_message_enter_container(v, 'a', "s") > 0) {
+            while (sd_bus_message_read(v, "s", &kind) > 0) kinds.push_back(kind);
+            sd_bus_message_exit_container(v);
+          }
+        });
+        if (!own) live_clip_owner(me.clip, kinds.data(), kinds.size());
+      } else if (sd_bus_message_is_signal(m, clipboard, "SelectionTransfer")) {
+        uint32_t serial;
+        if (sd_bus_message_read(m, "su", &kind, &serial) > 0) me.pipe(me.selection, kind, serial, true);
+      }
+      return 0;
+    }, nullptr, this);
+  }
+  void copies() {
+    live_clip_turn(clip, this, [](void *p, uint64_t change, const char *const *kinds, size_t n) {
+      auto &me = *static_cast<Portal *>(p);
+      me.selection = change;
+      sd_bus_message *m = nullptr;
+      if (sd_bus_message_new_method_call(me.bus, &m, name, path, clipboard, "SetSelection") < 0) return;
+      sd_bus_message_append(m, "o", me.session.c_str());
+      sd_bus_message_open_container(m, 'a', "{sv}");
+      sd_bus_message_open_container(m, 'e', "sv");
+      sd_bus_message_append(m, "s", "mime_types");
+      sd_bus_message_open_container(m, 'v', "as");
+      sd_bus_message_open_container(m, 'a', "s");
+      for (size_t i = 0; i < n; ++i) sd_bus_message_append(m, "s", kinds[i]);
+      for (int i = 0; i < 4; ++i) sd_bus_message_close_container(m);
+      sd_bus_message_set_expect_reply(m, 0);
+      sd_bus_send(me.bus, m, nullptr);
+      sd_bus_message_unref(m);
+    }, [](void *p, uint64_t change, const char *kind) {
+      static_cast<Portal *>(p)->pipe(change, kind, 0, false);
+    }, [](void *p, uint32_t serial, bool ok) {
+      auto &me = *static_cast<Portal *>(p);
+      sd_bus_call_method_async(me.bus, nullptr, name, path, clipboard, "SelectionWriteDone", nullptr, nullptr, "oub", me.session.c_str(), serial, int(ok));
+    });
+  }
+  bool open(bool managed, bool fresh = false) {
     if (sd_bus_open_user(&bus) < 0) return fprintf(stderr, "No session bus\n"), false;
     if (!property(remote, "version") || !property(cast, "version")) return fprintf(stderr, "This desktop has no portal for sharing its screen and taking input\n"), false;
     auto text = [](std::string &to) { return [&to](sd_bus_message *m) { const char *s; if (sd_bus_message_read(m, "s", &s) >= 0) to = s; }; };
@@ -95,14 +178,21 @@ struct Portal {
       return static_cast<Portal *>(p)->over = true, 0;
     }, this);
     auto mine = [&](sd_bus_message *m) { sd_bus_message_append(m, "o", session.c_str()); };
-    std::string token;
-    std::getline(std::ifstream(kept()), token);
+    std::string token, grant;
+    if (!fresh) {
+      std::ifstream file(kept());
+      std::getline(file, token);
+      std::getline(file, grant);
+    }
     std::vector<Option> devices{{"types", 'u', 3, {}}, {"persist_mode", 'u', 2, {}}};
     if (!token.empty()) devices.push_back({"restore_token", 's', 0, token});
     if (!ask(remote, "SelectDevices", devices, mine)) return false;
     uint32_t cursors = property(cast, "AvailableCursorModes");
     if (!(cursors & 4)) return fprintf(stderr, "This desktop can't send the pointer apart from the picture\n"), false;
     if (!ask(cast, "SelectSources", {{"types", 'u', 1, {}}, {"multiple", 'b', 0, {}}, {"cursor_mode", 'u', 4, {}}}, mine)) return false;
+    // A saved screen-only grant must be restored exactly as before.
+    if (!managed && (token.empty() || grant == "clipboard"))
+      sd_bus_call_method_async(bus, nullptr, name, path, clipboard, "RequestClipboard", nullptr, nullptr, "oa{sv}", session.c_str(), 0);
     if (token.empty()) fprintf(stderr, "Waiting for a yes at the computer: its desktop asks whether to share the screen\n");
     token.clear();
     uint32_t allowed = 0;
@@ -110,18 +200,26 @@ struct Portal {
       std::string_view k = key;
       if (k == "devices") sd_bus_message_read(m, "u", &allowed);
       else if (k == "restore_token") text(token)(m);
+      else if (k == "clipboard_enabled") sd_bus_message_read(m, "b", &enabled);
       else if (k == "streams") streams(m);
     }, 300);
     if (!started || !node) return false;
     if (allowed != (allowed | 3)) fprintf(stderr, "The desktop lets Laminar show the screen, but not use %s\n", allowed & 1 ? "the mouse" : allowed & 2 ? "the keyboard" : "mouse and keyboard");
-    // It is good for one time, and each time gives the next.
+    if (!managed && !enabled) fprintf(stderr, "Sharing without the clipboard. To ask for it, run laminar ask or laminar-wayland --ask at this computer.\n");
+    // Each token is good once. Keep the old file until a new yes is on disk.
     asks = true;
-    mkdir((std::string(getenv("HOME")) + "/.laminar").c_str(), 0700);
-    if (int fd = ::open(kept().c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); fd >= 0) {
-      if (asks = token.empty() || write(fd, token.data(), token.size()) != ssize_t(token.size()); asks && !token.empty()) fprintf(stderr, "The desktop will ask again next time: %s can't be written\n", kept().c_str());
-      close(fd);
+    if (!token.empty()) {
+      if (enabled) token += "\nclipboard";
+      mkdir((std::string(getenv("HOME")) + "/.laminar").c_str(), 0700);
+      auto tmp = kept() + ".XXXXXX";
+      if (int fd = mkstemp(tmp.data()); fd >= 0) {
+        bool written = write(fd, token.data(), token.size()) == ssize_t(token.size());
+        if (close(fd) == 0 && written && !rename(tmp.c_str(), kept().c_str())) asks = false;
+        else unlink(tmp.c_str());
+      }
+      if (asks) fprintf(stderr, "The desktop's answer couldn't be saved\n");
     }
-    return true;
+    return !fresh || !asks;
   }
   void streams(sd_bus_message *m) {
     if (sd_bus_message_enter_container(m, 'a', "(ua{sv})") < 0) return;
@@ -227,6 +325,7 @@ struct Portal {
   bool turn() { // hears what the desktop has to say
     int r;
     while ((r = sd_bus_process(bus, nullptr)) > 0) {}
+    if (clip && !over) copies();
     return r >= 0 && !over;
   }
 };

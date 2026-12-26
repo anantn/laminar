@@ -187,7 +187,8 @@ pub(super) extern "C" fn live_new_pairing(l: &Live) -> bool {
 }
 /// Share this computer's clipboard, text, images and files, in every session
 /// of `l` whose viewer has control, until the process ends. `display` is an
-/// X11 one or a Mac's pasteboard, null for the usual one. Returns 1, 0 in a
+/// X11 name (with a colon), the Wayland host's WAYLAND_DISPLAY, or a Mac's
+/// pasteboard. Null for the usual one. Returns 1, 0 in a
 /// test (LAMINAR_TRIAL is set), or negative if it can't.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", windows))]
 #[unsafe(no_mangle)]

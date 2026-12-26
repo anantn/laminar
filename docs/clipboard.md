@@ -10,7 +10,7 @@ Copy on one computer, paste on the other: text, images and files, both ways, for
 | **What crosses when somebody copies** | Text, up to 4 MiB. Of an image or files only the size and names. |
 | **What crosses when somebody pastes** | The image (PNG, up to 64 MiB) or the files. |
 | **At the start of a session** | The viewer's clipboard goes to the host, not the other way: a person arrives with what they copied. |
-| **Passwords** | What an app marks as concealed or transient is not sent, and nobody is told that there was something. On Linux that is KDE's mark for passwords. It was tried with a test window made with GTK 4, on X11, sway and KDE, and with KeePassXC on X11 and sway. Not yet on GNOME. |
+| **Passwords** | What an app marks as concealed or transient is not sent, and nobody is told that there was something. On Linux that is KDE's mark for passwords. It was tried with a test window made with GTK 4, on X11, Sway, Hyprland, KDE and GNOME, and with KeePassXC on X11 and Sway. |
 | **Logs** | Never contents, names or sizes. |
 | **Where files go** | Where they are pasted or dropped, under the first free name. They appear when all of them are complete, or not at all. |
 | **Links and devices in a folder** | Left out: a link may lead anywhere. |
@@ -19,8 +19,9 @@ The core (`core/live/src/clip.rs`) owns all of it. A platform only watches its c
 
 | | Text | Images | Files | How |
 |---|---|---|---|---|
-| Linux host, and viewer on X11 | both ways | both ways | both ways | `x11.rs`. A file manager that pastes gets addresses in `~/.cache/laminar`, so files are fetched there first. |
-| Linux viewer on Wayland | from the host | from the host | from the host | `wayland.rs`. Tried on Hyprland; KDE and GNOME not yet. Hyprland tells only a program's first data device what was copied, and that is SDL's, so nothing copied there reaches the host yet. |
+| Linux host and viewer on X11 | both ways | both ways | both ways | `x11.rs`. A file manager that pastes gets addresses in `~/.cache/laminar`, so files are fetched there first. |
+| Linux host on Wayland | both ways | both ways | both ways | `wayland.rs` uses data control on Hyprland and KDE, and the Clipboard portal on GNOME. Tried with Chromium on all three, Nautilus on GNOME and Thunar on KDE. Files wait in the same folder as on X11. |
+| Linux viewer on Wayland | both ways | both ways | both ways | `wayland.rs` uses data control on Hyprland and KDE. On GNOME the viewer reads and sets the clipboard when its window has the keyboard. |
 | Windows host and viewer | both ways | both ways | both ways | `windows.rs`. An OLE object: Explorer reads the files straight from the session and shows its own progress. |
 | Mac host and viewer | both ways | both ways | both ways | `mac.rs`. Promises: fetched to a temporary folder when a program pastes. |
 | iPhone and iPad | both ways | both ways, up to 16 MB from the computer | both ways, chosen and saved by hand | `ios.rs`. To the phone at once, as the session ends when the person leaves the app. From it when the person pastes in the session, and with Paste in More: `Link.paste` in `Client.swift`. |
@@ -51,7 +52,7 @@ The core (`core/live/src/clip.rs`) owns all of it. A platform only watches its c
 
 **Other devices of the owner.** What came from the other side is put on Apple's clipboards for this device only, so Universal Clipboard doesn't pass it on. Images and files are marked so that clipboard histories don't fetch them before somebody pastes.
 
-**Known gaps.** Paste from a menu on the computer, or with other keys such as Ctrl+Shift+V, takes what the computer has, not what was copied on an iPhone or iPad or in front of a web page. Videos can't be chosen under Photos, only sent as files. On a Linux host Firefox takes only the first of several files (tried with two photos on X11, Firefox 153); Thunar takes them all. On a Windows host, more than 64 MB of files don't paste into a web page, only into a folder. Files and photos from a phone have been tried in a simulator and an emulator, not on a real phone. On a Wayland desktop only what KWin and Mutter pass on to X11 crosses.
+**Known gaps.** Paste from a menu on the computer, or with other keys such as Ctrl+Shift+V, takes what the computer has, not what was copied on an iPhone or iPad or in front of a web page. Videos can't be chosen under Photos, only sent as files. On a Linux host Firefox takes only the first of several files (tried with two photos on X11, Firefox 153); Thunar takes them all. On a Windows host, more than 64 MB of files don't paste into a web page, only into a folder. Files and photos from a phone have been tried in a simulator and an emulator, not on a real phone. On GNOME a screen shared with an older permission has no clipboard. Run `laminar ask` on that desktop to give permission again. A GNOME viewer has to come to the front before it can pass on a copy. Files can't be dragged out of the picture.
 
 ## Dragging files out: Mac to Mac
 

@@ -464,11 +464,24 @@ impl Clip {
     }
     /// `page`: the files are a web page's, and this is their list.
     fn offer(&self, c: Copied, paste: bool, page: Option<Vec<Entry>>) -> Option<u32> {
+        self.offer_in(c, paste, page, None)
+    }
+    // A host may have started reading in an earlier session.
+    fn offer_in(
+        &self,
+        c: Copied,
+        paste: bool,
+        page: Option<Vec<Entry>>,
+        session: Option<u32>,
+    ) -> Option<u32> {
         // With files, text is only their names here and an image their icon.
         let alone = c.files.is_empty();
         let text = c.text.filter(|t| alone && !t.is_empty() && t.len() <= TEXT_LIMIT);
         let image = c.image.filter(|i| alone && !i.is_empty() && i.len() <= IMAGE_LIMIT);
         let mut s = self.state();
+        if session.is_some_and(|id| s.open.is_none() || s.session != id) {
+            return None;
+        }
         if !paste {
             // A drop still to be pasted here must not become this instead.
             (s.given, s.wanted) = (None, None);
@@ -1488,7 +1501,7 @@ mod windows;
 pub(crate) static WAYLAND: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
-/// This computer's clipboard, one for the process. `display` is an X11 one,
+/// This computer's clipboard, one for the process. `display` is an X11 or Wayland one,
 /// or the environment's, or a Mac's or iPhone's pasteboard by name. None in a test: its
 /// sessions must neither read nor change the clipboard of whoever uses the
 /// computer. With LAMINAR_CLIPBOARD=none a test gets one that is nobody's.
@@ -1519,6 +1532,9 @@ pub(crate) fn shared(display: Option<&str>) -> Result<Option<Clip>> {
         let new = Clip::default();
         #[cfg(target_os = "linux")]
         match WAYLAND.swap(std::ptr::null_mut(), std::sync::atomic::Ordering::AcqRel) {
+            at if at.is_null() && display.is_some_and(|d| !d.contains(':')) => {
+                wayland::host(new.clone())?
+            }
             at if at.is_null() => x11::watch(new.clone(), display)?,
             // Safe: the viewer says when it closes (`viewer::wayland`).
             at => {
