@@ -56,7 +56,7 @@ See more at [laminardesktop.org](https://laminardesktop.org).
 | Linux with X11 or Wayland | ✓ | ✓ | [Host (.deb)](https://github.com/anantn/laminar/releases/download/v0.13/laminar-host_0.13_amd64.deb) and [viewer (Flatpak)](https://laminardesktop.org/flatpak/Laminar.flatpakref) |
 | Arch and Omarchy | ✓ | ✓ | [Host](https://github.com/anantn/laminar/releases/download/v0.13/laminar-host-0.13-1-x86_64.pkg.tar.zst) and [viewer](https://github.com/anantn/laminar/releases/download/v0.13/laminar-viewer-0.13-1-x86_64.pkg.tar.zst) |
 | Steam Deck | | ✓ | [Flatpak](https://laminardesktop.org/flatpak/Laminar.flatpakref), installed in Desktop Mode |
-| Android 11 or later | | ✓ | 1. [Join the testers' group](https://groups.google.com/g/laminar-testers/about)<br>2. [Get the app from Google Play](https://play.google.com/apps/testing/com.dreambard.laminar) with the same Google account |
+| Android 11 or later | | ✓ | Open beta, anyone can join:<br>1. [Join the testers' group](https://groups.google.com/g/laminar-testers/about)<br>2. [Get the app from Google Play](https://play.google.com/apps/testing/com.dreambard.laminar) with the same Google account |
 | iPhone, iPad, Apple TV | | ✓ | [Build it yourself](docs/build.md) or [sign up for TestFlight access](https://laminardesktop.org/testflight) |
 | Browser | | ✓ | [Included with the host](docs/connecting.md#in-a-browser) |
 
