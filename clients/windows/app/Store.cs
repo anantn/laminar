@@ -55,8 +55,25 @@ public sealed class Store
 
     public static Store Load()
     {
-        try { return JsonSerializer.Deserialize<Store>(File.ReadAllText(FilePath), Json) ?? new(); }
+        try { return Read(); }
+        catch (Exception e) when (Held(e)) { return new(); }
+    }
+
+    static Store Read()
+    {
+        try { return JsonSerializer.Deserialize<Store>(Soon(() => File.ReadAllText(FilePath)), Json) ?? new(); }
         catch (Exception e) when (e is FileNotFoundException or JsonException) { return new(); }
+    }
+
+    /// Another program, such as a virus scanner or a backup, may hold a file for a moment.
+    static bool Held(Exception e) => e is UnauthorizedAccessException or (IOException and not FileNotFoundException and not DirectoryNotFoundException);
+    internal static T Soon<T>(Func<T> act)
+    {
+        for (int tries = 0; ; tries++)
+        {
+            try { return act(); }
+            catch (Exception e) when (tries < 20 && Held(e)) { Thread.Sleep(25); }
+        }
     }
 
     public Options For(string address)
@@ -71,15 +88,18 @@ public sealed class Store
         using var gate = new Mutex(false, @"Local\Laminar.Viewer.Store");
         try { gate.WaitOne(); }
         catch (AbandonedMutexException) { }
+        Store? current = null;
         try
         {
-            var current = Load();
+            current = Read();
             edit(current);
-            var temp = FilePath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(current, Json));
-            File.Move(temp, FilePath, overwrite: true);
             (Computers, Preferences) = (current.Computers, current.Preferences);
+            var temp = FilePath + ".tmp";
+            var text = JsonSerializer.Serialize(current, Json);
+            Soon(() => { File.WriteAllText(temp, text); File.Move(temp, FilePath, overwrite: true); return true; });
         }
+        // Held for longer: the change shows, but isn't saved. Never a reason for the app to close.
+        catch (Exception e) when (Held(e)) { App.Log(e); if (current is null) edit(this); }
         finally { gate.ReleaseMutex(); }
     }
 
