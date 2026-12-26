@@ -355,7 +355,17 @@ func screenLog(_ text: String) { FileHandle.standardError.write(Data("Screen: \(
     }
     guard let best = fit.min(by: { abs($0.refreshRate - Double(size.hz)) < abs($1.refreshRate - Double(size.hz)) })
     else { return }
-    screenLog("select \(best.pixelWidth)x\(best.pixelHeight) \(best.refreshRate) Hz: \(CGDisplaySetDisplayMode(id, best, nil).rawValue)")
+    // After a display is plugged in, CGDisplaySetDisplayMode reports success but macOS keeps the remembered size.
+    // macOS takes a configuration, but one that lasts until logout makes it forget mirroring.
+    var config: CGDisplayConfigRef?
+    guard CGBeginDisplayConfiguration(&config) == .success else { return }
+    var result = CGConfigureDisplayWithDisplayMode(config, id, best, nil)
+    if result == .success {
+      result = CGCompleteDisplayConfiguration(config, .forAppOnly)
+    } else {
+      CGCancelDisplayConfiguration(config)
+    }
+    screenLog("select \(best.pixelWidth)x\(best.pixelHeight) \(best.refreshRate) Hz: \(result.rawValue)")
   }
   func remove() { releaseDisplay() }
   private var bright = false
