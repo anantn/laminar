@@ -7,6 +7,7 @@
 //!                                    how many sound packets came and how loud they were
 //!     newcomer talk HOST:PORT FILE S the same, and is a microphone that hears a tone,
 //!                                    open only while an app on the host listens
+//!     newcomer pads HOST:PORT CODE   presses A and moves the sticks on two controllers, prints rumble
 //!     newcomer see HOST:PORT CODE S  pairs with a code the computer opened for tests, stays S seconds, and
 //!                                    prints each second how many pictures came, and what the
 //!                                    host says: open, locked or asking for permission
@@ -26,7 +27,7 @@ use anyhow::{Context, Result, bail};
 use laminar_live::{
     Action, NEW_CODE, Sample,
     clip::Copied,
-    viewer::{Dialed, Viewer, call_me, clipboard, granted},
+    viewer::{Controllers, Dialed, Feel, Pad, Viewer, call_me, clipboard, granted},
     vouch::{DONE, Invite, OVER},
 };
 use std::{
@@ -65,11 +66,15 @@ fn dial(host: &str, code: &str, saved: &mut Vec<u8>) -> Result<Dialed> {
     println!("connected to {host}");
     Ok(viewer)
 }
-fn hear(viewer: Dialed, seconds: u64) -> Result<()> {
+fn blind(viewer: Dialed) -> Viewer {
     #[cfg(not(target_vendor = "apple"))]
-    let mut viewer = viewer.viewer(Box::new(Blind));
+    let viewer = viewer.viewer(Box::new(Blind));
     #[cfg(target_vendor = "apple")]
-    let mut viewer = viewer.viewer();
+    let viewer = viewer.viewer();
+    viewer
+}
+fn hear(viewer: Dialed, seconds: u64) -> Result<()> {
+    let mut viewer = blind(viewer);
     let (start, mut pcm, mut chunk, mut told, mut before) = (Instant::now(), [0f32; 960], 0, 0, 0);
     let mut loudest = 0f32;
     while start.elapsed() < Duration::from_secs(seconds) {
@@ -91,10 +96,7 @@ fn hear(viewer: Dialed, seconds: u64) -> Result<()> {
     Ok(())
 }
 fn see(viewer: Dialed, seconds: u64, steps: &[&str]) -> Result<()> {
-    #[cfg(not(target_vendor = "apple"))]
-    let mut viewer = viewer.viewer(Box::new(Blind));
-    #[cfg(target_vendor = "apple")]
-    let mut viewer = viewer.viewer();
+    let mut viewer = blind(viewer);
     let (w, h) = viewer.size();
     println!("{w}x{h}, a Windows PC: {}", viewer.windows_host());
     let mut planes = [vec![0; (w * h * 4) as usize], vec![0; (w * h * 4) as usize]];
@@ -173,10 +175,7 @@ fn see(viewer: Dialed, seconds: u64, steps: &[&str]) -> Result<()> {
 }
 /// 440 Hz at a quarter of full, while the host says that an app listens.
 fn talk(viewer: Dialed, seconds: u64) -> Result<()> {
-    #[cfg(not(target_vendor = "apple"))]
-    let mut viewer = viewer.viewer(Box::new(Blind));
-    #[cfg(target_vendor = "apple")]
-    let mut viewer = viewer.viewer();
+    let mut viewer = blind(viewer);
     println!("microphone there: {}, tells when an app listens: {}", viewer.microphone(), viewer.listening().is_some());
     let (start, mut opened, mut said) = (Instant::now(), None::<Instant>, 0u64);
     while start.elapsed() < Duration::from_secs(seconds) {
@@ -199,11 +198,45 @@ fn talk(viewer: Dialed, seconds: u64) -> Result<()> {
     }
     Ok(())
 }
+/// Two games in tests/conform/linux_pad_game.cpp read these. Stay plugged in until the session ends.
+fn pads(viewer: Dialed) -> Result<()> {
+    struct Pair(Instant);
+    impl Controllers for Pair {
+        fn sample(&self, slot: usize) -> Option<Pad> {
+            let down = (2..4).contains(&self.0.elapsed().as_secs());
+            (slot < 2).then_some(Pad {
+                caps: 7,
+                kind: slot as u8 + 1,
+                buttons: u32::from(down),
+                lx: if down { 16512 } else { 0 },
+                ry: if down { 32767 } else { 0 },
+                ..Pad::default()
+            })
+        }
+        fn rumble(&mut self, slot: usize, strength: u8, _: u8) {
+            println!("pad {slot} rumble {strength}");
+        }
+        fn feel(&mut self, slot: usize, f: Feel) {
+            if f.kind == 1 {
+                self.rumble(slot, f.data[0], f.data[4]);
+            }
+        }
+    }
+    let mut viewer = blind(viewer);
+    let mut pair = Pair(Instant::now());
+    while pair.0.elapsed().as_secs() < 5 {
+        viewer.step()?;
+        viewer.controllers(&mut pair);
+        sleep(Duration::from_millis(2));
+    }
+    Ok(())
+}
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(|s| &**s).collect();
     call_me("Test TV");
     match args[..] {
+        ["pads", host, code] => pads(dial(host, code, &mut vec![])?)?,
         ["code", host, file] => {
             let mut saved = vec![];
             // Kept as an app keeps it, also if the computer is gone right after.
