@@ -9,6 +9,8 @@ Laminar shares this computer's screen with your own devices.
 
   laminar                 turn sharing on and let a device in
   laminar --pair 1234     let in the device that shows these digits, also over SSH
+  laminar --dictation     show whether dictation is on
+                          add on or off to change it, or remove to delete the model
   laminar off             turn sharing off
   laminar status          what it is doing
   laminar viewers         the devices that were let in
@@ -82,7 +84,7 @@ case ${1:-} in
     # As --lan has it: only Ethernet and Wi-Fi of the computer itself, home addresses, no bridges and no container's network.
     all=$({ address; ip -4 -o address show scope global up | while read -r _ name _ ip _; do
       [ -e "/sys/class/net/$name/device" ] && [ ! -e "/sys/class/net/$name/bridge" ] || continue
-      case $ip in 10.* | 192.168.* | 172.1[6-9].* | 172.2?.* | 172.3[01].*) echo "${ip%/*}" ;; esac; done; } | sed '/^$/d; s/^/  /' | sort -u)
+      case $ip in (10.* | 192.168.* | 172.1[6-9].* | 172.2?.* | 172.3[01].*) echo "${ip%/*}" ;; esac; done; } | sed '/^$/d; s/^/  /' | sort -u)
     echo "${all:-  (none found. Put one into ~/.config/laminar.conf, such as LAMINAR_ADDRESS=192.168.1.20, and run laminar again)}"
     while printf "Then type the four digits it shows here (or press Return to finish): " && read -r code && [ -n "$code" ]; do
       if "$here/laminar-host" --pair "$code"; then echo "It's in."; break; fi
@@ -103,7 +105,7 @@ case ${1:-} in
     (wait=0 share --remove-viewer "$2"); said=$?
     systemctl --user is-enabled --quiet laminar.service && systemctl --user start laminar.service
     exit $said ;;
-  --pair) exec "$here/laminar-host" "$@" ;;
+  --pair | --dictation) exec "$here/laminar-host" "$@" ;;
   share) shift; wait=${INVOCATION_ID:+30} share "$@" ;;
   -h | --help) usage ;;
   *) usage >&2; exit 1 ;;

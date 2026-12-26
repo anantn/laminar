@@ -51,8 +51,7 @@ def targets(s, run):
     if run.startswith("derp-to-direct-"):
         limits.update(direct_rtt_below_20_ms_after_ms=1000)
     if run.startswith("busy-"):
-        # Additional stress test. The seam ceiling comes from the pre-fix
-        # bloom control. Gate interactive metrics during competing work.
+        # The reference wallpaper sets the seam limit under load.
         limits.update(seam_p95=7.1086, longest=250, motion_p95=40, ghosts=0, missing=0,
                       missed=0, inexact=0, typing_p95=150, scroll_focus=250)
         b = s["native"]["busy"]
@@ -77,8 +76,17 @@ if __name__ == "__main__":
     run = Path(sys.argv[1])
     score = json.loads((run / "score.json").read_text())
     baseline = json.loads(Path(__file__).with_name("baseline.json").read_text())
-    worse = [] if run.name.startswith("busy-") else regressions(score, baseline[run.name])
-    absolute = targets(score, run.name)
-    print(run.name, "QUAL1b", ", ".join(worse) or ("n/a" if run.name.startswith("busy-") else "PASS"),
+    replay = run / "replay"
+    if replay.exists():
+        profile, seed = replay.read_text().split()
+        key = f"busy-{seed}" if "busy" in score.get("native", {}) else f"{profile}-{seed}"
+    else:
+        key = run.name  # Saved runs without replay metadata use the exact key.
+    busy = key.startswith("busy-")
+    if not busy and key not in baseline:
+        sys.exit(f"No baseline for {key}. Available profile-seed pairs: {', '.join(baseline)}")
+    worse = [] if busy else regressions(score, baseline[key])
+    absolute = targets(score, key)
+    print(run.name, "baseline", ", ".join(worse) or ("n/a" if busy else "PASS"),
           "targets", ", ".join(absolute) or "PASS", flush=True)
     sys.exit(bool(worse or absolute))

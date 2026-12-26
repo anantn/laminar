@@ -67,7 +67,7 @@ fn matrix(tag: &str, engines: &str, seeds: &str, workers: &str) -> BTreeMap<Stri
             workers,
         ],
     ));
-    // WP3 adds exactly two top-level viewer files alongside the cell directories.
+    // The viewer needs both files alongside the cell directories.
     for file in ["index.html", "matrix.json"] {
         assert!(output(tag).join(file).is_file());
     }

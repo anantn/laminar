@@ -5,9 +5,11 @@ options, pairing and settings. The viewer exe keeps the pairing secrets
 (`computers.dpapi`, DPAPI) and draws each stream in its own window:
 
 - `laminar-viewer.exe --bridge` answers JSON lines on stdin and stdout: list,
-  probe, knock, forget, and the choices for each computer (see `src/bridge.rs`).
-- `laminar-viewer.exe --session=ADDRESS [--code=8DIGITS]` runs one stream and
-  reports `connecting`, `words`, `connected` and `ended` as JSON lines.
+  probe, find, forget, and the choices for each computer (see `../src/bridge.rs`).
+- `laminar-viewer.exe --session=ADDRESS` runs one stream and reports events
+  such as `connecting`, `connected` and `ended` as JSON lines. To pair, the app
+  adds `--code=new`. The viewer sends a `code` event with four digits that the
+  app shows on this PC. Type them in Laminar on the computer you want to use.
 
 What a session connects with (speakers, microphone, screen, start in, resolution,
 bandwidth) is the viewer's: it gives the page its rows, in order and with their words,
@@ -18,8 +20,8 @@ rest in `app.json`: each computer's nickname and last connected, and the frame r
 
 Needs the .NET 10 SDK (`winget install Microsoft.DotNet.SDK.10`); no Visual Studio. Build on Windows, from this folder:
 
-```
-dotnet publish -c Release
+```powershell
+dotnet publish -c Release -p:IncludeSourceRevisionInInformationalVersion=false "-p:InformationalVersion=laminar-source $(git rev-parse HEAD)%3B"
 ```
 
 The app lands in `bin\Release\net10.0-windows10.0.26100.0\win-x64\publish`, self-contained (.NET and the Windows App SDK ship beside it; users install nothing). Publishing leaves out what the app doesn't use of both and compiles the rest ahead, so a class that is only found by its name at run time can be missing there: try a change with the published app. `dotnet build` is quicker and leaves nothing out. Then copy `laminar-viewer.exe` (from `clients/windows/windows.sh`) into the
@@ -36,6 +38,9 @@ task or starts the host; `--screen=share-off|share-ready|share-ask|share-more|sh
 with `--share-fixture=share-status.json` draws the page for screenshots.
 
 ## The installer
+
+Use the publish folder above for `APP`. The installer checks that `Laminar.dll`,
+the host and the viewer all carry the same commit.
 
 `tools/installer/build.sh APP HOST VIEWER GUARD DRIVERS OUT.exe` packs all of it into one
 file (about 35 MB, not signed), with the two drivers. The host fetches the speech recognizer

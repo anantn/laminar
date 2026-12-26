@@ -3,8 +3,9 @@
 #
 #     tools/installer/build.sh APP HOST VIEWER GUARD DRIVERS OUT.exe
 #
-# APP is the folder that `dotnet publish -c Release` of clients/windows/app fills, with
-# "-p:InformationalVersion=laminar-source COMMIT%3B" so that it says its commit. HOST and GUARD come from hosts/windows/build.sh,
+# APP is the publish folder from this command in clients/windows/app (PowerShell):
+#     dotnet publish -c Release -p:IncludeSourceRevisionInInformationalVersion=false "-p:InformationalVersion=laminar-source $(git rev-parse HEAD)%3B"
+# HOST and GUARD come from hosts/windows/build.sh,
 # VIEWER from clients/windows/windows.sh, and DRIVERS holds display/ and pad/ as their
 # author signed them. Needs makensis (brew install makensis). The file isn't signed.
 #

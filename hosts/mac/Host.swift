@@ -537,7 +537,7 @@ private final class MacIO {
         argument("--trial-pipe") != nil, argument("--epoch").flatMap(Double.init)?.isFinite == true,
         FileManager.default.isWritableFile(atPath: reportDirectory() + "/source.raw")
       else {
-        print("This trial requires the loopback fixture. Run clients/apple/emulate.sh <profile> studio.")
+        print("This trial requires a local test connection. Run clients/apple/emulate.sh <profile>.")
         exit(2)
       }
     #endif

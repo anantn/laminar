@@ -18,8 +18,7 @@ a40581a24263866dca19911928f7bc4eb354ff78d9dd56dbf0f55fc4fd923726 codec_app_def.h
 f974d269b5935e8dc7265b8bfc02f60e5185b4d6165d30541d2758a4506f1979 codec_def.h
 7064ce53c15b1ed4295740a01293865c3306c23845562fe40bb11c1cea481f36 codec_ver.h
 EOF
-# Without these headers the host would refuse every Intel and AMD card. On 23 Dec
-# 2026 the installed one did, after a line here that nobody saw.
+# Intel and AMD hardware encoding needs the libva headers at build time.
 if ! echo '#include <va/va_enc_hevc.h>' | g++ ${CPPFLAGS:-} -E -xc++ - >/dev/null 2>&1; then
   if [[ -z ${NVIDIA_ONLY:-} ]]; then
     echo "error: no libva headers (libva-dev). NVIDIA_ONLY=1 builds a host for NVIDIA cards alone." >&2

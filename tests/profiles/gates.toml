@@ -1,4 +1,4 @@
-# Initial WP3 thresholds. Unlisted profiles use the cell class.
+# Profiles without a section of their own use the default thresholds.
 [default]
 text_exactness = 0.99
 time_to_exact_ms = 1500

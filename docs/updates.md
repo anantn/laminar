@@ -13,6 +13,18 @@ How somebody who downloaded Laminar gets the next version. There is no server of
 
 The `.flatpak` on the release is one file without a source, so it never updates. Links for people go to `https://laminardesktop.org/flatpak/Laminar.flatpakref`: that file says which key to trust, so it has to come over https all the way. It can't take over an installed single file: it says "already installed" and adds only the source, so `flatpak update` finds nothing. `flatpak uninstall --user com.dreambard.laminar` comes first then, and keeps the paired computers.
 
+## Check a download
+
+Every release has a file `SHA256SUMS` with the checksum of each download. Compare yours with the line that has its name:
+
+| On | Command |
+|---|---|
+| Mac | `shasum -a 256 FILE` |
+| Windows, in PowerShell | `Get-FileHash FILE` |
+| Linux | `sha256sum FILE` |
+
+The Windows installer isn't signed yet, so Windows warns when you open the one you downloaded. Updates are different: the Mac and Windows apps check our signature on every update before they install it.
+
 ## What holds
 
 - **No session ends** on a Mac or Windows. The new version waits until no session is open and, on Windows, no device has used the PC for a minute. The Mac app says so over the session after the click on Install and Relaunch, and again when somebody looks for updates meanwhile. Only a device that connects in the few seconds in which the update begins is cut off. On a Mac the app is replaced first, and its sharing part, which runs on its own, when nobody has used the Mac for a minute.

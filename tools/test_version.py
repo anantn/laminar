@@ -48,6 +48,19 @@ class Version(unittest.TestCase):
                 self.assertEqual(version(copy, "check").returncode, 1, f)
                 (copy / f).write_text(kept)
 
+    def test_linux_package_forwards_dictation(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            host = Path(scratch) / "laminar-host"
+            host.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            host.chmod(0o755)
+            wrapper = ROOT / "hosts/linux/package/laminar"
+            env = {"HOME": scratch, "LAMINAR_LIB": scratch}
+            self.assertIn("--dictation", subprocess.check_output(["sh", wrapper, "--help"], env=env, text=True))
+            for args in ([], ["on"], ["off"], ["remove"]):
+                words = ["--dictation", *args]
+                got = subprocess.check_output(["sh", wrapper, *words], env=env, text=True)
+                self.assertEqual(got.splitlines(), words)
+
     def test_linux_package_tells_newer_from_older(self):
         with tempfile.TemporaryDirectory() as scratch:
             there = Path(scratch)
