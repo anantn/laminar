@@ -7,6 +7,12 @@
 //!                                    how many sound packets came and how loud they were
 //!     newcomer talk HOST:PORT FILE S the same, and is a microphone that hears a tone,
 //!                                    open only while an app on the host listens
+//!     newcomer screen HOST CODE FILE CHOICE W H SCALE MONITOR S STEP...  as see, saving the pairing in FILE
+//!                                    (- for a saved code or the main monitor, +NAME for a further window)
+//!                                    start ID before the steps picks a program
+//!                                    talk in place of STEP... sends the microphone tone instead
+//!     newcomer apps HOST:PORT CODE FILE  pairs and lists programs
+//!     newcomer start HOST:PORT FILE ID S  asks for one of those programs
 //!     newcomer pads HOST:PORT CODE   presses A and moves the sticks on two controllers, prints rumble
 //!     newcomer see HOST:PORT CODE S  pairs with a code the computer opened for tests, stays S seconds, and
 //!                                    prints each second how many pictures came, and what the
@@ -15,6 +21,7 @@
 //!     newcomer see HOST:PORT CODE S STEP...  and does this meanwhile: wait SECONDS,
 //!                                    click X Y (0 to 65535), keys 4,5,40 (USB numbers of
 //!                                    keys, as a keyboard has them), letters TEXT (as a phone)
+//!                                    move X Y (0 to 65535), step DX DY (relative),
 //!                                    wheel X Y (points, as a mouse's wheel on a Mac: no begin)
 //!                                    keep FILE (the desktop's picture, as PPM)
 //!                                    together 224,25 (keys at once, let go backwards),
@@ -97,10 +104,12 @@ fn hear(viewer: Dialed, seconds: u64) -> Result<()> {
 }
 fn see(viewer: Dialed, seconds: u64, steps: &[&str]) -> Result<()> {
     let mut viewer = blind(viewer);
+    println!("screens {} monitors {:?} further {:?}", viewer.screens(), viewer.monitors(), viewer.further());
     let (w, h) = viewer.size();
     println!("{w}x{h}, a Windows PC: {}", viewer.windows_host());
     let mut planes = [vec![0; (w * h * 4) as usize], vec![0; (w * h * 4) as usize]];
     let (start, mut told, mut pictures, mut said) = (Instant::now(), 0, 0, None);
+    let mut cursor = None;
     let mut steps = steps.iter();
     let (mut next, mut acts) = (Instant::now(), std::collections::VecDeque::<Action>::new());
     while start.elapsed() < Duration::from_secs(seconds) {
@@ -111,6 +120,13 @@ fn see(viewer: Dialed, seconds: u64, steps: &[&str]) -> Result<()> {
             said = Some(s.locked);
             println!("{:.2} s: {}", start.elapsed().as_secs_f32(), ["open", "locked", "asks for permission"][s.locked.min(2) as usize]);
         }
+        if let Some((shape, pixels)) = viewer.cursor() {
+            let locked = shape.width == 1 && shape.height == 1 && pixels == [0; 4];
+            if cursor != Some(locked) {
+                println!("{:.2} s: pointer {}", start.elapsed().as_secs_f32(), if locked { "locked" } else { "free" });
+                cursor = Some(locked);
+            }
+        }
         if Instant::now() >= next {
             next = Instant::now() + Duration::from_millis(60);
             if let Some(a) = acts.pop_front() {
@@ -120,7 +136,9 @@ fn see(viewer: Dialed, seconds: u64, steps: &[&str]) -> Result<()> {
                 let mut word = || steps.next().copied().unwrap_or_default();
                 let act = |kind, key: u16, x, y| Action { kind, key, x, y, ..Default::default() };
                 match *step {
+                    "resize" => viewer.resizing(),
                     "wait" => next = Instant::now() + Duration::from_secs_f32(word().parse()?),
+                    "move" | "step" => acts.push_back(act(if *step == "move" { 8 } else { 1 }, 0, word().parse()?, word().parse()?)),
                     "click" => acts.extend([act(8, 0, word().parse()?, word().parse()?), act(6, 0, 0, 0), act(7, 0, 0, 0)]),
                     "wheel" => acts.push_back(Action { phase: 2, ..act(3, 0, word().parse()?, word().parse()?) }),
                     "keys" => {
@@ -176,6 +194,7 @@ fn see(viewer: Dialed, seconds: u64, steps: &[&str]) -> Result<()> {
 /// 440 Hz at a quarter of full, while the host says that an app listens.
 fn talk(viewer: Dialed, seconds: u64) -> Result<()> {
     let mut viewer = blind(viewer);
+    viewer.mic_switch(true);
     println!("microphone there: {}, tells when an app listens: {}", viewer.microphone(), viewer.listening().is_some());
     let (start, mut opened, mut said) = (Instant::now(), None::<Instant>, 0u64);
     while start.elapsed() < Duration::from_secs(seconds) {
@@ -236,6 +255,19 @@ fn main() -> Result<()> {
     let args: Vec<&str> = args.iter().map(|s| &**s).collect();
     call_me("Test TV");
     match args[..] {
+        ["apps", host, code, file] => {
+            let mut saved = vec![];
+            let viewer = blind(dial(host, code, &mut saved)?);
+            fs::write(file, saved)?;
+            for (id, name) in viewer.launchers() {
+                println!("{id} {name}");
+            }
+            drop(viewer);
+        }
+        ["start", host, file, id, seconds] => {
+            let dialed = Viewer::dial(host, "", &mut fs::read(file)?, None, 1, false, 0, None, true, id, "", show, false)?;
+            see(dialed, seconds.parse()?, &[])?
+        }
         ["pads", host, code] => pads(dial(host, code, &mut vec![])?)?,
         ["code", host, file] => {
             let mut saved = vec![];
@@ -247,6 +279,27 @@ fn main() -> Result<()> {
         ["again", host, file] => drop(dial(host, "", &mut fs::read(file)?)?),
         ["hear", host, file, seconds] => {
             hear(dial(host, "", &mut fs::read(file)?)?, seconds.parse()?)?
+        }
+        ["screen", host, code, file, choice, w, h, scale, monitor, seconds, ref steps @ ..] => {
+            let (code, mut saved) = if code == "-" { ("", fs::read(file)?) } else { (code, vec![]) };
+            let (at, monitor) = match monitor.strip_prefix('+') {
+                Some(id) => (Viewer::beside(host, &saved, id)?.to_string(), id),
+                None => (host.to_owned(), if monitor == "-" { "" } else { monitor }),
+            };
+            let size = [w.parse()?, h.parse()?, scale.parse()?];
+            let (app, steps) = match steps {
+                ["start", id, rest @ ..] => (*id, rest),
+                _ => ("", steps),
+            };
+            let v = Viewer::dial(&at, code, &mut saved, Some(size), choice.parse()?, false, 0, None, true, app, monitor, show, false)?;
+            if !code.is_empty() {
+                fs::write(file, saved)?;
+            }
+            if steps == ["talk"] {
+                talk(v, seconds.parse()?)?
+            } else {
+                see(v, seconds.parse()?, steps)?
+            }
         }
         ["see", host, code, seconds, ref steps @ ..] => {
             let (code, mut saved) = match code.strip_prefix('@') {

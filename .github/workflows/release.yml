@@ -60,7 +60,7 @@ jobs:
       - run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends libx11-dev libxext-dev libxfixes-dev libxtst-dev libpulse-dev \
-            libva-dev libwayland-dev libwayland-bin libxkbcommon-dev libpipewire-0.3-dev libsystemd-dev dpkg-dev
+            libva-dev libwayland-dev libwayland-bin libxkbcommon-dev libpipewire-0.3-dev libei-dev libsystemd-dev dpkg-dev
           mkdir speech && curl --retry 5 -fLsS "$SPEECH/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz" --output-dir speech -O
           bash hosts/linux/build.sh
           bash hosts/linux/wayland/build.sh

@@ -2009,28 +2009,30 @@ impl Live {
             mac: self.host && cfg!(target_os = "macos"),
             screens: self.host.then(|| match (self.screens, settings.phone_session != 0) {
                 (0, false) => 0b010,
-                // Linux has one screen, which takes the viewer's size: a
-                // separate display and its own screen would be the same
-                // picture, so it offers the one choice.
-                (0, true) if cfg!(target_os = "linux") => 0b001,
                 (0, true) => 0b111,
                 (n, _) => n,
             }),
             ..Default::default()
         };
         if self.host {
-            if settings.phone_session != 0 {
-                hello.primary_size = Some([settings.width, settings.height]);
-            }
             hello.computer = self.computer.to_str()?.to_owned();
             hello.monitors = crate::monitors::offer();
+            // The Linux hosts list the main monitor first. Its mode may
+            // have changed while we waited for this viewer.
+            let mut size = [settings.width, settings.height];
+            if cfg!(target_os = "linux") && settings.mirror != 0
+                && let Some(main) = hello.monitors.first()
+            {
+                size = [main.width, main.height];
+            }
+            hello.primary_size = (settings.phone_session != 0).then_some(size);
+            hello.mirror = (settings.mirror != 0).then_some(size);
             hello.wake = crate::wake::cards();
             hello.further = crate::beside::can();
             // A host that takes no input opens nothing either.
             if self.adapter.inject.is_some() && !self.gate.alone {
                 hello.launchers = self.launch.offer();
             }
-            hello.mirror = (settings.mirror != 0).then_some([settings.width, settings.height]);
             hello.width = self.w;
             hello.height = self.h;
             hello.inventory = self.tx.inventory();
@@ -2272,8 +2274,10 @@ impl Live {
             // replaces another viewer. One that does opens its launcher too:
             // the person picked it there, and a running game keeps it away.
             let person = remote.takeover && self.adapter.inject.is_some();
-            self.launch.asked(person, remote.session, local_session, &remote.launch);
-            self.launch.look(); // for the next viewer
+            if !self.gate.alone {
+                self.launch.asked(person, remote.session, local_session, &remote.launch);
+                self.launch.look(); // for the next viewer
+            }
         }
         self.timing.receipts = self.negotiated.has(Receipts);
         laminar_laminar::diag::line(&format!("negotiated {}x{} resume={resume}", self.w, self.h));

@@ -14,10 +14,14 @@ struct Portal {
   static constexpr const char *name = "org.freedesktop.portal.Desktop", *path = "/org/freedesktop/portal/desktop",
                               *remote = "org.freedesktop.portal.RemoteDesktop", *cast = "org.freedesktop.portal.ScreenCast";
   sd_bus *bus = nullptr;
-  std::string session;
-  uint32_t node = 0;          // of the screen's pictures in PipeWire
-  int width = 0, height = 0;  // in the desktop's units, if it says
-  std::string id;             // of the monitor, if it says
+  std::string session, parent, link;
+  struct Stream {
+    uint32_t node = 0, type = 0;
+    int x = 0, y = 0, width = 0, height = 0; // in the desktop's units
+    std::string id;
+  };
+  std::vector<Stream> screens;
+  uint32_t node = 0; // where absolute motion lands
   bool over = false;          // the person or the desktop ended it
   bool refused = false;       // the person said no
   unsigned asked = 0;
@@ -26,12 +30,14 @@ struct Portal {
   using Take = std::function<void(const char *key, sd_bus_message *m)>;
 
   ~Portal() {
-    if (bus && !session.empty()) sd_bus_call_method(bus, name, session.c_str(), "org.freedesktop.portal.Session", "Close", nullptr, nullptr, "");
+    if (bus && !over && !session.empty()) sd_bus_call_method(bus, name, session.c_str(), "org.freedesktop.portal.Session", "Close", nullptr, nullptr, "");
     sd_bus_flush_close_unref(bus);
     live_clip_free(clip);
   }
   static inline std::atomic<bool> asks{false}; // it gave no leave for the next time
-  static std::string kept() { return std::string(getenv("HOME")) + "/.laminar/wayland-permission"; }
+  static std::string kept(bool extra = false) {
+    return std::string(getenv("HOME")) + "/.laminar/wayland-permission" + (extra ? "-display" : "");
+  }
   uint32_t property(const char *of, const char *what) {
     uint32_t v = 0;
     return sd_bus_get_property_trivial(bus, name, path, of, what, nullptr, 'u', &v) < 0 ? 0 : v;
@@ -55,6 +61,7 @@ struct Portal {
       while (!sd_bus_message_at_end(m, false)) if (sd_bus_message_skip(m, nullptr) < 0) return 0;
       sd_bus_message_exit_container(m), sd_bus_message_exit_container(m);
     }
+    sd_bus_message_exit_container(m);
     return 0;
   }
   // Calls a method and waits for its answer. first: the arguments before the options.
@@ -84,7 +91,7 @@ struct Portal {
     while (r >= 0 && !answer.here && !over && std::chrono::steady_clock::now() < end)
       if (!(r = sd_bus_process(bus, nullptr))) sd_bus_wait(bus, 200'000);
     if (r >= 0 && answer.code) fprintf(stderr, "%s: %s\n", method, !answer.here ? "no answer from the desktop" : answer.code == 1 ? "refused at the computer" : "the desktop gave up");
-    refused = r >= 0 && answer.here && answer.code == 1;
+    refused = r >= 0 && !over && answer.here && answer.code == 1 && !strcmp(method, "Start");
     sd_bus_error_free(&e), sd_bus_message_unref(m), sd_bus_slot_unref(slot);
     return r >= 0 && answer.here && !answer.code;
   }
@@ -167,31 +174,48 @@ struct Portal {
       sd_bus_call_method_async(me.bus, nullptr, name, path, clipboard, "SelectionWriteDone", nullptr, nullptr, "oub", me.session.c_str(), serial, int(ok));
     });
   }
-  bool open(bool managed, bool fresh = false) {
+  // Without a valid saved answer Start can put up the picker again.
+  bool granted(const std::string &token) {
+    constexpr auto store = "org.freedesktop.impl.portal.PermissionStore";
+    return !token.empty() && sd_bus_call_method(bus, store, "/org/freedesktop/impl/portal/PermissionStore",
+        store, "Lookup", nullptr, nullptr, "ss", "remote-desktop", token.c_str()) >= 0;
+  }
+  bool displayGranted() {
+    std::string token;
+    std::getline(std::ifstream(kept(true)), token);
+    return granted(token) && (property(cast, "AvailableSourceTypes") & 4);
+  }
+  bool open(bool managed, bool fresh = false, bool extra = false) {
     if (sd_bus_open_user(&bus) < 0) return fprintf(stderr, "No session bus\n"), false;
     if (!property(remote, "version") || !property(cast, "version")) return fprintf(stderr, "This desktop has no portal for sharing its screen and taking input\n"), false;
     auto text = [](std::string &to) { return [&to](sd_bus_message *m) { const char *s; if (sd_bus_message_read(m, "s", &s) >= 0) to = s; }; };
     if (!ask(remote, "CreateSession", {{"session_handle_token", 's', 0, "laminar" + std::to_string(getpid())}}, {}, [&](const char *key, sd_bus_message *m) {
           if (std::string_view(key) == "session_handle") text(session)(m);
         }) || session.empty()) return false;
-    sd_bus_match_signal(bus, nullptr, name, session.c_str(), "org.freedesktop.portal.Session", "Closed", [](sd_bus_message *, void *p, sd_bus_error *) {
+    auto ended = [](sd_bus_message *, void *p, sd_bus_error *) {
       return static_cast<Portal *>(p)->over = true, 0;
-    }, this);
+    };
+    sd_bus_match_signal(bus, nullptr, name, session.c_str(), "org.freedesktop.portal.Session", "Closed", ended, this);
+    // A portal that restarts cannot send Closed for its old sessions.
+    sd_bus_add_match(bus, nullptr, "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+                     "member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'", ended, this);
     auto mine = [&](sd_bus_message *m) { sd_bus_message_append(m, "o", session.c_str()); };
     std::string token, grant;
     if (!fresh) {
-      std::ifstream file(kept());
+      std::ifstream file(kept(extra));
       std::getline(file, token);
       std::getline(file, grant);
     }
+    if (extra && ((!fresh && !granted(token)) || !(property(cast, "AvailableSourceTypes") & 4))) return false;
     std::vector<Option> devices{{"types", 'u', 3, {}}, {"persist_mode", 'u', 2, {}}};
     if (!token.empty()) devices.push_back({"restore_token", 's', 0, token});
     if (!ask(remote, "SelectDevices", devices, mine)) return false;
     uint32_t cursors = property(cast, "AvailableCursorModes");
     if (!(cursors & 4)) return fprintf(stderr, "This desktop can't send the pointer apart from the picture\n"), false;
-    if (!ask(cast, "SelectSources", {{"types", 'u', 1, {}}, {"multiple", 'b', 0, {}}, {"cursor_mode", 'u', 4, {}}}, mine)) return false;
+    uint32_t type = extra ? 4 : 1;
+    if (!ask(cast, "SelectSources", {{"types", 'u', type, {}}, {"multiple", 'b', !extra, {}}, {"cursor_mode", 'u', 4, {}}}, mine)) return false;
     // A saved screen-only grant must be restored exactly as before.
-    if (!managed && (token.empty() || grant == "clipboard"))
+    if (!extra && !managed && (token.empty() || grant == "clipboard"))
       sd_bus_call_method_async(bus, nullptr, name, path, clipboard, "RequestClipboard", nullptr, nullptr, "oa{sv}", session.c_str(), 0);
     if (token.empty()) fprintf(stderr, "Waiting for a yes at the computer: its desktop asks whether to share the screen\n");
     token.clear();
@@ -202,50 +226,53 @@ struct Portal {
       else if (k == "restore_token") text(token)(m);
       else if (k == "clipboard_enabled") sd_bus_message_read(m, "b", &enabled);
       else if (k == "streams") streams(m);
-    }, 300);
-    if (!started || !node) return false;
+    }, extra && !fresh ? 2 : 300);
+    if (!started) return false;
+    std::erase_if(screens, [=](auto &s) { return s.type != type && (extra || s.type); });
+    if (screens.empty() || (extra && (screens.front().id.empty() || !(allowed & 2)))) return false;
     if (allowed != (allowed | 3)) fprintf(stderr, "The desktop lets Laminar show the screen, but not use %s\n", allowed & 1 ? "the mouse" : allowed & 2 ? "the keyboard" : "mouse and keyboard");
-    if (!managed && !enabled) fprintf(stderr, "Sharing without the clipboard. To ask for it, run laminar ask or laminar-wayland --ask at this computer.\n");
+    if (!extra && !managed && !enabled) fprintf(stderr, "Sharing without the clipboard. To ask for it, run laminar ask or laminar-wayland --ask at this computer.\n");
     // Each token is good once. Keep the old file until a new yes is on disk.
-    asks = true;
+    bool saved = false;
     if (!token.empty()) {
       if (enabled) token += "\nclipboard";
       mkdir((std::string(getenv("HOME")) + "/.laminar").c_str(), 0700);
-      auto tmp = kept() + ".XXXXXX";
+      auto tmp = kept(extra) + ".XXXXXX";
       if (int fd = mkstemp(tmp.data()); fd >= 0) {
         bool written = write(fd, token.data(), token.size()) == ssize_t(token.size());
-        if (close(fd) == 0 && written && !rename(tmp.c_str(), kept().c_str())) asks = false;
+        if (close(fd) == 0 && written && !rename(tmp.c_str(), kept(extra).c_str())) saved = true;
         else unlink(tmp.c_str());
       }
-      if (asks) fprintf(stderr, "The desktop's answer couldn't be saved\n");
+      if (!saved) fprintf(stderr, "The desktop's answer couldn't be saved\n");
     }
-    return !fresh || !asks;
+    if (!extra) asks = !saved;
+    return !fresh || saved;
   }
   void streams(sd_bus_message *m) {
     if (sd_bus_message_enter_container(m, 'a', "(ua{sv})") < 0) return;
-    if (sd_bus_message_enter_container(m, 'r', "ua{sv}") > 0) {
-      sd_bus_message_read(m, "u", &node);
-      sd_bus_message_enter_container(m, 'a', "{sv}");
-      while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
-        const char *key, *type;
-        sd_bus_message_read(m, "s", &key);
-        sd_bus_message_peek_type(m, nullptr, &type);
-        std::string_view k = key, t = type;
-        sd_bus_message_enter_container(m, 'v', type);
-        if (k == "size" && t == "(ii)") sd_bus_message_read(m, "(ii)", &width, &height);
-        else if (k == "id" && t == "s") { const char *s; if (sd_bus_message_read(m, "s", &s) >= 0) id = s; }
-        else sd_bus_message_skip(m, nullptr);
-        sd_bus_message_exit_container(m), sd_bus_message_exit_container(m);
-      }
-      sd_bus_message_exit_container(m), sd_bus_message_exit_container(m);
+    while (sd_bus_message_enter_container(m, 'r', "ua{sv}") > 0) {
+      Stream s;
+      sd_bus_message_read(m, "u", &s.node);
+      fields(m, [&](std::string_view k, sd_bus_message *v) {
+        if (k == "size") sd_bus_message_read(v, "(ii)", &s.width, &s.height);
+        if (k == "position") sd_bus_message_read(v, "(ii)", &s.x, &s.y);
+        if (k == "source_type") sd_bus_message_read(v, "u", &s.type);
+        if (k == "mapping_id") {
+          const char *id;
+          if (sd_bus_message_read(v, "s", &id) > 0) s.id = id;
+        }
+      });
+      if (s.node) screens.push_back(s);
+      sd_bus_message_exit_container(m);
     }
-    while (sd_bus_message_at_end(m, false) == 0) if (sd_bus_message_skip(m, nullptr) < 0) break;
     sd_bus_message_exit_container(m);
   }
   // PipeWire with nothing in it but this stream. The caller's to close.
   int pictures() {
     sd_bus_message *reply = nullptr;
-    int fd = -1, r = sd_bus_call_method(bus, name, path, cast, "OpenPipeWireRemote", nullptr, &reply, "oa{sv}", session.c_str(), 0);
+    int fd = -1, r = parent.empty()
+        ? sd_bus_call_method(bus, name, path, cast, "OpenPipeWireRemote", nullptr, &reply, "oa{sv}", session.c_str(), 0)
+        : sd_bus_call_method(bus, parent.c_str(), link.c_str(), cast, "OpenPipeWireRemote", nullptr, &reply, "sa{sv}", screens.front().id.c_str(), 0);
     if (r >= 0 && sd_bus_message_read(reply, "h", &fd) >= 0) fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
     sd_bus_message_unref(reply);
     return fd;
@@ -261,11 +288,17 @@ struct Portal {
   sd_bus_slot *waiting = nullptr; // for this reply
   sd_bus_message *call(const char *method) {
     sd_bus_message *m = nullptr;
+    if (!parent.empty()) {
+      if (sd_bus_message_new_method_call(bus, &m, parent.c_str(), link.c_str(), remote, method) < 0) return nullptr;
+      sd_bus_message_append(m, "s", screens.front().id.c_str());
+      return m;
+    }
     if (sd_bus_message_new_method_call(bus, &m, name, path, remote, method) < 0) return nullptr;
     sd_bus_message_append(m, "o", session.c_str());
     return m;
   }
   void add(Call i) {
+    if (i.kind == Place && !line.empty() && line.back().kind == Step) line.pop_back();
     if (!line.empty() && i.kind && line.back().kind == i.kind) {
       auto &last = line.back();
       if (i.kind == Place) last.x = i.x, last.y = i.y;
@@ -343,8 +376,23 @@ struct Asked : Hand {
     flush();
   }
   void click(unsigned n, bool down) override { portal.press(Portal::mouse | int(button(n)), down); }
-  void place(double x, double y) override { portal.add({Portal::Place, x * width / w, y * height / h, nullptr}); }
-  void step(double dx, double dy) override { portal.add({Portal::Step, dx * width / w, dy * height / h, nullptr}); }
+  bool here = false;
+  bool pixels = strstr(getenv("XDG_CURRENT_DESKTOP") ?: "", "GNOME");
+  void place(double x, double y) override {
+    if (!pixels) return portal.add({Portal::Place, x * width / w, y * height / h, nullptr});
+    // Mutter wants stream pixels, but the portal checks against logical
+    // dimensions. Beyond that rectangle finish the move in desktop units.
+    double u = std::min(x, width - 1.), v = std::min(y, height - 1.);
+    // Crossing into GNOME's top bar can trap the pointer at the edge
+    // between monitors. Enter below it, keeping this move separate
+    // even when another call is waiting for the portal.
+    if (!here && (portal.screens.size() > 1 || !portal.parent.empty()) && y < 32 * h / height)
+      portal.tell("NotifyPointerMotionAbsolute", "udd", portal.node, u, std::min(64. * h / height, height - 1.));
+    here = true;
+    portal.add({Portal::Place, u, v, nullptr});
+    if (u != x || v != y) step((x - u) * width / w, (y - v) * height / h);
+  }
+  void step(double dx, double dy) override { portal.add({Portal::Step, dx, dy, nullptr}); }
   // KDE's portal turns the up and down of a glide round, and of a click it makes a tenth of one
   // (xdg-desktop-portal-kde 6.8.4). So it gets clicks as glides, and these the other way up.
   bool kde = strstr(getenv("XDG_CURRENT_DESKTOP") ?: "", "KDE");

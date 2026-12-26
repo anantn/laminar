@@ -24,6 +24,7 @@ struct Flow : Pages {
 
   ~Flow() {
     if (loop) pw_thread_loop_stop(loop);
+    going = false;
     if (stream) pw_stream_destroy(stream);
     if (core) pw_core_disconnect(core);
     if (context) pw_context_destroy(context);
@@ -62,12 +63,12 @@ struct Flow : Pages {
       pw_stream_add_listener(stream, &hook, &events, this);
       uint8_t room[1024];
       spa_pod_builder b = SPA_POD_BUILDER_INIT(room, sizeof room);
-      auto smallest = SPA_RECTANGLE(1, 1), usual = SPA_RECTANGLE(1920, 1080), largest = SPA_RECTANGLE(16384, 16384);
+      auto usual = SPA_RECTANGLE(w, h);
       auto any = SPA_FRACTION(0, 1), slow = SPA_FRACTION(1, 1), fast = SPA_FRACTION(most, 1);
       const spa_pod *params[] = {static_cast<spa_pod *>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
           SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
           SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_RGBA),
-          SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&usual, &smallest, &largest),
+          SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&usual, &usual, &usual),
           SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&any),
           SPA_FORMAT_VIDEO_maxFramerate, SPA_POD_CHOICE_RANGE_Fraction(&fast, &slow, &fast)))};
       ok = pw_stream_connect(stream, PW_DIRECTION_INPUT, node, pw_stream_flags(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), params, 1) >= 0;

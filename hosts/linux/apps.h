@@ -4,14 +4,9 @@
 #pragma once
 #include "windows.h"
 #include <dlfcn.h>
-#include <filesystem>
-#include <fstream>
-#include <map>
-#include <mutex>
-#include <sstream>
-#include <string>
+#include "programs.h"
 
-struct OneApp {
+struct OneApp : Programs {
   Display *d;
   Windows windows{d};
   Window root = DefaultRootWindow(d);
@@ -22,7 +17,6 @@ struct OneApp {
   Atom wide = windows.atom("_NET_WM_STATE_MAXIMIZED_HORZ"), high = windows.atom("_NET_WM_STATE_MAXIMIZED_VERT");
   Atom hidden = windows.atom("_NET_WM_STATE_HIDDEN"), whole = windows.atom("_NET_WM_STATE_FULLSCREEN");
   enum { Wide = 1, High = 2, Small = 4 };
-  std::map<std::string, std::string> names; // from the menu's entries, by window class
   explicit OneApp(Display *display) : d(display) {}
 
   unsigned state(Window w) {
@@ -66,21 +60,6 @@ struct OneApp {
     auto pid = windows.list(w, windows.atom("_NET_WM_PID"), XA_CARDINAL);
     return here && !pid.empty() ? long(pid[0]) : 0;
   }
-  // A script counts as itself, not as what runs it, so it can be started again.
-  std::string program(Window w) {
-    auto pid = process(w);
-    if (!pid) return {};
-    auto dir = "/proc/" + std::to_string(pid);
-    std::error_code e;
-    auto path = std::filesystem::read_symlink(dir + "/exe", e).string();
-    if (path.ends_with(" (deleted)")) path.resize(path.size() - 10); // updated since
-    std::ifstream line(dir + "/cmdline");
-    std::string first, script;
-    std::getline(line, first, '\0'), std::getline(line, script, '\0');
-    char start[2]{};
-    if (script.starts_with('/') && !access(script.c_str(), X_OK) && std::ifstream(script).read(start, 2) && start[0] == '#' && start[1] == '!') return script;
-    return path;
-  }
   // As the menu calls it: "Files", not "org.gnome.Nautilus".
   std::string name(Window w, const std::string &path) {
     XClassHint hint{};
@@ -89,38 +68,7 @@ struct OneApp {
       if (hint.res_class) kind = hint.res_class;
       XFree(hint.res_name), XFree(hint.res_class);
     }
-    if (kind.empty()) kind = std::filesystem::path(path).filename();
-    auto [known, fresh] = names.try_emplace(lower(kind));
-    if (fresh) {
-      menu();
-      if (known->second.empty()) known->second = kind;
-    }
-    return known->second;
-  }
-  static std::string lower(std::string s) {
-    for (auto &c : s) c = char(tolower((unsigned char)c));
-    return s;
-  }
-  void menu() {
-    auto env = [](const char *name, std::string otherwise) { auto v = getenv(name); return v && *v ? std::string(v) : otherwise; };
-    auto home = env("HOME", "/") + "/.local/share";
-    std::stringstream dirs(env("XDG_DATA_HOME", home) + ":" + home + "/flatpak/exports/share:/var/lib/flatpak/exports/share:" + env("XDG_DATA_DIRS", "/usr/local/share:/usr/share"));
-    for (std::string dir; std::getline(dirs, dir, ':');) {
-      std::error_code e;
-      for (auto &file : std::filesystem::directory_iterator(dir + "/applications", e)) {
-        if (file.path().extension() != ".desktop") continue;
-        std::ifstream in(file.path());
-        std::string name, kind = file.path().stem();
-        bool own = false; // its own part, not one of its actions
-        for (std::string line; std::getline(in, line);) {
-          if (line.starts_with('[')) own = line == "[Desktop Entry]";
-          else if (own && line.starts_with("Name=")) name = line.substr(5);
-          else if (own && line.starts_with("StartupWMClass=")) kind = line.substr(15);
-        }
-        // Only for windows that are there. The first directory counts most.
-        if (auto known = names.find(lower(kind)); known != names.end() && known->second.empty()) known->second = name;
-      }
-    }
+    return Programs::name(kind, path);
   }
 
   // The front one first, those that are minimized last.
@@ -128,8 +76,6 @@ struct OneApp {
     std::vector<std::pair<Window, std::string>> all, small;
     auto list = windows.list(root, windows.atom("_NET_CLIENT_LIST_STACKING"), XA_WINDOW);
     if (list.empty()) list = windows.list(root, windows.atom("_NET_CLIENT_LIST"), XA_WINDOW);
-    std::error_code e;
-    auto own = std::filesystem::read_symlink("/proc/self/exe", e).parent_path();
     for (auto i = list.rbegin(); i != list.rend(); ++i) {
       auto type = windows.list(*i, windows.atom("_NET_WM_WINDOW_TYPE"), XA_ATOM);
       Window owner;
@@ -137,9 +83,8 @@ struct OneApp {
       if ((!type.empty() && type[0] != windows.atom("_NET_WM_WINDOW_TYPE_NORMAL")) ||
           (XGetTransientForHint(d, *i, &owner) && owner) || has(*i, windows.atom("_NET_WM_STATE_SKIP_TASKBAR")))
         continue;
-      auto path = program(*i);
-      std::filesystem::path file(path);
-      if (path.empty() || (file.parent_path() == own && file.filename().string().starts_with("laminar"))) continue; // our viewer
+      auto path = program(process(*i));
+      if (!offer(path)) continue;
       (state(*i) & Small ? small : all).emplace_back(*i, path);
     }
     all.insert(all.end(), small.begin(), small.end());
@@ -147,16 +92,9 @@ struct OneApp {
   }
   size_t list(char *out, size_t size) {
     std::lock_guard lock(mutex);
-    auto start = std::chrono::steady_clock::now();
     std::string text;
-    for (auto &[w, path] : open()) {
-      if (path.find_first_of("\t\n") != path.npos) continue;
-      auto line = path + "\t" + name(w, path) + "\n";
-      if (text.size() + line.size() <= size && text.find("\n" + path + "\t") == text.npos && !text.starts_with(path + "\t")) text += line;
-    }
-    note("Programs listed in %lld us\n", (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
-    memcpy(out, text.data(), text.size());
-    return text.size();
+    for (auto &[w, path] : open()) add(text, size, path, name(w, path));
+    return copy(out, text);
   }
 
   void maximize(Window w, bool on, unsigned which) {

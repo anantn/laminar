@@ -51,6 +51,7 @@ static const char *beside = nullptr;
 #include "steam.h"
 #include "apps.h"
 #include "monitors.h"
+#include "screens.h"
 #include "size.h"
 #include "renew.h"
 
@@ -86,7 +87,7 @@ static bool flip(bool on) {
 // The computer's own screen size, scale and flipping while a viewer is here. They are
 // kept on file, so that a crash or a restart doesn't make the viewer's the
 // computer's own.
-struct Home {
+struct Home : Return {
   Display *d;
   std::string file;
   unsigned w = 0, h = 0; // 0 while the screen has its own size
@@ -102,12 +103,7 @@ struct Home {
   Monitors::Mode own;    // and what the monitor showed, with its rate
   bool stuck = false;    // the screen refused that: tried again later, and until then it is as it is
   Monitors::Mode refused; // what it showed instead. If it no longer does, somebody set it by hand, and that stays
-  // Until then a returning or next viewer finds the screen as it was. Already
-  // past if the last one left on purpose.
-  std::chrono::steady_clock::time_point until{};
-  void keep(unsigned ms) { until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms); }
   std::mutex mutex;
-  std::jthread timer;
 
   Home(Display *display, std::string path, OneApp *one) : d(display), file(std::move(path)), app(one) {
     if (beside) return;
@@ -253,15 +249,6 @@ struct Home {
     if (app) steam.scale(1);
     if (changed) std::this_thread::sleep_for(SCALED / 2), windows.clickable();
   }
-  void backLater() {
-    timer = std::jthread([this, until = until](std::stop_token stop) {
-      std::mutex m;
-      std::unique_lock lock(m);
-      std::condition_variable_any().wait_until(lock, stop, until, [] { return false; });
-      if (!stop.stop_requested()) back();
-    });
-  }
-  void stay() { timer = {}; }
 };
 
 struct Host : Session<Host> {
@@ -538,9 +525,7 @@ struct Host : Session<Host> {
     if (stopping || failed) live_end(l, beside && stopping ? 2 : 4);
     // A lost viewer is waited for KEEP_MS from its last sign of life, not from
     // when the session noticed.
-    auto left = live_left(l);
-    auto silent = live_silent_ms(l);
-    home.keep(left == 1 ? 0 : left ? KEEP_MS : silent < KEEP_MS ? KEEP_MS - silent : 0);
+    home.left(l);
     live_close(l);
     source.end();
     // Save the rate onto the list as it is on file now: our copy may still
@@ -677,10 +662,7 @@ int main(int argc, char **argv) try {
   static OneApp *app = nullptr;
   if (auto own = viewOnly || beside ? nullptr : XOpenDisplay(argv[1])) {
     app = new OneApp(own);
-    live_apps({.list = [](char *out, size_t size) { return app->list(out, size); },
-               .show = [](const char *path, uint32_t wait) { return app->show(path, wait); },
-               .again = [](const char *, uint32_t) { return true; }, // a maximized window follows the screen by itself
-               .back = [] { app->back(); }});
+    Programs::share(app);
   }
   Home home(d, vault.file + ".screen", app);
   static Home *screen = &home;
@@ -698,27 +680,14 @@ int main(int argc, char **argv) try {
   // It keeps listening between two sessions. A viewer whose window changed size
   // dials again within milliseconds, while the last session is still closing.
   std::unique_ptr<Live, decltype(&live_free)> live{live_new(1), live_free};
-  if (beside) {
-    if (live_beside_serve(live.get(), &settings, [] { raise(SIGTERM); }) < 0) return 1;
-  } else {
-    std::string again = std::string(argv[1]) + "\n%at\n--beside\n%monitor\n--no-audio" + (viewOnly ? "\n--view-only" : "");
-    static const Vault *file = &vault;
-    live_beside(again.c_str(), [](Settings *s) {
-      try {
-        file->load(*s);
-        return true;
-      } catch (const std::exception &e) {
-        fprintf(stderr, "Pairings unreadable: %s\n", e.what());
-        return false;
-      }
-    });
-  }
+  std::string again = std::string(argv[1]) + "\n%at\n--beside\n%monitor\n--no-audio" + (viewOnly ? "\n--view-only" : "");
+  if (!further(live.get(), settings, vault, beside, again)) return 1;
   int result;
   do {
     result = Host{d, home, live.get()}.run(addr.c_str(), vault, settings, std::exchange(own, false) && automatic, av1);
     // At once if nobody will be here later.
     if (once || stopping) home.back();
-    else home.backLater();
+    else home.backLater([&] { home.back(); });
     alive = std::chrono::steady_clock::duration::zero();
     if (beside && !live_listening(live.get())) break; // nobody came
     if (result && !once) sleep(1); // e.g. a resize the screen refused; keep serving

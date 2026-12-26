@@ -8,7 +8,7 @@ arch=(x86_64)
 url=https://github.com/anantn/laminar
 license=(Apache-2.0)
 _speech=transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz
-makedepends=(git cargo python cmake ninja pkgconf wayland libx11 libxext libxfixes libxtst libpulse libva libxkbcommon libpipewire systemd-libs sdl3 ffmpeg ffnvcodec-headers libxcb libdrm libglvnd)
+makedepends=(git cargo python cmake ninja pkgconf wayland libx11 libxext libxfixes libxtst libpulse libva libxkbcommon libpipewire libei systemd-libs sdl3 ffmpeg ffnvcodec-headers libxcb libdrm libglvnd)
 source=("laminar::git+$url.git" "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/$_speech")
 noextract=("$_speech")
 sha256sums=(SKIP 6c5825c73f98f7413c66450fabb31e9c3213434f9491356aa78e09ea8964da6d)
@@ -35,7 +35,7 @@ build() {
 
 package_laminar-host-git() {
   pkgdesc="Share this computer's screen with your own devices, for work and for games (X11 and Wayland)"
-  depends=(libx11 libxext libxfixes libxtst libpulse libxkbcommon libpipewire systemd-libs wayland gcc-libs curl)
+  depends=(libx11 libxext libxfixes libxtst libpulse libxkbcommon libpipewire libei systemd-libs wayland gcc-libs curl)
   optdepends=('nvidia-utils: encode on an NVIDIA card'
     'nvidia-settings: X11 on an NVIDIA card, to see pages that are flipped'
     'libva-mesa-driver: encode on an AMD card' 'intel-media-driver: encode on an Intel card' 'openh264: encode on the processor'
