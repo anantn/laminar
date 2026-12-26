@@ -25,6 +25,10 @@ README.md|/Laminar-|N|.dmg
 README.md|/Laminar-|N|-Setup.exe
 README.md|/download/v|N|/laminar-host_
 README.md|/laminar-host_|N|_amd64.deb
+README.md|/download/v|N|/laminar-host-
+README.md|/laminar-host-|N|-1-x86_64.pkg.tar.zst
+README.md|/download/v|N|/laminar-viewer-
+README.md|/laminar-viewer-|N|-1-x86_64.pkg.tar.zst
 T
 }
 # Our own packages in Cargo.lock, which the builds don't change themselves.
