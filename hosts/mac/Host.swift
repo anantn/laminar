@@ -313,6 +313,7 @@ private final class MacIO {
     }
     if Array(flags.dropFirst()) == [ScreenChild.argument] { return ScreenChild.run() }
     if Array(flags.dropFirst()) == [ScreenChild.restore] { return ScreenChild.restoreNow() }
+    if Array(flags.dropFirst()) == ScreenChild.recovery { return ScreenChild.restoreNow(onlyIfIdle: true) }
     #if FIXTURE
       if flags.contains(ScreenChild.state) { return ScreenChild.printState() }
       if flags.contains(ScreenChild.black) { return ScreenChild.blacken() }
@@ -357,7 +358,8 @@ private final class MacIO {
   @MainActor static func virtualDisplay(_ w: UInt32, _ h: UInt32, scale: UInt32 = 1) async throws -> CGDirectDisplayID?
   {
     let size = CGSize(width: Int(w / scale), height: Int(h / scale))
-    let id = configureDisplay(w, h, scale, 60)
+    // macOS remembers mirroring per monitor. Test pages need their own.
+    let id = configureDisplay(w, h, scale, 60, 3)
     if id != 0 {
       for attempt in 0..<20 {
         try await Task.sleep(nanoseconds: 100_000_000)

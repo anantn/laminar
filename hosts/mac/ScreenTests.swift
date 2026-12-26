@@ -65,8 +65,8 @@ private let sideScreen = DisplayState(id: 2, uuid: "side", x: 1920, y: -200, wid
   }
   func black(_ on: Bool) { black = on ? black + 1 : 0 }
   func select(_ id: UInt32, _ size: ScreenSize) { log.append("select") }
-  func apply(_ changes: [DisplayChange], lasting: Bool) -> Bool {
-    log.append("\(lasting ? "lasting" : "own") \(changes)")
+  func apply(_ changes: [DisplayChange]) -> Bool {
+    log.append("apply \(changes)")
     if refusesChanges > 0 { refusesChanges -= 1; return false }
     soon { [self] in
       for change in changes {
@@ -324,9 +324,34 @@ private let sideScreen = DisplayState(id: 2, uuid: "side", x: 1920, y: -200, wid
     print("ok hung helper ended")
   }
 
+  /// The host waits for one restore after a bad exit, none after a clean one.
+  @MainActor static func helperExit() async throws {
+    let screen = SessionScreen(), file = folder.appendingPathComponent("status")
+    for how in ["0", "2", "3", "4", "kill"] {
+      try how.write(to: file, atomically: true, encoding: .utf8)
+      try screen.prepare()
+      await screen.end()
+      let result = try String(contentsOf: file, encoding: .utf8)
+      precondition(result == (how == "0" ? how : how + " restored"), "helper exit \(how): \(result)")
+    }
+    print("ok restore after a bad helper exit")
+  }
+
   @MainActor static func main() async throws {
     setvbuf(stdout, nil, _IOLBF, 0)
     let args = CommandLine.arguments
+    if args.count > 1, args[1] == ScreenChild.argument || args[1] == ScreenChild.restore {
+      let file = FileManager.default.temporaryDirectory.appendingPathComponent("laminar-screen-\(getppid())/status")
+      let how = try String(contentsOf: file, encoding: .utf8)
+      if args[1] == ScreenChild.argument {
+        _ = FileHandle.standardInput.readDataToEndOfFile()
+        if how == "kill" { raise(SIGKILL) }
+        exit(Int32(how)!)
+      }
+      precondition(Array(args.dropFirst()) == [ScreenChild.restore, "--if-idle"])
+      try (how + " restored").write(to: file, atomically: true, encoding: .utf8)
+      return
+    }
     if args.count == 2, args[1] == "hang" {
       let watch = ScreenWatch()
       watch.beat(true)
@@ -344,6 +369,7 @@ private let sideScreen = DisplayState(id: 2, uuid: "side", x: 1920, y: -200, wid
     try await logic()
     for how in ["close", "exit", "quit", "crash"] { try ending(how) }
     try hanging()
+    try await helperExit()
     await waking()
     try waiting()
     // Two hosts never change the screen at once.
