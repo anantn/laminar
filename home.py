@@ -71,11 +71,12 @@ def choice(key, name, icon, role, spec, link, label):
 
 
 def linux():
-    """One host, with a package for each family. The Flatpak viewer stands at the Steam Deck."""
-    kinds = [("Ubuntu 24.04 or Debian 13 or newer · 64-bit Intel or AMD", "{{file linux}}", "Download .deb", "Ubuntu and Debian"),
+    """A host package for each family, and a link to its viewer: the Flatpak, or Arch's own package."""
+    kinds = [('Ubuntu 24.04 or Debian 13 or newer · 64-bit Intel or AMD<br>'
+              'Or, <a href="{{file flatpak}}">get the viewer</a>.', "{{file linux}}", "Download .deb", "Ubuntu and Debian"),
              ("Arch and Omarchy · 64-bit Intel or AMD<br>Install with <code>sudo pacman -U</code>. "
               'Or, <a href="{{file archviewer}}">get the viewer</a>.', "{{file arch}}", "Download .pkg", "Arch and Omarchy")]
-    return (f'<li id="linux" class="many" data-for="linux">{icons.LINUX}<div><h3>Linux</h3><span class="role">Host</span></div>'
+    return (f'<li id="linux" class="many" data-for="linux">{icons.LINUX}<div><h3>Linux</h3><span class="role">Host and viewer</span></div>'
             + "".join(f'<p>{spec}</p><a class="choose" href="{link}" aria-label="{label}, Linux host for {who}">{DOWNLOAD}{label}</a>'
                       for spec, link, label, who in kinds) + "</li>")
 
