@@ -44,6 +44,9 @@ struct Way {
   bool refused = false; // the person at the computer said no
   virtual ~Way() = default;
   virtual bool open(const std::string &want, unsigned most, unsigned &w, unsigned &h) = 0;
+  virtual void clipboard(Live *live) {
+    if (live_clipboard(live, getenv("WAYLAND_DISPLAY") ?: "wayland-0") < 0) fprintf(stderr, "No clipboard\n");
+  }
   virtual bool prepare() = 0;
   virtual void start(int most) = 0;
   virtual bool turn() = 0; // hears what the desktop has to say. False once it is gone
@@ -77,12 +80,18 @@ struct Direct : Way {
 
 // KDE, GNOME and others that ask the person first.
 struct Polite : Way {
+  explicit Polite(bool managed) : managed(managed) {}
+  bool managed;
   Portal portal;
+  void clipboard(Live *live) override {
+    if (managed) Way::clipboard(live);
+    else portal.clip = live_clip_portal(live, portal.enabled);
+  }
   Asked hands{portal};
   Teller teller;
   Flow flow;
   bool open(const std::string &, unsigned most, unsigned &w, unsigned &h) override {
-    if (!portal.open()) return refused = portal.refused, false;
+    if (!portal.open(managed)) return refused = portal.refused, false;
     int fd = portal.pictures();
     if (fd < 0 || !flow.open(fd, portal.node, most, w, h)) return false;
     id = portal.id.find_first_not_of("0123456789") == std::string::npos ? "the screen" : portal.id; // GNOME only counts them
@@ -90,7 +99,7 @@ struct Polite : Way {
     return true;
   }
   bool prepare() override { return flow.prepare(); }
-  void start(int) override { hands.wake(), flow.start(); }
+  void start(int) override { portal.listen(), hands.wake(), flow.start(); }
   bool turn() override { return portal.turn(); }
   void pointer(Live *live, bool place, unsigned w, unsigned h) override {
     Flow::Pointer now;
@@ -107,8 +116,9 @@ struct Polite : Way {
 };
 
 static std::unique_ptr<Way> way(bool portal) {
-  if (!portal && Desk().lacks().empty()) return std::make_unique<Direct>();
-  return std::make_unique<Polite>();
+  Desk desk;
+  if (!portal && desk.lacks().empty()) return std::make_unique<Direct>();
+  return std::make_unique<Polite>(desk.dataControl);
 }
 
 // The person at the computer said no. Asked again only when they start the host again
@@ -175,6 +185,7 @@ struct Host {
     live_adapter(live, adapter);
     live_recognizer(live, nullptr);
     live_screens(live, 2); // this screen as it is
+    way->clipboard(live);
     reach.listen(live, vault);
     if (ownCode) live_show_code(live); // as in the X11 host: for tests
     live_pairing(live, [](int event, const char *text, unsigned) {
@@ -230,10 +241,17 @@ int main(int argc, char **argv) try {
   // The code that a new device shows, typed over SSH or in a session.
   if (argc > 2 && !strcmp(argv[1], "--pair") && argv[2][0] != '-')
     return live_share_type_code(argv[2], argc > 3 ? uint32_t(atoi(argv[3])) : 0) == 1 ? 0 : 1;
+  if (argc == 2 && !strcmp(argv[1], "--ask")) {
+    Desk desk;
+    if (desk.lacks().empty()) return 0;
+    Portal portal;
+    return portal.open(desk.dataControl, true) ? 0 : portal.refused ? REFUSED : 1;
+  }
   const bool given = argc > 1 && argv[1][0] != '-'; // an address, which --lan can do without
   const auto usage = [] {
     return fprintf(stderr, "usage: laminar-wayland (--lan | IP[:PORT] [--lan]) [--output NAME] [--portal] [--once] [--check] [--list-viewers | --remove-viewer ID]\n"
                            "       --lan shares on your home network, IP on this computer (127.0.0.1) or its Tailscale address\n"
+                           "       laminar-wayland --ask   ask the desktop anew, save its answer and exit\n"
                            "       laminar-wayland --pair CODE [NUMBER]   the 4 digits that a new device shows\n"), 1;
   };
   std::string output;

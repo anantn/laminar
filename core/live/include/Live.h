@@ -288,6 +288,10 @@ typedef struct Live Live;
 
 typedef struct Locked Locked;
 
+#if defined(__linux__)
+typedef struct PortalClip PortalClip;
+#endif
+
 #if defined(_WIN32)
 typedef struct ShareClient ShareClient;
 #endif
@@ -844,6 +848,46 @@ typedef struct TouchPulse {
 extern "C" {
 #endif // __cplusplus
 
+#if defined(__linux__)
+/**
+ * One RemoteDesktop session. Null without permission or in a trial.
+ */
+struct PortalClip *live_clip_portal(struct Live *l, bool enabled);
+#endif
+
+#if defined(__linux__)
+void live_clip_free(struct PortalClip *p);
+#endif
+
+#if defined(__linux__)
+/**
+ * A selection owned by another program. The strings are borrowed for this call.
+ */
+void live_clip_owner(struct PortalClip *p, const char *const *kinds, size_t n);
+#endif
+
+#if defined(__linux__)
+/**
+ * A reply to read (kind null) or a transfer. Takes the fd, -1 on error.
+ */
+void live_clip_fd(struct PortalClip *p,
+                  uint64_t change,
+                  const char *kind,
+                  uint32_t serial,
+                  int32_t fd);
+#endif
+
+#if defined(__linux__)
+/**
+ * Start calls on the portal's connection. Pass change back with their replies.
+ */
+void live_clip_turn(struct PortalClip *p,
+                    void *ctx,
+                    void (*set)(void*, uint64_t, const char*const *, size_t),
+                    void (*read)(void*, uint64_t, const char*),
+                    void (*done)(void*, uint32_t, bool));
+#endif
+
 /**
  * Set 0/60/120 before open. Query with -1 after negotiation.
  */
@@ -1118,7 +1162,8 @@ bool live_new_pairing(const struct Live *l);
 /**
  * Share this computer's clipboard, text, images and files, in every session
  * of `l` whose viewer has control, until the process ends. `display` is an
- * X11 one or a Mac's pasteboard, null for the usual one. Returns 1, 0 in a
+ * X11 name (with a colon), the Wayland host's WAYLAND_DISPLAY, or a Mac's
+ * pasteboard. Null for the usual one. Returns 1, 0 in a
  * test (LAMINAR_TRIAL is set), or negative if it can't.
  */
 int32_t live_clipboard(struct Live *l,

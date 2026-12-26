@@ -9,6 +9,7 @@ Laminar shares this computer's screen with your own devices.
 
   laminar                 turn sharing on and let a device in
   laminar --pair 1234     let in the device that shows these digits, also over SSH
+  laminar ask             ask the Wayland desktop again, then turn sharing on
   laminar --dictation     show whether dictation is on
                           add on or off to change it, or remove to delete the model
   laminar off             turn sharing off
@@ -75,7 +76,11 @@ ready() {
   return 1
 }
 case ${1:-} in
-  "")
+  ""|ask)
+    if [ "$1" = ask ]; then
+      [ -n "$WAYLAND_DISPLAY" ] || { echo "Run this on the Wayland desktop you want to share." >&2; exit 1; }
+      "$here/laminar-wayland" --ask || exit
+    fi
     on || exit
     ready || { echo "Sharing didn't start:"; journalctl --user -u laminar.service -n 8 -o cat | grep -v '^laminar.service: \|^Started \|^Scheduled '
       echo "Settings go in ~/.config/laminar.conf, one a line. After a change run laminar again."; exit 1; }

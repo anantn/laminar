@@ -50,6 +50,7 @@ x11rb = { version = "0.13", features = ["xfixes"] }
 # Opened when it is needed: a computer without Wayland has no libwayland.
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
