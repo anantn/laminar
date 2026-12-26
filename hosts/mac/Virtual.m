@@ -13,14 +13,14 @@
 // and hinge transitions. The process that made the display owns it: macOS
 // takes it away when that process ends, however it ends.
 static id<VirtualScreen> screen;
-CGDirectDisplayID configureDisplay(unsigned width, unsigned height, unsigned scale, unsigned hz) {
+CGDirectDisplayID configureDisplay(unsigned width, unsigned height, unsigned scale, unsigned hz, unsigned product) {
     @try {
         if (!screen) {
             NSObject *desc = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
             if (!desc) return 0;
             [desc setValue:@"Laminar" forKey:@"name"];
             [desc setValue:@(0x4c41) forKey:@"vendorID"];
-            [desc setValue:@2 forKey:@"productID"];
+            [desc setValue:@(product) forKey:@"productID"];
             // The same monitor every time: macOS keeps settings for each one it has met.
             [desc setValue:@1 forKey:@"serialNum"];
             [desc setValue:@3840 forKey:@"maxPixelsWide"];

@@ -102,8 +102,7 @@ struct ScreenRecord: Codable, Equatable {
 
 @MainActor protocol DisplayControl: AnyObject {
   func all() -> [DisplayState]
-  /// `lasting`: until logout, not only while this process runs.
-  func apply(_ changes: [DisplayChange], lasting: Bool) -> Bool
+  func apply(_ changes: [DisplayChange]) -> Bool
   /// Makes or resizes the virtual display. 0 when macOS refuses.
   func create(_ size: ScreenSize) -> UInt32
   func select(_ id: UInt32, _ size: ScreenSize)
@@ -247,7 +246,7 @@ final class ScreenWatch: @unchecked Sendable {
         } else {
           steady = 0
           if !changes.isEmpty && turn - applied >= again {
-            _ = displays.apply(changes, lasting: false)
+            _ = displays.apply(changes)
             applied = turn
           } else if !(fits && fast) && turn - asked >= (asked == 0 ? 5 : again) {
             // macOS doesn't always pick the only mode there is: 2560x1440 came up
@@ -288,7 +287,7 @@ final class ScreenWatch: @unchecked Sendable {
       } else {
         steady = 0
         // macOS undoes its own changes first. Help only if it hasn't.
-        if turn % again == again - 1 { _ = displays.apply(changes, lasting: true) }
+        if turn % again == again - 1 { _ = displays.apply(changes) }
       }
       await pause(tick)
     }
@@ -326,7 +325,7 @@ func screenLog(_ text: String) { FileHandle.standardError.write(Data("Screen: \(
     let all = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
     return CGDisplayCopyAllDisplayModes(id, all) as? [CGDisplayMode] ?? []
   }
-  func apply(_ changes: [DisplayChange], lasting: Bool) -> Bool {
+  func apply(_ changes: [DisplayChange]) -> Bool {
     var config: CGDisplayConfigRef?
     guard CGBeginDisplayConfiguration(&config) == .success else { return false }
     for change in changes {
@@ -340,12 +339,14 @@ func screenLog(_ text: String) { FileHandle.standardError.write(Data("Screen: \(
         }) { CGConfigureDisplayWithDisplayMode(config, id, m, nil) }
       }
     }
-    let result = CGCompleteDisplayConfiguration(config, lasting ? .forSession : .forAppOnly)
+    // When the displays match in size, macOS briefly drops app-only mirroring
+    // and brings the desktop in front of the full-screen app.
+    let result = CGCompleteDisplayConfiguration(config, .forSession)
     screenLog("\(changes.count) display changes, result \(result.rawValue)")
     return result == .success
   }
   func create(_ size: ScreenSize) -> UInt32 {
-    virtual = configureDisplay(UInt32(size.width), UInt32(size.height), UInt32(size.scale), UInt32(size.hz))
+    virtual = configureDisplay(UInt32(size.width), UInt32(size.height), UInt32(size.scale), UInt32(size.hz), 2)
     return virtual
   }
   func select(_ id: UInt32, _ size: ScreenSize) {
@@ -518,6 +519,12 @@ func screenIsOurs(_ session: [String: Any]?) -> Bool {
 /// put everything back. It answers each size with one line on stdout.
 enum ScreenChild {
   static let argument = "--screen-guard", restore = "--restore-screen"
+  static let recovery = [restore, "--if-idle"]
+
+  // Finish putting the screen back even if the host is asked to quit.
+  private static func ignoreQuit() {
+    for number in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGPIPE] { signal(number, SIG_IGN) }
+  }
 
   struct Answer: Codable {
     var display: UInt32
@@ -535,7 +542,7 @@ enum ScreenChild {
     for fd in [STDIN_FILENO, STDOUT_FILENO] {
       guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFIFO else { return }
     }
-    for number in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGPIPE] { signal(number, SIG_IGN) }
+    ignoreQuit()
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
     let screens = displays ?? SystemDisplays()
@@ -598,7 +605,7 @@ enum ScreenChild {
         // one-shot below, which works from the record on disk.
         screenLog("the virtual display stayed, starting over without it")
         let path = Bundle.main.executablePath ?? CommandLine.arguments[0]
-        var args: [UnsafeMutablePointer<CChar>?] = [strdup(path), strdup(restore), nil]
+        var args = ([path] + recovery).map { strdup($0) } + [nil]
         execv(path, &args)
       }
       exit(await keeper.putBack() ? 0 : 3)
@@ -606,13 +613,17 @@ enum ScreenChild {
     app.run()
   }
 
-  /// Ends any session that has the screen, then puts everything back.
-  @MainActor static func restoreNow() {
+  /// Only a manual restore may end a session that has the screen.
+  @MainActor static func restoreNow(onlyIfIdle: Bool = false) {
+    if onlyIfIdle { ignoreQuit() }
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
     Task { @MainActor in
       let journal = ScreenJournal.standard
-      if !journal.hold(seconds: 0.1) {
+      if onlyIfIdle {
+        // A new helper may already be putting the screen back.
+        guard journal.hold(seconds: 0), journal.load() != nil else { exit(0) }
+      } else if !journal.hold(seconds: 0.1) {
         // Its helper puts the screen back as soon as the host is gone.
         let path = Bundle.main.executablePath ?? ""
         for a in NSWorkspace.shared.runningApplications
@@ -745,6 +756,15 @@ func keepScreen(left: Int32, silent: UInt64, keep: UInt64) -> UInt64 {
     real = nil
     try? orders?.close()
     while child.isRunning { try? await Task.sleep(nanoseconds: 20_000_000) }
-    if child.terminationStatus != 0 { print("Screen helper exited", child.terminationStatus) }
+    guard child.terminationReason != .exit || child.terminationStatus != 0 else { return }
+    print("Screen helper exited", child.terminationStatus)
+    // Session mirroring outlives the helper.
+    let restore = Process()
+    restore.executableURL = Bundle.main.executableURL
+    restore.arguments = ScreenChild.recovery
+    do {
+      try restore.run()
+      while restore.isRunning { try? await Task.sleep(nanoseconds: 20_000_000) }
+    } catch { screenLog("could not start screen restore: \(error)") }
   }
 }
