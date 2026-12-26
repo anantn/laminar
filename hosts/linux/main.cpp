@@ -26,7 +26,7 @@
 #include "reach.h"
 #include "status.h"
 
-static volatile sig_atomic_t stopping = 0, serving = 0;
+static volatile sig_atomic_t stopping = 0;
 static int ending = -1; // from when the screen may have a viewer's size: what is written here gives it back and ends
 // When a session last showed it isn't stuck, 0 between sessions.
 static std::atomic<std::chrono::steady_clock::duration> alive{};
@@ -474,10 +474,8 @@ struct Host {
     while (live_open(l, addr, "", "", "", &s) < 0)
       if (!live_listening(l)) return 1;
     // From here on SIGTERM ends the session, which leaves everything as it was.
-    struct Serving {
-      Serving() { serving = 1; }
-      ~Serving() { serving = 0; }
-    } on;
+    Renew::Serving on;
+    if (!on.admitted) return live_end(l, 4), live_close(l), 0;
     beat();
     // live_open waited with its own copy of the list. Take removals saved
     // meanwhile (--remove-viewer) before serving or saving: a removed viewer
@@ -611,7 +609,7 @@ int main(int argc, char **argv) try {
   for (int sig : {SIGTERM, SIGINT}) signal(sig, [](int) {
     stopping = 1;
     if (ending < 0) _exit(0);
-    if (!serving && write(ending, "", 1) < 0) _exit(1);
+    if (Renew::state != Renew::Admitted && write(ending, "", 1) < 0) _exit(1);
   });
   if (argc == 2 && !strcmp(argv[1], "--ask-nvidia")) return alarm(20), !Video::can(); // again.h
   // The code that a new device shows, typed over SSH or in a session.
@@ -700,7 +698,8 @@ int main(int argc, char **argv) try {
   }
   Video::said = (cuda ? "NVENC" : Video::h264 ? "VA-API, H.264" : Video::processor ? "the processor" : "VA-API") + (why.empty() ? why : "; " + why);
   if (says == Encoder::Refuses)
-    askLater([] { return !serving; }, [] {
+    askLater([] { return Renew::state >= Renew::Idle; }, [] {
+      if (!Renew::claim(Renew::state, Renew::Ending)) return;
       fprintf(stderr, "The NVIDIA card encodes now, starting again\n");
       _exit(1);
     });
@@ -745,7 +744,7 @@ int main(int argc, char **argv) try {
     screen->end();
   }).detach();
   ending = ends[1];
-  if (!beside) Renew::watch([] { return serving != 0; });
+  if (!beside) Renew::watch();
   live_monitors([](char *out, size_t size) { return screen->tell(out, size); });
   // It keeps listening between two sessions. A viewer whose window changed size
   // dials again within milliseconds, while the last session is still closing.
@@ -774,7 +773,7 @@ int main(int argc, char **argv) try {
     alive = std::chrono::steady_clock::duration::zero();
     if (beside && !live_listening(live.get())) break; // nobody came
     if (result && !once) sleep(1); // e.g. a resize the screen refused; keep serving
-  } while (!once && !stopping);
+  } while (!once && !stopping && Renew::state != Renew::Ending);
   home.stay();
   home.mutex.lock(); // for good: from here on no other thread uses the screen
   home.backNow();
