@@ -27,6 +27,7 @@ import SwiftUI
   static func connect() {
     link.selected = saved
     link.saveComputer = { saved = $0; say("saved: full screen \($0.fullScreen == true)") }
+    link.mirror = true  // A resize needs no new connection.
     link.desired = true
     link.active = true
   }
@@ -47,6 +48,56 @@ import SwiftUI
   }
   static func expect(_ what: String, _ ok: Bool) { if !ok { failed += 1 }; say("\(ok ? "passed" : "FAILED"): \(what)") }
   static var bars: NSApplication.PresentationOptions { NSApp.presentationOptions.intersection([.hideMenuBar, .autoHideMenuBar, .hideDock, .autoHideDock]) }
+  static var takesShortcuts: Bool { NSApp.presentationOptions.contains(.disableProcessSwitching) }
+  /// These keys have to come from outside the virtual Mac.
+  static func keys() async {
+    connect(); await wait(2); if !full { toggle() }
+    await check("full screen", full: true)
+    link.remoteMac = true
+    link.physicalKeys = true
+    link.controlling = true
+    await wait(0.3)
+    let away: NSApplication.PresentationOptions = [.hideMenuBar, .hideDock]
+    expect("the picture takes the shortcuts", takesShortcuts && bars == away)
+    link.reconnecting = Date()
+    expect("while reconnecting they stay here", !takesShortcuts)
+    link.reconnecting = nil
+    window?.makeFirstResponder(nil); await wait(0.1)
+    expect("away from the picture they stay here", !takesShortcuts)
+    window?.makeFirstResponder(link.surface); await wait(0.1)
+    expect("back on the picture", takesShortcuts)
+    nonisolated(unsafe) var sent: [Action] = []
+    Link.sent = { if [11, 12].contains($0.kind) { sent.append($0) } }
+    let presses: [(UInt16, String, UInt16, UInt16)] = [
+      (48, "cmd", 55, 1), (48, "cmd shift", 55, 9), (49, "cmd", 55, 1),
+      (126, "ctrl", 59, 4), (124, "ctrl", 59, 4)]
+    for (key, name, modifier, flags) in presses {
+      sent = []
+      say("press \(key) \(name)"); await wait(3)
+      let got = sent.filter { $0.key == key }
+      let held = sent.filter { $0.key == modifier }
+      let shift = sent.filter { $0.key == 56 }
+      expect("\(name) \(key) once: \(sent.map { ($0.kind, $0.key, $0.modifiers) })",
+        got.map(\.kind) == [11, 12] && got.first?.modifiers == flags && held.map(\.kind) == [11, 12]
+          && shift.map(\.kind) == (flags == 9 ? [11, 12] : []) && link.heldHere.isEmpty)
+      expect("still in front with the bars away", NSApp.isActive && full && takesShortcuts && bars == away)
+    }
+    link.toggleControls.send(); await wait(0.5)
+    expect("the menu gives the shortcuts back", link.controlsOpen && !takesShortcuts && bars == away)
+    sent = []
+    say("press 48 cmd"); await wait(3)
+    expect("Command-Tab leads out", !NSApp.isActive && !takesShortcuts && !sent.contains { $0.key == 48 })
+    say("press 48 cmd"); await wait(3)
+    expect("and back", NSApp.isActive && full && bars == away)
+    if link.controlsOpen { link.toggleControls.send(); await wait(0.5) }
+    expect("the picture takes the shortcuts again", takesShortcuts)
+    link.controlling = false
+    expect("view only gives them back", !takesShortcuts && bars == away)
+    sent = []
+    say("press 48 cmd"); await wait(3)
+    expect("Command-Tab leads out in view only", !NSApp.isActive && !sent.contains { $0.key == 48 })
+    finish()
+  }
   /// What the display shows, for a look at it: SHOTS is a folder.
   static func shot(_ name: String) async {
     guard let to = ProcessInfo.processInfo.environment["SHOTS"] else { return }
@@ -60,23 +111,25 @@ import SwiftUI
     // Green where the picture is, so that whatever else shows at an edge is seen.
     if let s = link.surface { let green = NSView(frame: s.bounds); green.wantsLayer = true; green.layer?.backgroundColor = NSColor.green.cgColor; green.autoresizingMask = [.width, .height]; s.addSubview(green) }
     link.controlling = true; await wait(0.3)
-    expect("this Mac's bars are away", bars == away); await shot("picture")
+    expect("this Mac's bars are away", bars == away && takesShortcuts); await shot("picture")
     link.toggleControls.send(); await wait(0.8)
-    expect("with Laminar's menu open too: \(link.controlsOpen)", link.controlsOpen && bars == away); await shot("menu")
+    expect("with Laminar's menu open too: \(link.controlsOpen)", link.controlsOpen && bars == away && !takesShortcuts); await shot("menu")
     link.toggleControls.send(); await wait(0.5)
     let alert = NSAlert(); alert.messageText = "A dialog"
     alert.beginSheetModal(for: window!) { _ in }; await wait(1)
-    expect("with a dialog on the window too", bars == away); await shot("dialog")
+    expect("with a dialog on the window too", bars == away && !takesShortcuts); await shot("dialog")
     window!.endSheet(alert.window); await wait(1)
-    expect("and after it", bars == away); await shot("after")
-    RunLoop.main.add(Timer(timeInterval: 1, repeats: false) { _ in MainActor.assumeIsolated { expect("with a dialog of its own too", bars == away); NSApp.abortModal() } }, forMode: .common)
+    expect("and after it", bars == away && takesShortcuts); await shot("after")
+    RunLoop.main.add(Timer(timeInterval: 1, repeats: false) { _ in MainActor.assumeIsolated { expect("with a dialog of its own too", bars == away && !takesShortcuts); NSApp.abortModal() } }, forMode: .common)
     let own = NSAlert(); own.messageText = "Another"; own.runModal(); await wait(1)
-    expect("and after that", bars == away)
+    expect("and after that", bars == away && takesShortcuts)
     NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/TextEdit.app")); await wait(3)
-    expect("another app is in front", !NSApp.isActive); await shot("other")
+    expect("another app is in front", !NSApp.isActive && !takesShortcuts); await shot("other")
     // The real key, from outside: only this way back and out again counts.
-    say("press 48 cmd"); await wait(3); expect("Command-Tab back", NSApp.isActive && bars == away); await shot("back")
-    say("press 48 cmd"); await wait(3); expect("Command-Tab leads out", !NSApp.isActive); await shot("out")
+    say("press 48 cmd"); await wait(3); expect("Command-Tab back", NSApp.isActive && bars == away && takesShortcuts); await shot("back")
+    link.toggleControls.send(); await wait(0.5)
+    expect("the menu gives Command-Tab back", link.controlsOpen && !takesShortcuts)
+    say("press 48 cmd"); await wait(3); expect("Command-Tab leads out with the menu open", !NSApp.isActive); await shot("out")
     say("press 48 cmd"); await wait(3); expect("and back again", NSApp.isActive && bars == away)
     finish()
   }
@@ -84,7 +137,7 @@ import SwiftUI
     let made = strip, away: NSApplication.PresentationOptions = [.hideMenuBar, .hideDock]
     connect(); await wait(2); if !full { toggle() }
     await check("full screen", full: true); link.controlling = true
-    for i in 1...2 { toggle(); await check("out, \(i)", full: false); expect("the bars are back", bars == []); await shot("window\(i)"); toggle(); await check("in, \(i)", full: true); expect("and away", bars == away) }
+    for i in 1...2 { toggle(); await check("out, \(i)", full: false); expect("the bars are back", bars == [] && !takesShortcuts); await shot("window\(i)"); toggle(); await check("in, \(i)", full: true); expect("and away", bars == away && takesShortcuts) }
     await shot("again")
     if made == nil { finish() }
     strip = 0; NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
@@ -124,6 +177,7 @@ import SwiftUI
     case "start": // the last run quit in full screen, or was ended by an update
       connect(); await check("the app started anew", full: true); finish()
     case "displays": await displays()
+    case "keys": await keys()
     case "changes": await changes()
     case "key": saved.fullScreen = nil; await key()
     case "quit", "term":

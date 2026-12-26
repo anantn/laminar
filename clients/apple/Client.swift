@@ -298,7 +298,12 @@ final class Link: ObservableObject, @unchecked Sendable {
   var controlTap = DoubleTap()
   // While the controls are open, single letters act on the viewer:
   // F full screen, R lock mouse, Q end. Same letters everywhere.
-  var controlsOpen = false
+  var controlsOpen = false { didSet { if controlsOpen != oldValue { keyboardChanged() } } }
+  private func keyboardChanged() {
+    #if os(macOS)
+    if surface != nil { MainActor.assumeIsolated { FullPanel.bars() } }
+    #endif
+  }
   let audio = ClientAudio()
   #if !os(tvOS)
   let dictation: Dictation
@@ -451,7 +456,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   var streamWidth = 1280, streamHeight = 800
   var phoneSession = false
   var mirror = false
-  @Published var controlling = false
+  @Published var controlling = false { didSet { if controlling != oldValue { keyboardChanged() } } }
   /// The computer takes what is copied or chosen here.
   @Published var takesCopies = false
   #if os(iOS)
@@ -497,8 +502,18 @@ final class Link: ObservableObject, @unchecked Sendable {
     commandCtrl = on
     if let id = selected?.id { UserDefaults.standard.set(on, forKey: "commandCtrl.\(id)") }
   }
-  /// The modifiers as the computer gets them (Command 1, Control 4).
-  func there(modifiers m: UInt16) -> UInt16 { turnsCommand && m & 1 != 0 ? m & ~1 | 4 : m }
+  /// Between Tabs the app switcher needs Alt to stay down.
+  var commandIsAlt = false
+  func turnCommand(alt: Bool, modifiers: UInt16) {
+    guard turnsCommand, commandIsAlt != alt else { return }
+    for key: UInt16 in [55, 54] where waiting[key] == true {
+      macKey(key, down: false, modifiers: modifiers & ~1)
+      waiting[key] = false
+    }
+    commandIsAlt = alt
+  }
+  /// The modifiers as the computer gets them (Command 1, Alt 2, Control 4).
+  func there(modifiers m: UInt16) -> UInt16 { turnsCommand && m & 1 != 0 ? m & ~1 | (commandIsAlt ? 2 : 4) : m }
   @Published var macLocked = false {
     didSet {
       #if !os(tvOS)
@@ -792,6 +807,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   @Published var status = ""
   @Published var active = false {
     didSet {
+      if active != oldValue { keyboardChanged() }
       #if !os(tvOS)
       if oldValue && !active { tellLocked(nil) }
       #endif
@@ -808,9 +824,10 @@ final class Link: ObservableObject, @unchecked Sendable {
   var health: UInt8 { linkState == .reconnecting || linkState == .lost ? 0 : stats.health }
   @Published var stats = Stats()
   // Reconnecting freezes the last frame; after about 10 s the session is Lost.
-  @Published var reconnecting: Date?
+  @Published var reconnecting: Date? { didSet { if (reconnecting == nil) != (oldValue == nil) { keyboardChanged() } } }
   @Published var lost = false {
     didSet {
+      if lost != oldValue { keyboardChanged() }
       #if !os(tvOS)
       if lost { tellLocked(nil) }
       #endif
@@ -2027,9 +2044,9 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// `lone`: Command by itself, which is never Ctrl.
   @discardableResult func macKey(_ key: UInt16, down: Bool, modifiers: UInt16, lone: Bool = false) -> Bool {
     guard physicalKeys else { return false }
-    // Left Command is left Control there, the right one the right.
-    let control: [UInt16: UInt16] = turnsCommand && !lone ? [55: 59, 54: 62] : [:]
-    let code = heldHere[key] ?? control[key] ?? key
+    // Use left Alt for either Command. Right Alt may be AltGr.
+    let command: [UInt16: UInt16] = turnsCommand && !lone ? (commandIsAlt ? [55: 58, 54: 58] : [55: 59, 54: 62]) : [:]
+    let code = heldHere[key] ?? command[key] ?? key
     let modifiers = lone ? modifiers : there(modifiers: modifiers)
     if !down && heldHere.removeValue(forKey: key) == nil { return true }
     // Command and Control held together are one key there: down with the first, up with the last.
@@ -2103,6 +2120,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   func keysUp() {
     heldHere = [:]
     waiting = [:]
+    commandIsAlt = false
     #if UI_TEST
     if let sent = Link.sent {
       var a = Action()

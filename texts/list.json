@@ -968,5 +968,6 @@
  {"text": "{name}, sending", "apps": ["android", "apple", "desktop", "web", "windows-app"]},
  {"text": "{name}’s real permission prompt", "apps": ["android", "apple", "desktop"]},
  {"text": "{name}’s real sign-in screen", "apps": ["android", "apple", "desktop"]},
- {"text": "{name}’s screen", "apps": ["panel"]}
+ {"text": "{name}’s screen", "apps": ["panel"]},
+ {"text": "⌘Tab goes to {name}. Press ⌘ twice first to switch apps on this Mac.", "apps": ["apple"]}
 ]

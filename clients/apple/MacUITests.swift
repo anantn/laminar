@@ -1805,8 +1805,7 @@ final class FakeAgent: ShareAgent {
   print("Share move: \(move.log.joined(separator: "; "))")
 }
 
-/// Command with another key is Ctrl on a Windows or Linux computer, in every
-/// order that fingers find, and nothing stays down there.
+/// Command is Ctrl on a PC, Alt for Tab. Nothing stays down there.
 @MainActor private func commandKeys(_ link: Link, _ surface: Surface, _ window: NSWindow, got: () -> [(Int32, UInt16)], clear: () -> Void) {
   let sides: [UInt16: UInt] = [55: 0x8, 54: 0x10, 59: 0x1, 56: 0x2, 58: 0x20]
   let bits: [UInt16: NSEvent.ModifierFlags] = [55: .command, 54: .command, 59: .control, 56: .shift, 58: .option]
@@ -1827,7 +1826,7 @@ final class FakeAgent: ShareAgent {
   }
   func check(_ what: String, _ want: [(Int32, UInt16)]) {
     precondition(got().map { $0.0 } == want.map { $0.0 } && got().map { $0.1 } == want.map { $0.1 }, "\(what): \(got())")
-    precondition(link.heldHere.isEmpty && link.waiting.isEmpty, "\(what): still held \(link.heldHere) \(link.waiting)")
+    precondition(link.heldHere.isEmpty && link.waiting.isEmpty && !link.commandIsAlt, "\(what): still held \(link.heldHere) \(link.waiting)")
     clear(); held = []
   }
   let V: UInt16 = 9, C: UInt16 = 8, W: UInt16 = 13
@@ -1872,14 +1871,42 @@ final class FakeAgent: ShareAgent {
   check("in a game", [(11, W), (11, W), (12, W)])
   surface.locked = false
   Surface.takeMouse = take
+  // As if the key state changed between two ticks in full screen.
+  UserDefaults.standard.register(defaults: ["hint.commandTab": true])
+  let watch = FullScreenKeys(surface)
+  FullPanel.keys = watch
+  func tab() { watch.changed(48, true); watch.changed(48, false) }
+  mod(55, true); tab()
+  precondition(link.heldHere == [55: 58] && link.there(modifiers: 9) == 10)
+  mod(55, false)
+  check("Command Tab is Alt Tab", [(11, 58), (11, 48), (12, 48), (12, 58)])
+  mod(54, true); watch.changed(48, true); mod(54, false); watch.changed(48, false)
+  check("right Command up before Tab", [(11, 58), (11, 48), (12, 48), (12, 58)])
+  mod(55, true); key(C, "c", true); key(C, "c", false); tab(); mod(56, true); tab(); mod(56, false)
+  key(V, "v", true); key(V, "v", false); mod(55, false)
+  check("copy, switch, switch back and paste in one hold", [
+    (11, 59), (11, C), (12, C), (12, 59), (11, 58), (11, 48), (12, 48),
+    (11, 56), (11, 48), (12, 48), (12, 56), (12, 58), (11, 59), (11, V), (12, V), (12, 59)])
+  mod(55, true); tab(); surface.cancelInput(); mod(55, false)
+  check("focus lost while switching", [(11, 58), (11, 48), (12, 48), (12, 0xFFFF)])
   // The person's choice: the Windows key, as before. And a Mac gets Command.
   link.setCommandCtrl(false); clear()
   mod(55, true); key(V, "v", true); key(V, "v", false); mod(55, false)
   check("chosen as the Windows key", [(11, 55), (11, V), (12, V), (12, 55)])
+  mod(55, true); tab(); mod(55, false)
+  check("Windows Tab", [(11, 55), (11, 48), (12, 48), (12, 55)])
   link.setCommandCtrl(true); link.remoteMac = true; clear()
   mod(55, true); key(V, "v", true); key(V, "v", false); mod(55, false)
   check("to a Mac", [(11, 55), (11, V), (12, V), (12, 55)])
+  let once: [(Int32, UInt16)] = [(11, 55), (11, 48), (12, 48), (12, 55)]
+  mod(55, true); tab(); mod(55, false)
+  check("Command Tab to a Mac", once)
+  mod(55, true); watch.changed(48, true); key(48, "\t", true); key(48, "\t", false); watch.changed(48, false); mod(55, false)
+  check("the watcher saw Tab first", once)
+  mod(55, true); key(48, "\t", true); tab(); key(48, "\t", false); mod(55, false)
+  check("AppKit saw Tab first", once)
+  FullPanel.keys = nil
   link.remoteMac = false
   precondition(link.there(modifiers: 9) == 12 && link.there(modifiers: 5) == 4 && link.there(modifiers: 2) == 2)
-  print("Command with a key is Ctrl on a PC, and nothing stays down")
+  print("Command is Ctrl on a PC, Alt for Tab, and nothing stays down")
 }
