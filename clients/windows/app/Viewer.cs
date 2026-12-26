@@ -17,7 +17,7 @@ public sealed class Viewer : IDisposable
 
     public static string ExePath => Path.Combine(AppContext.BaseDirectory, "laminar-viewer.exe");
 
-    Viewer(IEnumerable<string> args)
+    Viewer(IEnumerable<string> args, bool session = false)
     {
         var start = new ProcessStartInfo(ExePath)
         {
@@ -30,6 +30,7 @@ public sealed class Viewer : IDisposable
             StandardOutputEncoding = System.Text.Encoding.UTF8,
             WorkingDirectory = AppContext.BaseDirectory,
         };
+        if (session) start.Environment["LAMINAR_LIST"] = "1";
         foreach (var a in args) start.ArgumentList.Add(a);
         process = new Process { StartInfo = start, EnableRaisingEvents = true };
         process.Start();
@@ -37,7 +38,7 @@ public sealed class Viewer : IDisposable
     }
 
     public static Viewer Bridge() => new(["--bridge"]);
-    public static Viewer Session(IEnumerable<string> args) => new(args);
+    public static Viewer Session(IEnumerable<string> args) => new(args, session: true);
 
     async Task ReadAsync()
     {
@@ -55,11 +56,15 @@ public sealed class Viewer : IDisposable
         ui.TryEnqueue(() => Exited?.Invoke());
     }
 
-    public void Send(object request)
+    public void Send(object request) => Write(JsonSerializer.Serialize(request));
+
+    public void Front(bool on) => Write(on ? "front" : "behind");
+
+    void Write(string line)
     {
         try
         {
-            process.StandardInput.WriteLine(JsonSerializer.Serialize(request));
+            process.StandardInput.WriteLine(line);
             process.StandardInput.Flush();
         }
         catch (Exception e) when (e is IOException or InvalidOperationException) { }

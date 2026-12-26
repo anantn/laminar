@@ -119,26 +119,34 @@ impl Placement {
         if let Some((x, y)) = pos {
             window.set_position(WindowPos::Positioned(x), WindowPos::Positioned(y));
         }
+        let old_keys = saved.mac_keys;
         if std::env::args().any(|s| s == "--ctrl-cmd") {
             saved.mac_keys = Some(true);
         }
         if std::env::args().any(|s| s == "--win-cmd") {
             saved.mac_keys = Some(false);
         }
+        if saved.mac_keys != old_keys {
+            saved.save_keys()?;
+        }
         let full = (saved.fullscreen || std::env::args().any(|s| s == "--fullscreen"))
             && !std::env::args().any(|s| s == "--windowed");
         window.sync();
-        saved.window =
-            Some((window.position().0, window.position().1, window.size().0, window.size().1));
         window.set_fullscreen(full)?;
         window.sync();
         Ok(saved)
+    }
+
+    pub fn save_keys(&self) -> Result<()> {
+        super::storage::change(&file("window", "json")?, |p: &mut Self| p.mac_keys = self.mac_keys)?;
+        Ok(())
     }
 
     pub fn remember(&mut self, window: &Window) -> Result<()> {
         if window.is_minimized() {
             return Ok(());
         }
+        let before = self.clone();
         self.fullscreen = window.fullscreen_state() != FullscreenType::Off;
         let rect = window.get_display()?.get_bounds()?;
         self.monitor = (rect.x(), rect.y());
@@ -147,7 +155,13 @@ impl Placement {
             let (w, h) = window.size();
             self.window = Some((x, y, w, h));
         }
-        fs::write(file("window", "json")?, serde_json::to_vec(self)?)?;
+        if *self != before {
+            super::storage::change(&file("window", "json")?, |p: &mut Self| {
+                if self.window != before.window { p.window = self.window; }
+                if self.monitor != before.monitor { p.monitor = self.monitor; }
+                if self.fullscreen != before.fullscreen { p.fullscreen = self.fullscreen; }
+            })?;
+        }
         Ok(())
     }
 }

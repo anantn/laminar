@@ -152,9 +152,11 @@ impl App {
         let saved = self.keys.mac_keys;
         input.swap = super::input::mac_keys(viewer.mac_host(), saved);
         input.physical = viewer.physical_keys();
+        if cfg!(windows) || super::session().is_some() {
+            input.focused = self.canvas.window().has_input_focus();
+        }
         #[cfg(windows)]
         {
-            input.focused = self.canvas.window().has_input_focus();
             self.canvas.window().set_title(&self.v1_host)?;
             self.remember()?;
         }
@@ -176,6 +178,7 @@ impl App {
         // Milliseconds of sound ready after the last pass.
         let mut kept = 0;
         let mut used = Self::listening(viewer, input.focused);
+        self.parent.changed = false;
         self.voice &= viewer.microphone();
         if used.is_some() {
             self.voice = super::shell::settings().microphone.contains(&self.v1_address);
@@ -290,7 +293,7 @@ impl App {
             // Controllers: View + Menu, and L5 or R5 on the Deck, open the menu
             // (the pad's two Ctrl taps). While it is open the host sees the
             // controller at rest.
-            {
+            if super::deck() || self.parent.front && input.focused {
                 use super::input::{PAD_A, PAD_B, PAD_DOWN, PAD_LEFT, PAD_MENU, PAD_RIGHT, PAD_UP, PAD_VIEW};
                 let (new, held) = self.pads.pressed();
                 const BOTH: u32 = PAD_VIEW | PAD_MENU;
@@ -368,7 +371,7 @@ impl App {
                 static KEPT: AtomicU8 = AtomicU8::new(2);
                 if KEPT.swap(full as u8, Ordering::Relaxed) != full as u8 {
                     let address = super::shell::CURRENT.lock().unwrap().clone();
-                    if !address.is_empty() {
+                    if !address.is_empty() && super::beside().is_none() {
                         super::shell::left_full_screen(&address, full);
                     }
                 }
@@ -504,7 +507,7 @@ impl App {
                         // the choice and connect again at once.
                         Action::Choose(what, value) => {
                             let address = super::shell::CURRENT.lock().unwrap().clone();
-                            super::shell::choose(&mut super::shell::settings(), &address, what, value);
+                            let _ = super::shell::change(|set| super::shell::choose(set, &address, what, value));
                             for event in input.release() {
                                 viewer.input(event)?;
                             }
@@ -588,6 +591,7 @@ impl App {
                             #[cfg(windows)]
                             {
                                 self.placement.mac_keys = Some(input.swap);
+                                self.placement.save_keys()?;
                                 self.remember()?;
                             }
                             #[cfg(not(windows))]
@@ -772,10 +776,7 @@ impl App {
             // does goes out.
             #[cfg(target_os = "linux")]
             if gpu.is_some_and(|g| g.busy(Duration::from_micros(500))) {
-                if input.focused && now >= next_poll {
-                    next_poll = now + 0.007;
-                    viewer.controllers(&mut self.pads);
-                }
+                self.pads.poll(viewer, self.parent.front && input.focused, now, &mut next_poll);
                 viewer.moves()?;
                 continue;
             }
@@ -791,10 +792,7 @@ impl App {
             // would be the new film under the old text.
             #[cfg(target_os = "linux")]
             if stepped && !base.back() {
-                if input.focused && now >= next_poll {
-                    next_poll = now + 0.007;
-                    viewer.controllers(&mut self.pads);
-                }
+                self.pads.poll(viewer, self.parent.front && input.focused, now, &mut next_poll);
                 viewer.moves()?;
                 (received, held) = (true, updated);
                 continue;
@@ -815,10 +813,14 @@ impl App {
                 self.switch = Some(result);
                 return Ok(true);
             }
-            viewer.mic_switch(self.voice);
+            viewer.mic_switch(self.voice && self.parent.front);
             // An app there began or stopped listening: open or close at once.
             let listening = Self::listening(viewer, input.focused);
-            if listening != used {
+            let changed = std::mem::take(&mut self.parent.changed);
+            if listening != used || changed {
+                if changed && self.voice {
+                    viewer.speak(&[])?; // discard any samples from before the handover
+                }
                 used = listening;
                 if let Err(e) = self.listen(self.voice && used != Some(false) || hud.dictating == Some(true)) {
                     self.voice = false;
@@ -862,10 +864,7 @@ impl App {
                 }
             }
             if stepped {
-                if input.focused && now >= next_poll {
-                    next_poll = now + 0.007;
-                    viewer.controllers(&mut self.pads);
-                }
+                self.pads.poll(viewer, self.parent.front && input.focused, now, &mut next_poll);
                 let was = locked.open;
                 input.dirty |= locked.poll(Some(s.locked));
                 if locked.clock() {
@@ -1307,17 +1306,18 @@ impl App {
     }
     /// The bar's microphone: live, waiting for an app there, or off.
     fn show_mic(&mut self, hud: &mut super::hud::Hud, there: bool, used: Option<bool>) {
-        let live = there && self.voice && used != Some(false);
+        let live = there && self.voice && self.parent.front && used != Some(false);
         if live != (hud.mic == Some(true)) {
             // For the taskbar, when other windows hide the badge.
             let title = if live { tr!("Microphone on: {name}", name = self.v1_host) } else { self.v1_host.clone() };
             let _ = self.canvas.window_mut().set_title(&title);
         }
         hud.mic = there.then_some(live);
-        hud.mic_waits = there && self.voice && used == Some(false);
+        hud.mic_waits = there && self.voice && !live;
     }
     /// Open the microphone, or close it.
     fn listen(&mut self, on: bool) -> Result<()> {
+        let on = on && self.parent.front;
         if on == self.mic.is_some() {
             return Ok(());
         }

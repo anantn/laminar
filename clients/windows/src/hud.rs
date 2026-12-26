@@ -941,9 +941,7 @@ impl Hud {
     }
     /// The person changed the menu: remember it.
     fn kept(&self) {
-        let mut set = super::shell::settings();
-        set.bars.insert(self.of.clone(), self.bar.clone());
-        if let Err(e) = super::shell::keep(&set) {
+        if let Err(e) = super::shell::change(|set| { set.bars.insert(self.of.clone(), self.bar.clone()); }) {
             eprintln!("the menu was not kept: {e:#}");
         }
     }

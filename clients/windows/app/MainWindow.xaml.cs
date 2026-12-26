@@ -24,10 +24,11 @@ public sealed partial class MainWindow : Window
     readonly Dictionary<string, NavigationViewItem> items = [];
     List<Computer> computers = [];
     string? selected;
-    // The one stream this app runs at a time, and the computer it is for.
     // One stream process per computer; several can run at once.
     sealed class Live(Viewer viewer) { public Viewer Viewer = viewer; public State State = State.Connecting; }
     readonly Dictionary<string, Live> sessions = [];
+    readonly List<Live> order = [];
+    bool closed;
     bool loading;
     readonly Share share;
     readonly NavigationViewItem thisPc = new() { Tag = ThisPc, Height = 56 };
@@ -83,6 +84,14 @@ public sealed partial class MainWindow : Window
                 bridge.Send(new { op = "choices", address = selected });
         };
         probeTimer.Start();
+        // Keep passing focus between open streams after the list closes.
+        AppWindow.Closing += (_, e) =>
+        {
+            if (sessions.Count == 0 || Argument("shot") is not null) return;
+            e.Cancel = closed = true;
+            probeTimer.Stop();
+            AppWindow.Hide();
+        };
         Closed += (_, _) => { probeTimer.Stop(); bridge.Dispose(); Updates.Stop(); };
         Updates.Changed += () => { ShowVersion(); if (Updates.Waiting is not null) Nav.SelectedItem = Nav.SettingsItem; };
         if (Argument("shot") is null) Updates.Start(Busy, Close);
@@ -141,13 +150,24 @@ public sealed partial class MainWindow : Window
         timer.Start();
     }
 
-    void ShowScreen()
+    internal void Reopen(string? command)
     {
-        var screen = Environment.GetCommandLineArgs().FirstOrDefault(a => a.StartsWith("--screen="))?[9..];
+        closed = false;
+        probeTimer.Start();
+        bridge.Send(new { op = "list" });
+        AppWindow.Show();
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
+        Activate();
+        var args = command?.Split(' ').Select(s => s.Trim('"')).ToArray() ?? [];
+        OpenComputers(args);
+    }
+
+    void OpenComputers(string[] args)
+    {
         // --computer=ADDRESS: that one instead of the first.
-        if (Argument("computer") is { } other && items.TryGetValue(other, out var there)) { selected = other; Nav.SelectedItem = there; }
+        if (args.FirstOrDefault(a => a.StartsWith("--computer="))?[11..] is { } other && items.TryGetValue(other, out var there)) { selected = other; Nav.SelectedItem = there; }
         // --connect=ADDRESS[,ADDRESS] opens each computer's stream at launch.
-        var connect = Environment.GetCommandLineArgs().FirstOrDefault(a => a.StartsWith("--connect="))?[10..];
+        var connect = args.FirstOrDefault(a => a.StartsWith("--connect="))?[10..];
         foreach (var one in connect?.Split(',') ?? [])
             if (items.TryGetValue(one, out var row))
             {
@@ -155,6 +175,12 @@ public sealed partial class MainWindow : Window
                 Nav.SelectedItem = row;
                 Connect(one);
             }
+    }
+
+    void ShowScreen()
+    {
+        var screen = Argument("screen");
+        OpenComputers(Environment.GetCommandLineArgs());
         switch (screen)
         {
             case "settings": Nav.SelectedItem = Nav.SettingsItem; break;
@@ -200,7 +226,7 @@ public sealed partial class MainWindow : Window
                     if (store.For(c.Address).Old() is { } old)
                     {
                         bridge.Send(new { op = "adopt", address = c.Address, options = old });
-                        store.Save();
+                        store.Change(s => s.For(c.Address).Old());
                     }
                 Rebuild();
                 Probe();
@@ -680,8 +706,7 @@ public sealed partial class MainWindow : Window
     void OnPreferenceChanged(object sender, SelectionChangedEventArgs e)
     {
         if (loading) return;
-        store.Preferences.FrameRate = FrameRateBox.SelectedIndex switch { 1 => 60, 2 => 120, _ => 0 };
-        store.Save();
+        store.Change(s => s.Preferences.FrameRate = FrameRateBox.SelectedIndex switch { 1 => 60, 2 => 120, _ => 0 });
     }
 
     void ShowVersion()
@@ -736,6 +761,13 @@ public sealed partial class MainWindow : Window
         {
             switch (m.GetProperty("event").GetString())
             {
+                case "front":
+                    if (order.LastOrDefault() == live) return;
+                    order.LastOrDefault()?.Viewer.Front(false);
+                    order.Remove(live);
+                    order.Add(live);
+                    session.Front(true);
+                    return;
                 case "connecting" or "reconnecting":
                     if (live.State != State.Waking) live.State = State.Connecting;
                     break;
@@ -744,10 +776,11 @@ public sealed partial class MainWindow : Window
                     break;
                 case "connected":
                     live.State = State.Streaming;
-                    store.For(address).LastConnected = DateTimeOffset.Now;
-                    store.Save();
+                    store.Change(s => s.For(address).LastConnected = DateTimeOffset.Now);
                     done?.Invoke(null);
                     done = null;
+                    // A new computer has a row while it streams, and a changed name shows.
+                    if (computers.All(x => x.Address != address || x.Name != m.GetProperty("name").GetString())) bridge.Send(new { op = "list" });
                     break;
                 case "code":
                     Code?.Invoke(address, m.GetProperty("code").GetString() ?? "", m.GetProperty("seconds").GetInt32(), m.GetProperty("ssh").Clone());
@@ -764,6 +797,14 @@ public sealed partial class MainWindow : Window
         {
             session.Dispose();
             sessions.Remove(address);
+            var front = order.LastOrDefault() == live;
+            order.Remove(live);
+            if (front) order.LastOrDefault()?.Viewer.Front(true);
+            if (closed)
+            {
+                if (sessions.Count == 0) Close();
+                return;
+            }
             // Pair again on the stream window's sheet: straight to the code.
             if (pairAgain && done is null) _ = PairAsync(address);
             else if (error is not null) Fail(address, error, done);
@@ -858,6 +899,7 @@ public sealed partial class MainWindow : Window
         if (sessions.ContainsKey(address)) { Connect(address); return; }
         await ShowCodeAsync(address);
         selected = address;
+        if (items.TryGetValue(address, out var row)) Nav.SelectedItem = row;
     }
 
     /// This PC shows four digits, and someone types them on the computer.
@@ -971,8 +1013,7 @@ public sealed partial class MainWindow : Window
         var panel = new StackPanel { MinWidth = 360 };
         panel.Children.Add(name);
         if (await Dialog(T("Rename computer"), panel, T("Save")).ShowAsync() != ContentDialogResult.Primary) return;
-        store.For(address).Nickname = name.Text.Trim();
-        store.Save();
+        store.Change(s => s.For(address).Nickname = name.Text.Trim());
         Refresh(address);
     }
 
@@ -990,8 +1031,7 @@ public sealed partial class MainWindow : Window
             TextWrapping = TextWrapping.Wrap,
         };
         if (await Dialog(F($"Forget {NameOf(c)}?"), text, T("Forget")).ShowAsync() != ContentDialogResult.Primary) return;
-        store.Computers.Remove(address);
-        store.Save();
+        store.Change(s => s.Computers.Remove(address));
         if (selected == address) selected = null;
         bridge.Send(new { op = "forget", address });
     }

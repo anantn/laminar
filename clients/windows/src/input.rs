@@ -16,13 +16,22 @@ use sdl3::{
 /// Controllers, whether the host sees them (`2`: muted while the viewer's
 /// command bar is open), the buttons held at the last `pressed` call, and whether
 /// the right stick, the triggers and the D-pad belong to the Deck's trackpads.
-/// `6` is the right stick itself for that time.
-pub struct Pads(sdl3::GamepadSubsystem, [Option<Gamepad>; 4], pub bool, u32, pub [bool; 3], pub u32, pub (i16, i16, bool));
+/// `6` is the right stick itself for that time. `7` drops feedback queued without focus.
+pub struct Pads(sdl3::GamepadSubsystem, [Option<Gamepad>; 4], pub bool, u32, pub [bool; 3], pub u32, pub (i16, i16, bool), bool);
 /// `which` of the key presses that the Deck's own buttons make.
 pub const PAD_KEYS: u32 = 0xDEC;
 impl Pads {
     pub fn new(system: sdl3::GamepadSubsystem) -> Self {
-        Self(system, Default::default(), false, 0, [false; 3], 0, (0, 0, false))
+        Self(system, Default::default(), false, 0, [false; 3], 0, (0, 0, false), false)
+    }
+    pub fn poll(&mut self, viewer: &mut Viewer, focused: bool, now: f64, next: &mut f64) {
+        if !focused {
+            self.7 = !super::deck();
+        } else if now >= *next {
+            *next = now + 0.007;
+            viewer.controllers(self);
+            self.7 = false;
+        }
     }
     /// Buttons held on any controller, as `Pad::buttons` bits.
     fn held(&self) -> u32 {
@@ -179,12 +188,14 @@ impl Controllers for Pads {
         })
     }
     fn rumble(&mut self, slot: usize, strength: u8, ms: u8) {
+        if self.7 { return; }
         if let Some(p) = &mut self.1[slot] {
             let power = u16::from(strength) * 257;
             let _ = p.set_rumble(power, power, ms.into());
         }
     }
     fn feel(&mut self, slot: usize, feel: Feel) {
+        if self.7 { return; }
         let Some(p) = &mut self.1[slot] else { return };
         let _ = match (feel.kind, &feel.data[..feel.length as usize]) {
             (1, &[low, high, left, right, ms]) => {
@@ -960,6 +971,10 @@ mod tests {
         }
         let p = pads.sample(0).unwrap();
         assert_eq!((p.caps, p.buttons, p.ly, p.rt), (7, 1, i16::MAX, 255));
+        pads.7 = true;
+        pads.rumble(0, 128, 60);
+        assert_eq!(POWER.load(Relaxed), 0);
+        pads.7 = false;
         pads.rumble(0, 128, 60);
         assert_eq!(POWER.load(Relaxed), 32896);
         // What the Deck's trackpads take is the first controller's, not another player's.
@@ -1030,6 +1045,12 @@ mod tests {
         let p = pads.sample(0).unwrap();
         assert_eq!((p.kind, p.accel, p.gyro[1] / 8), (2, [0, 8192, 0], 1024));
         assert_eq!(p.buttons, 1 << 18 | 1 << 20, "right paddle 1 and the touchpad's click");
+        pads.7 = true;
+        for (kind, length) in [(1, 5), (3, 3), (5, 22)] {
+            pads.feel(0, Feel { index: 0, kind, length, data: [1; 24] });
+        }
+        assert!(SENT.lock().unwrap().is_empty());
+        pads.7 = false;
         let mut feel = |kind, bytes: &[u8]| {
             let mut data = [0; 24];
             data[..bytes.len()].copy_from_slice(bytes);

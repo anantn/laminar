@@ -10,7 +10,7 @@ const PLAIN: &[&str] = &[
     "ui-toast", "vsync", "win-cmd", "windowed",
 ];
 const VALUED: &[&str] = &[
-    "beside", "code", "computer", "flight", "game-hz", "host-speakers", "max-mbps", "monitor", "mouse-scale",
+    "beside", "code", "computer", "connect", "flight", "game-hz", "host-speakers", "max-mbps", "monitor", "mouse-scale",
     "present", "profile", "session", "studio", "texts", "title", "trackpad", "ui-copying", "ui-dictate",
     "ui-hover", "ui-list", "ui-lit", "ui-locked", "ui-locked-picture", "ui-note", "ui-open", "ui-over",
     "ui-presses", "ui-ring", "ui-say", "ui-scale", "ui-screen", "ui-size", "ui-widest", "ui-stream",

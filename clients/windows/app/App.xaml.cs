@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.Windows.AppLifecycle;
 
 namespace Laminar;
 
@@ -64,10 +65,27 @@ public partial class App : Application
         catch (IOException) { }
     }
 
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         try
         {
+            if (MainWindow.Argument("shot") is null)
+            {
+                var current = AppInstance.GetCurrent();
+                var ui = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+                current.Activated += (_, activation) =>
+                {
+                    var command = (activation.Data as Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs)?.Arguments;
+                    ui.TryEnqueue(() => window?.Reopen(command));
+                };
+                var owner = AppInstance.FindOrRegisterForKey("Laminar.List");
+                if (!owner.IsCurrent)
+                {
+                    await owner.RedirectActivationToAsync(current.GetActivatedEventArgs());
+                    Exit();
+                    return;
+                }
+            }
             window = new MainWindow();
             if (!window.Unseen()) window.Activate();
         }

@@ -155,6 +155,7 @@ pub fn allowed(address: &str) -> bool {
     possible() && kept().contains_key(address)
 }
 pub fn forget(address: &str) -> Result<()> {
+    let _lock = super::storage::lock(&path()?)?;
     let mut all = kept();
     if let Some(old) = all.remove(address) {
         keep(&all)?;
@@ -194,6 +195,10 @@ pub fn join(address: &str, link: &core::Locked, mut code: impl FnMut(&str)) -> E
             hello::forget(&name);
             return end;
         }
+    };
+    let Ok(_lock) = path().and_then(|p| super::storage::lock(&p)) else {
+        hello::forget(&name);
+        return End::Lost;
     };
     let mut all = kept();
     let old = all.insert(address.into(), Kept { pc, hello: name.clone() });
