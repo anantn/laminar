@@ -167,7 +167,7 @@ public sealed class Share : IDisposable
         if (installed) whyNot = WhyNot();
         // Settings that can't be read are no first time: they may have said Tailscale only.
         if (!EverShared) Settings = ShareSettings.First;
-        try { Settings = JsonSerializer.Deserialize<ShareSettings>(File.ReadAllText(SettingsPath)) ?? Settings; }
+        try { Settings = JsonSerializer.Deserialize<ShareSettings>(Store.Soon(() => File.ReadAllText(SettingsPath))) ?? Settings; }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or JsonException) { }
         retry = ui.CreateTimer();
         retry.Interval = TimeSpan.FromSeconds(2);

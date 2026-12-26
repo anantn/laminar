@@ -1507,7 +1507,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         #if !os(tvOS)
         if screenFailed {
           DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            self.dictation.notice.send(T("Showing the Mac\u{2019}s own screen. Yours couldn\u{2019}t be set up."))
+            self.dictation.notice.send(mac ? T("Showing the Mac\u{2019}s own screen. Yours couldn\u{2019}t be set up.") : T("Showing \(self.hostName)\u{2019}s own screen. Yours couldn\u{2019}t be set up."))
           }
         }
         #endif

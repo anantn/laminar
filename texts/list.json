@@ -639,7 +639,7 @@
  {"text": "Show the first steps again", "apps": ["android", "apple", "web"]},
  {"text": "Show the worst 3", "apps": ["android", "apple", "desktop", "web", "windows-app"]},
  {"text": "Showing the Mac’s own screen. Yours couldn’t be set up.", "apps": ["apple", "desktop"]},
- {"text": "Showing {name}’s own screen. Yours couldn’t be set up.", "apps": ["desktop"]},
+ {"text": "Showing {name}’s own screen. Yours couldn’t be set up.", "apps": ["apple", "desktop"]},
  {"text": "Shows what’s on that monitor", "apps": ["panel"]},
  {"text": "Since {from}", "apps": ["android", "apple", "desktop", "web", "windows-app"]},
  {"text": "Size", "apps": ["apple"]},
