@@ -1,34 +1,57 @@
 #!/bin/bash
-# The hosts for X11 and Wayland as a package for Ubuntu 24.04, Debian 13 and newer: out/linux/laminar-host_VERSION_amd64.deb
-# From the workspace root on Ubuntu 24.04, after hosts/linux/build.sh and hosts/linux/wayland/build.sh.
+# Ubuntu 24.04, Debian 13 and newer: out/linux/laminar-desktop_VERSION_amd64.deb
+# From the workspace root on Ubuntu 24.04, after both hosts and clients/deck/build.sh.
 # With LAMINAR_SPEECH it also brings dictation (tools/speech.sh). Needs dpkg-dev.
 set -euo pipefail
 here=hosts/linux/package root=$PWD/target/linux/deb/root
+viewer=$root/usr/lib/laminar/viewer
+if [[ ! -x out/deck/laminar/laminar-deck ]]; then
+  echo "Missing out/deck/laminar. Run bash clients/deck/build.sh first." >&2
+  exit 1
+fi
 version=$(bash tools/version.sh)
 version=$version+$(TZ=UTC git log -1 --date=format-local:%Y%m%d.%H%M --format=%cd)
 rm -rf target/linux/deb && mkdir -p "$root/DEBIAN" out/linux target/linux/deb/debian
 bash $here/files.sh "$root"
-install -Dm644 LICENSE "$root/usr/share/doc/laminar-host/copyright"
-python3 tools/notices.py "$root/usr/share/doc/laminar-host/THIRD-PARTY.txt" x86_64-unknown-linux-gnu
-# Which packages have the libraries that the programs were linked with.
-printf 'Source: laminar-host\n\nPackage: laminar-host\nArchitecture: amd64\n' >target/linux/deb/debian/control
-needs=$(cd target/linux/deb && dpkg-shlibdeps -O "$root"/usr/lib/laminar/laminar-* 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
+cp -a out/deck/laminar "$viewer"
+strip --strip-unneeded "$viewer/laminar-deck"
+ln -s ../lib/laminar/viewer/laminar-deck "$root/usr/bin/laminar-viewer"
+install -Dm644 LICENSE "$root/usr/share/doc/laminar-desktop/copyright"
+python3 tools/notices.py "$root/usr/share/doc/laminar-desktop/THIRD-PARTY.txt" x86_64-unknown-linux-gnu
+
+# The viewer also names the spare libraries. A copy on the build machine mustn't make one required.
+needs=$(
+  cd target/linux/deb
+  printf 'Source: laminar-desktop\n\nPackage: laminar-desktop\nArchitecture: amd64\n' >debian/control
+  for so in "$viewer"/lib/*.so.* "$viewer"/lib/spare/*.so.*; do
+    basename "$so"
+  done | sed -nE 's/^(.+)\.so\.([0-9]+)$/\1 \2 laminar-desktop/p' >debian/shlibs.local
+  dpkg-shlibdeps -O -xlaminar-desktop -l"$viewer/lib" -l"$viewer/lib/spare" \
+    "$root"/usr/lib/laminar/laminar-* "$viewer/laminar-deck" "$viewer"/lib/*.so |
+    sed -n 's/^shlibs:Depends=//p'
+)
+[[ -n $needs ]]
+if [[ -f $root/usr/lib/laminar/speech-0.6.0/libggml-vulkan.so ]]; then needs+=", libvulkan1"; fi
+# SDL opens these when it knows the desktop. The hosts already link X11, Wayland, xkbcommon, PulseAudio and PipeWire.
+needs+=", libx11-xcb1, libxcursor1, libxi6, libxrandr2, libxss1, libwayland-cursor0, libwayland-egl1, libegl1, libgl1"
 cat >"$root/DEBIAN/control" <<T
-Package: laminar-host
+Package: laminar-desktop
 Version: $version
 Architecture: amd64
 Maintainer: The Laminar authors <hello@laminardesktop.org>
+Conflicts: laminar-host
+Replaces: laminar-host
+Provides: laminar-host
 Depends: $needs, x11-xserver-utils, pulseaudio-utils, curl
-Recommends: libopenh264-8 | libopenh264-7, xcvt, iproute2
+Recommends: libopenh264-8 | libopenh264-7, xcvt, iproute2, libva-drm2, libdecor-0-0, libgles2, libasound2t64 | libasound2, libdbus-1-3, libudev1
 Suggests: nvidia-settings
 Section: net
 Priority: optional
 Homepage: https://github.com/anantn/laminar
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Description: Share this computer's screen with your own devices
- Laminar streams this desktop, for work and for games, to its viewers on Mac,
- iPhone, iPad, Apple TV, Windows, Linux, Steam Deck, Android and in a browser.
- Run "laminar" on the desktop you want to share.
+Description: Use another computer or share this desktop with your own devices
+ Open Laminar to use another computer. Run "laminar" in a terminal
+ to share this computer's screen on X11 or Wayland.
 T
 cat >"$root/DEBIAN/postinst" <<'T'
 #!/bin/sh
@@ -42,12 +65,10 @@ if [ -d /run/udev ]; then
   udevadm trigger --subsystem-match=misc || true
 fi
 if [ -z "$2" ]; then
-  echo "Run laminar in a terminal on the desktop you want to share."
-elif dpkg --compare-versions "$2" lt 0.12; then
-  echo "If this computer is shared, run laminar once, so that it changes to the new version. That ends a session."
-else
-  echo "If this computer is shared, it changes to the new version by itself when no device is connected."
+  echo "Open Laminar or run laminar-viewer to use another computer."
+  echo "To share this computer, run laminar in a terminal."
 fi
+echo "If this computer is shared, it changes to the new version by itself when no device is connected."
 T
 chmod 755 "$root/DEBIAN/postinst"
-dpkg-deb --root-owner-group -Zxz -b "$root" "out/linux/laminar-host_${version}_amd64.deb"
+dpkg-deb --root-owner-group -Zxz -b "$root" "out/linux/laminar-desktop_${version}_amd64.deb"

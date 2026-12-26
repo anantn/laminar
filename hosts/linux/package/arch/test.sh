@@ -10,77 +10,57 @@ case ${1:-arch} in
   *) exit 2 ;;
 esac
 
-names=(laminar-host laminar-viewer)
-files=(out/arch/laminar-{host,viewer}-"$(bash tools/version.sh)"-1-x86_64.pkg.tar.zst)
-lib=/usr/lib/laminar
-tmp=$(mktemp -d)
-pacman -U --noconfirm "${files[@]}"
-pacman -Qkk "${names[@]}"
-pacman -Qlq "${names[@]}" | grep -v '/$' >"$tmp/files"
-while IFS= read -r f; do
-  pacman -Qo "$f"
-  [[ $(head -c4 "$f") == $'\x7fELF' ]] || continue
-  ldd "$f" >"$tmp/links" 2>&1 || { cat "$tmp/links"; exit 1; }
-  if grep 'not found' "$tmp/links"; then echo "$f"; exit 1; fi
-done <"$tmp/files"
+source "$(dirname "$0")/../test-common.sh"
+file=out/arch/$name-$(bash tools/version.sh)-1-x86_64.pkg.tar.zst
+owner() { pacman -Qoq "$1"; }
+pacman -U --noconfirm "$file"
+pacman -Qkk "$name"
+pacman -Qlq "$name" | grep -v '/$' >"$tmp/files"
+check_files
+check_programs
 test -s "$lib/speech-0.6.0/libtranscribe.so"
 for tool in ip xrandr cvt systemctl journalctl loginctl pactl curl setsid; do command -v "$tool"; done
-laminar --help | grep 'laminar share'
-for host in "$lib"/laminar-{host,wayland}; do
-  status=0
-  "$host" >"$tmp/usage" 2>&1 || status=$?
-  cat "$tmp/usage"
-  [[ $status == 1 ]]
-  grep -q '^usage: .*--lan' "$tmp/usage"
-done
 
-remove() {
-  pacman -R --noconfirm "${names[@]}"
-  while IFS= read -r f; do
-    if [[ -e $f || -L $f ]]; then echo "Left behind: $f"; exit 1; fi
-  done <"$tmp/files"
-  [[ ! -e $lib ]]
+# Give each old package a file of its own and files the new one takes over.
+stand_in() {
+  local old=$1 dir=$tmp/$1
+  shift
+  mkdir -p "$dir/usr/bin"
+  printf 'pkgname = %s\npkgver = 0-1\narch = x86_64\n' "$old" >"$dir/.PKGINFO"
+  cp --parents "$@" "$dir"
+  touch "$dir/usr/bin/$old.old"
+  bsdtar -cf "$dir.pkg.tar" -C "$dir" .PKGINFO usr
 }
-remove
+stand_in laminar-host /usr/bin/laminar "$lib"/laminar-* "$unit"
+stand_in laminar-viewer /usr/bin/laminar-viewer
+stand_in "$name" /usr/bin/laminar /usr/bin/laminar-viewer "$unit"
+pacman -R --noconfirm "$name"
+check_removed
 
-# Even on the first release, exercise a real upgrade with a file that should disappear.
-for i in 0 1; do
-  old=$tmp/${names[i]}
-  mkdir "$old"
-  bsdtar -xf "${files[i]}" -C "$old" .PKGINFO usr
-  sed -i 's/^pkgver = .*/pkgver = 0-1/' "$old/.PKGINFO"
-  touch "$old/usr/bin/${names[i]}.old"
-  bsdtar -cf "$old.pkg.tar" -C "$old" .PKGINFO usr
+# An ordinary upgrade too, even on the first release.
+pacman -U --noconfirm "$tmp/$name.pkg.tar"
+pacman -U --noconfirm "$file"
+[[ ! -e /usr/bin/$name.old ]]
+check_files
+pacman -R --noconfirm "$name"
+check_removed
+pacman -U --noconfirm "$tmp"/laminar-{host,viewer}.pkg.tar
+pacman -Q laminar-host laminar-viewer
+mark_home
+# Answer y to each conflict. --noconfirm alone answers no.
+pacman -U --noconfirm --ask=4 "$file"
+pacman -Qkk "$name"
+for old in laminar-host laminar-viewer; do
+  # Asked for the old name, pacman gives the package that provides it.
+  [[ $(pacman -Qq "$old") == "$name" ]]
+  [[ ! -e /usr/bin/$old.old ]]
 done
-pacman -U --noconfirm "$tmp"/*.pkg.tar
-pacman -U --noconfirm "${files[@]}"
-pacman -Qkk "${names[@]}"
-for name in "${names[@]}"; do [[ ! -e /usr/bin/$name.old ]]; done
+check_home
+check_files
 
-# Only now may the test bring in anything else.
 pacman -S --needed --noconfirm xorg-server-xvfb xorg-xwininfo openh264 procps-ng
-export DISPLAY=:91 XDG_RUNTIME_DIR=$tmp HOME=$tmp
-pids=()
-stop() {
-  for ((i=${#pids[@]}-1; i>=0; i--)); do
-    pid=${pids[i]}
-    if [[ $(ps -p "$pid" -o ppid= | tr -d ' ') == $$ ]]; then kill "$pid"; fi
-  done
-  wait
-}
-trap stop EXIT
-Xvfb "$DISPLAY" -nolisten tcp -screen 0 1440x900x24 & pids+=($!)
-for i in {1..50}; do xwininfo -root >/dev/null 2>&1 && break; sleep .1; done
-xwininfo -root
-LAMINAR_NO_HARDWARE=1 "$lib/laminar-host" "$DISPLAY" 127.0.0.1 --no-audio --view-only >"$tmp/host" 2>&1 & pids+=($!)
-for i in {1..100}; do grep -q 'Sharing .*listening on' "$tmp/host" && break; sleep .1; done
-cat "$tmp/host"
-grep -q 'Sharing .*listening on' "$tmp/host"
-SDL_VIDEO_DRIVER=x11 SDL_AUDIO_DRIVER=dummy laminar-viewer & pids+=($!)
-for i in {1..100}; do xwininfo -name Laminar >/dev/null 2>&1 && break; sleep .1; done
-sleep 3
-kill -0 "${pids[@]}"
-xwininfo -name Laminar | grep 'Map State: IsViewable'
+try_screen
 stop
 trap - EXIT
-remove
+pacman -R --noconfirm "$name"
+check_removed
