@@ -33,8 +33,6 @@ pub enum State {
     Reconnecting,
     Lost,
     Asleep,
-    #[allow(dead_code)]
-    Unreachable,
 }
 impl State {
     pub fn word(self) -> &'static str {
@@ -46,7 +44,6 @@ impl State {
             State::Reconnecting => tr!("Reconnecting"),
             State::Lost => tr!("Lost"),
             State::Asleep => tr!("Asleep"),
-            State::Unreachable => tr!("Unreachable"),
         }
     }
     /// Only Streaming is written in flow; every other word is haze.
@@ -570,13 +567,13 @@ fn mark_masks(w: u32, h: u32) -> [Vec<u8>; 4] {
 fn mark_pixels(w: u32, h: u32, masks: &[Vec<u8>; 4], state: State, t: Option<f32>) -> Vec<u8> {
     let gradient = matches!(state, State::Connecting | State::Streaming);
     let solid = match state {
-        State::Ready | State::Asleep | State::Unreachable => HAZE,
+        State::Ready | State::Asleep => HAZE,
         State::Adapting => AMBER,
         State::Reconnecting => MIST,
         State::Lost => CORAL,
         _ => FLOW,
     };
-    let dim = if matches!(state, State::Asleep | State::Unreachable) { 0.5 } else { 1. };
+    let dim = if state == State::Asleep { 0.5 } else { 1. };
     // Per-wave opacity: Adapting dims the bottom wave; Reconnecting breathes them in turn.
     let opacity: [f32; 4] = std::array::from_fn(|i| {
         dim * match (state, t) {

@@ -67,7 +67,7 @@ Laminar needs Android 11 and a 64-bit ARM device. The build creates `target/andr
 
 To recognize speech, a host needs version 0.6.0 of [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp/releases). A Windows host downloads it by itself. For a Mac or Linux host, download the archive for that system into a folder and set `LAMINAR_SPEECH` to the folder. The Mac build then includes it. On Linux, unpack it beside the host with `tools/speech.sh linux target/linux/speech-0.6.0`, or for Wayland with `tools/speech.sh linux target/linux/wayland/speech-0.6.0`.
 
-The Mac and Windows apps have a switch for dictation. Without the apps, start the host once with `--dictation on`. The host then downloads the speech model once, which is 541 MB from huggingface.co. On Windows it is 559 MB, including transcribe.cpp from github.com. Without these files, everything except dictation works.
+The Mac and Windows apps have a switch for dictation. Without the apps, start the host once with `--dictation on`. With the Linux package that is `laminar --dictation on`. The host then downloads the speech model once, which is 541 MB from huggingface.co. On Windows it is 559 MB, including transcribe.cpp from github.com. Without these files, everything except dictation works.
 
 ## Test your change
 

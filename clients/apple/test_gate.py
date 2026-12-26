@@ -2,12 +2,37 @@ import copy
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from emulation.gate import metrics, regressions, targets
 
 
 class GateTests(unittest.TestCase):
+    def test_timestamped_run_uses_recorded_profile_and_seed(self):
+        events = {k: {"time_to_exact_ms": dict(focus=0, text=0, viewport=0)}
+                  for k in ("scroll", "swap1", "swap2", "swap3")}
+        events["desktop"] = {"seams": {"p95": 0}, "final_exact_fraction": {"viewport": 1}}
+        score = dict(native=dict(events=events, exact_first_echoes=36, monotonicity_violations=0,
+                                 coded_resolutions=["1920x1080"], keyframes_s=[0]),
+                     typing_ms=[0, 0], keys_sent=36, keys_measured=36, gap_ms=[0, 0, 0],
+                     stalls=0, ghosts=0, missing=0, mean_mbps=0, median_mbps=0, idle_kbps=0,
+                     swaps=[dict(coherent=0)] * 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "cell-fit-1-1798200000"
+            run.mkdir()
+            (run / "score.json").write_text(json.dumps(score))
+            command = [sys.executable, Path(__file__).parent / "emulation/gate.py", run]
+            (run / "replay").write_text("cell-fit 1\n")
+            self.assertIn("baseline PASS", subprocess.check_output(command, text=True))
+            for pair in ("cell-fit 2", "unknown 1"):
+                (run / "replay").write_text(pair + "\n")
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("No baseline for " + pair.replace(" ", "-"), result.stderr)
+
     def test_no_regression_or_missing_work(self):
         events = {k: {"time_to_exact_ms": dict(focus=100, text=200, viewport=None)}
                   for k in ("scroll", "swap1", "swap2", "swap3")}

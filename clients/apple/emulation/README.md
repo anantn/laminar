@@ -1,14 +1,14 @@
 # Signed desktop replay
 
-Run `clients/apple/emulate.sh cell-fit studio` from the checkout on the Mac. Use
-`SEED=2 clients/apple/emulate.sh cell-fit80 studio` for another seed and 80 ms
+Run `clients/apple/emulate.sh cell-fit` from the checkout on the Mac. Use
+`SEED=2 clients/apple/emulate.sh cell-fit80` for another seed and 80 ms
 base RTT.
 Three additional profiles stress the fitted link. Use `cell-uplink` for
 1% uplink loss, `cell-step` for a 25 ms RTT increase after five seconds,
 and `cell-loss` for 2% loss in each direction and a 700 kbps trough.
 Use a fresh `OUT` directory or look under `out/emulation`.
 
-The host argument selects the local signed Mac fixture. Use `SKIP_BUILD=1`
+The script runs a signed test host on this Mac. Use `SKIP_BUILD=1`
 to reuse the matching fixture built by `bash clients/apple/emulation/build.sh`.
 The viewer is installed directly from `target/live/iphonesimulator/Laminar.app`
 with Bonjour disabled and a direct loopback connection. There is no remote
@@ -117,16 +117,17 @@ Run the metric tests with
 
 ## Longer runs
 
-The strict numeric comparison in `gate.py` uses the matching key in
-`baseline.json`. The nine original profiles including wifi-start come
-from the deployed QUAL1b `out/runs/qual1b/final` scores. The seam numbers
-use the last source and composite held before second 2 from those same
-native recordings. The fitted LTE, handoff and relay transition checks
+`gate.py` reads the profile and seed from the run's `replay` file and
+looks up that pair in `baseline.json`. There are seven reference runs
+across six profiles, including two seeds for `cell-fit80`. The seam
+numbers use the last source and composite held before second 2 in each
+reference recording. The fitted LTE, handoff and relay transition checks
 also enforce the applicable quality targets.
 The direct RTT check is a proxy for recovery. This mixed minute does
 not measure game mode. Run `python3 clients/apple/emulation/gate.py RUN`
-to repeat a comparison from a saved score. Preserve the run directory
-name, including the seed. A miss has a penalty beyond its scoring window.
+to repeat a comparison from a saved score. Keep `replay` with `score.json`.
+Without `replay`, the folder name must match a reference key such as
+`cell-fit-1`. A miss has a penalty beyond its scoring window.
 Small timing variation can fail the gate. Inspect the raw numbers and
 retain failed runs. Never regenerate the baseline from a candidate.
 
@@ -143,7 +144,7 @@ paired images. `drag_corner_px` tracks the notebook's top left corner
 against simultaneous source frames from 23.4–27.95 s in native pixels,
 quantized to four pixels. Pointer-to-finger error is measured separately.
 
-Run the stress case alone with `BUSY=1 OUT=out/runs/my-load/busy-1 clients/apple/emulate.sh cell-fit80 studio`.
+Run the stress case alone with `BUSY=1 clients/apple/emulate.sh cell-fit80`.
 It opens on dark folds, smooth ramps and a stock photo. During interaction
 the owned fixture composites a 30 Hz movie and scrolling article on the
 right. From seconds 4–52 a low-priority Clang build uses one job per
@@ -152,13 +153,13 @@ and `host.out`. No unrelated window is sampled. Compare movie changes in
 the source and receiver over the five typing seconds. Key timing requires
 damage on the typing line. The busy gate checks for actual competing
 work, reduced but nonzero background updates, pointer tracking, exact
-echoes, focus settle, pacing and the pre-fix wallpaper p95 ceiling
-(7.1086 RGB levels from `qual1c/control/busy-1`).
+echoes, focus settle and pacing. The 95th percentile of seam error on
+the wallpaper must stay at or below 7.1086 RGB levels.
 
 For a separate mixed-app trial, run
-`DESKTOP_SOURCE=1 clients/apple/emulate.sh wifi-start studio`. Its editor,
+`DESKTOP_SOURCE=1 clients/apple/emulate.sh wifi-start`. Its editor,
 browser and overview are a 960 × 540 point mock desktop at 2× inside
-the owned window. It has different crop positions and no QUAL0 baseline.
+the owned window. It has different crop positions and no reference score.
 
 ## Device recordings and replay
 
@@ -176,7 +177,7 @@ excludes the session folder from backups.
 With an authorized reachable device, retrieve Documents locally using
 `xcrun devicectl device copy from --device DEVICE --domain-type appDataContainer --domain-identifier in.kix.laminar.live --source Documents --destination LOCAL_DIRECTORY`.
 Run `python3 clients/apple/replay.py LOCAL_DIRECTORY/UUID/network.csv` from the
-repository root, then `clients/apple/emulate.sh replay studio`. The generated
+repository root, then `clients/apple/emulate.sh replay`. The generated
 `tests/profiles/replay.toml` is ignored by Git and contains no interface names,
 session identifiers, pictures or input. The relay models half the RTT
 each way, observed loss and the last busy receive rate through idle.

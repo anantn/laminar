@@ -119,6 +119,7 @@ case "$scenario" in
       sleep 0.1
     done
     grep -q "^Ready $profile $seed$" "$dir/relay.log" || { cat "$dir/relay.log"; exit 1; }
+    printf '%s %s\n' "$profile" "$seed" >"$dir/replay"
     case "$scenario" in
       mixed|idle)
         touch "$dir/source.raw" "$dir/source.bgra"
@@ -135,9 +136,7 @@ case "$scenario" in
       tvos)
         host+=(--window-only --rumble-test)
         client+=(--game-hz 60 --pad-test --pair-screen);;
-      pages)
-        host+=(--record "$dir/trace")
-        printf '%s %s\n' "$profile" "$seed" >"$dir/replay";;
+      pages) host+=(--record "$dir/trace");;
       inner) client+=(--inner-test);;
       display) host+=(--display main); client+=(--display-test);;
       mirror)
@@ -215,8 +214,8 @@ case "$scenario" in
   audio) cp "$data/epoch.txt" "$data/down.f32" "$dir/"; exit;;
   enabled) grep -q 'Page received .*click.*wheel' "$log"; grep -q 'Window input 22 0 8' "$log";;
   typing)
-    # The app must send all 23 and the host receive them. Reaching the
-    # scratch window needs it to be studio's key window: reported only.
+    # The host must receive all 23 characters. The scratch window only
+    # gets them when it has keyboard focus, so we just report that count.
     sent=$(grep -c '^typed,4' "$dir/client.log" || true)
     got=$(grep -c '^Key received' "$log" || true)
     typed=$(grep -c '^Caret' "$log" || true)

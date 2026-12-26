@@ -836,7 +836,7 @@
  {"text": "Type, or hold the microphone button to dictate", "apps": ["apple"]},
  {"text": "typical delay", "apps": ["core"]},
  {"text": "Unlock here", "apps": ["android", "apple", "desktop"]},
- {"text": "Unreachable", "apps": ["android", "apple", "desktop", "windows-app"]},
+ {"text": "Unreachable", "apps": ["android", "apple", "windows-app"]},
  {"text": "Unreachable · seen {narrow}", "apps": ["apple"]},
  {"text": "Up", "apps": ["android", "apple", "web"]},
  {"text": "Up to {mbps} Mb/s", "apps": ["android", "apple", "desktop", "web"]},

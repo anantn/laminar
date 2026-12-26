@@ -51,7 +51,7 @@ The core (`core/live/src/clip.rs`) owns all of it. A platform only watches its c
 
 **Other devices of the owner.** What came from the other side is put on Apple's clipboards for this device only, so Universal Clipboard doesn't pass it on. Images and files are marked so that clipboard histories don't fetch them before somebody pastes.
 
-**Known gaps.** Paste from a menu on the computer, or with other keys such as Ctrl+Shift+V, takes what the computer has, not what was copied on an iPhone or iPad or in front of a web page. Videos can't be chosen under Photos, only sent as files. On a Linux host Firefox takes only the first of several files (tried with two photos on X11, Firefox 153); Thunar takes them all. On a Windows host, more than 64 MB of files don't paste into a web page, only into a folder. Files and photos from a phone have been tried in a simulator and an emulator, not on a real phone. On a Wayland desktop only what KWin and Mutter pass on to X11 crosses. Files can't be dragged out of the picture.
+**Known gaps.** Paste from a menu on the computer, or with other keys such as Ctrl+Shift+V, takes what the computer has, not what was copied on an iPhone or iPad or in front of a web page. Videos can't be chosen under Photos, only sent as files. On a Linux host Firefox takes only the first of several files (tried with two photos on X11, Firefox 153); Thunar takes them all. On a Windows host, more than 64 MB of files don't paste into a web page, only into a folder. Files and photos from a phone have been tried in a simulator and an emulator, not on a real phone. On a Wayland desktop only what KWin and Mutter pass on to X11 crosses.
 
 ## Dragging files out: Mac to Mac
 
