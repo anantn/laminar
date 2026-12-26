@@ -1,0 +1,30 @@
+/* Shared masthead on the homepage, documents and error page. */
+.bar {
+  display: flex; justify-content: space-between; align-items: center; height: 72px;
+  padding-inline: max(clamp(20px, 5vw, 86px), calc((100vw - 1360px) / 2));
+  color: #f4f8fc; background: #080b12; font: 520 16px/1.43 Sans, system-ui, sans-serif;
+  letter-spacing: -.015em; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+.bar a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none }
+.bar a:hover { color: #3ee6da }
+.bar a:focus-visible { outline: 3px solid #8cf8ef; outline-offset: 4px }
+.bar .brand { font-size: 25px; font-weight: 700; gap: .42em; letter-spacing: -.045em }
+.bar .brand svg { height: 29px; width: auto }
+.bar nav { display: flex; align-items: center; gap: clamp(16px, 2.5vw, 44px) }
+.bar nav a:not(.git):hover, .git:hover span { text-decoration: underline }
+.bar .git { gap: 9px; background: #101620; border: 1px solid #374256; border-radius: 28px; padding: 8px 16px; font-weight: 640 }
+@media (max-width: 680px) {
+  .bar { height: 62px; font-size: 15px }
+  .bar .brand { font-size: 21px }
+  .bar .brand svg { height: 24px }
+  .bar nav { gap: 14px }
+  .bar .git { padding: 0; border: 0; background: transparent; gap: 5px }
+  .bar .git svg { width: 18px; height: 18px }
+}
+@media (max-width: 370px) {
+  .bar { padding-inline: 14px; font-size: 14px }
+  .bar nav { gap: 10px }
+  .bar .brand { font-size: 19px }
+  .bar .brand svg { height: 21px }
+  .bar .git svg { display: none }
+}

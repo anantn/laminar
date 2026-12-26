@@ -1,0 +1,6 @@
+# Search engines and AI assistants are welcome, for search, for answers and for training.
+User-agent: *
+Content-Signal: search=yes, ai-input=yes, ai-train=yes
+Allow: /
+
+Sitemap: https://laminardesktop.org/sitemap.xml

@@ -1,0 +1,34 @@
+[
+ {
+  "q": "My coding agent has its own phone app. Why would I want this?",
+  "a": "If you just answer questions and approve commands, that app is simpler. With Laminar you see the real desktop. You can answer a macOS permission prompt, open what the agent built, click through it, and tell it what to change."
+ },
+ {
+  "q": "Is the connection private?",
+  "a": "Laminar encrypts the connection end to end. You don’t need a Laminar account, and your session never passes through a server of ours. [How Laminar protects a session](security/)"
+ },
+ {
+  "q": "Does it work when I’m not at home?",
+  "a": "Yes, if you install Tailscale on the host and the viewer. Tailscale is a separate app that connects them privately and has its own account. You don’t need it on your home network, except that the browser version needs Tailscale or your own certificate for HTTPS."
+ },
+ {
+  "q": "What if my computer is asleep or locked?",
+  "a": "It has to be awake, so set it not to sleep while you’re out. You can unlock a Mac and most Linux desktops through Laminar, though not GNOME on Wayland. After a restart, someone has to sign in at a Mac or Linux computer first. For a locked Windows PC, there is a first version, but we have hardly tried it."
+ },
+ {
+  "q": "Does dictation send my words on its own?",
+  "a": "No. The words appear where the cursor is, and you press Return yourself. Your voice goes to your own computer and is recognized there, in English, by [Parakeet](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf), an NVIDIA speech model that your computer downloads once."
+ },
+ {
+  "q": "Can one app be good for both work and games?",
+  "a": "Laminar sends what moves as video and keeps text crisp beside it. Work is where Laminar is strongest today. A game that uses the whole graphics card can run much slower while you share it, so try yours first."
+ },
+ {
+  "q": "What can I adjust when I connect?",
+  "a": "The desktop resizes to fit your device and goes back when you leave. You can open an app like Steam when you connect or set a limit on data use. There’s also an early version of support for multiple monitors, with each monitor in its own window."
+ },
+ {
+  "q": "Who makes it?",
+  "a": "One developer builds Laminar and uses it every day on a handful of computers. It’s young, so tell us on GitHub what breaks."
+ }
+]

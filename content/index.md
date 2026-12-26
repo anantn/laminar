@@ -1,0 +1,47 @@
+---
+title: Laminar: remote desktop and game streaming in one open source app
+nav: Home
+description: Use your Mac, Windows, or Linux computer from another computer, phone, tablet, or TV without an account. Text stays crisp beside video and games.
+updated: 2026-12-26
+---
+
+# Your desktop, on every screen.
+
+Control your Mac, Windows PC, or Linux computer from another device. Laminar is free and open source. No account is required.
+
+## Agent stuck on a permission prompt? {#features}
+
+You’ve got a phone. Read the macOS prompt there and tap Allow if you want Claude Code to open that folder.
+
+## Read text beside smooth video. {#crisp}
+
+Laminar keeps text crisp while a game or video plays beside it. It adjusts automatically, even when both share the same screen. On a slow connection, text beside a playing video can stay softer until the video stops.
+
+## Laminar in action {#demos}
+
+### Typing on a tiny keyboard sucks. {#dictation}
+
+Just dictate. Speak into your phone and [Parakeet](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf) turns your English speech into text on the host. Fix a word or two, then press Return yourself.
+
+### Play with your controller.
+
+Connect your controller to the viewer. Rumble works with a Windows host or a Linux host running X11.
+
+### Stop emailing yourself files.
+
+Copy a file, picture, or bit of text on one computer and paste it on the other. On your phone, open More to send a file.
+
+### Use your phone as a microphone. {#shortcuts}
+
+Apps on the host can use your phone’s mic. Swipe in from the edge or press ⌘ or Ctrl twice to open the quick menu. Add a shortcut there to talk to Skydive.
+
+## Get Laminar {#start}
+
+Install Laminar on the **host** (the computer you control) and the **viewer** (the device you control it from). On the host, enter the four digits shown on the viewer.
+
+- Hosts include a Mac with Apple silicon and macOS 27, a Windows 11 PC with a 64-bit Intel or AMD processor, and a 64-bit Intel or AMD computer running Ubuntu 24.04, or Debian 13 or newer.
+- Viewers include Mac, Windows, Linux, iPhone, iPad, Apple TV, Android, a browser, and Steam Deck.
+- {{now: Downloads are on their way. [Build it yourself](https://github.com/anantn/laminar/blob/main/docs/build.md) today.}}{{later: [Download Laminar for Mac, Windows, Linux, and Steam Deck]({{base}}/#start).}}
+- [Browser setup](https://github.com/anantn/laminar/blob/main/docs/connecting.md#in-a-browser) uses Tailscale on both devices.
+- Android 11 or newer, 64-bit ARM. [Join the testers’ group](https://groups.google.com/g/laminar-testers/about), then [get the app](https://play.google.com/apps/testing/com.dreambard.laminar) with the same Google account. Or [build it yourself](https://github.com/anantn/laminar/blob/main/docs/build.md#on-your-android-phone-or-tablet).
+- iPhone, iPad and Apple TV are coming soon to TestFlight. [Join the TestFlight waitlist]({{base}}/#testflight) or [build it yourself](https://github.com/anantn/laminar/blob/main/docs/build.md#on-your-iphone-ipad-or-apple-tv). We use your email address [only for this test](privacy/#sign-up).

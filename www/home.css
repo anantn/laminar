@@ -1,0 +1,305 @@
+@font-face { font-family: Sans; src: url(media/sans.woff2) format('woff2'); font-weight: 200 900; font-stretch: 75% 125%; font-display: swap }
+@font-face { font-family: Mono; src: url(media/mono.woff2) format('woff2'); font-display: swap }
+*, *::before, *::after { box-sizing: border-box }
+h1, h2, h3, p, ul, ol, dl, dd, figure, pre { margin: 0; padding: 0 } ul, ol { list-style: none }
+h1, h2, h3 { text-wrap: balance } p, li, dd { text-wrap: pretty }
+a { color: inherit; text-underline-offset: .18em; text-decoration-thickness: 1px } img, video, canvas { display: block; max-width: 100% }
+button, input { font: inherit; color: inherit }
+.skip { position: absolute; left: -999px; z-index: 99 } .skip:focus { left: 16px; top: 16px; background: #fff; color: #000; padding: 10px 16px }
+.brand svg { display: block }
+.brand { display: inline-flex; align-items: center; gap: .5em; text-decoration: none; font-weight: 700 }
+:root {
+  color-scheme: dark;
+  --ground: #080b12;
+  --night: #060910;
+  --ink: #f4f8fc;
+  --dim: #b7c4d5;
+  --line: #303d50;
+  --teal: #3ee6da;
+  --press: #8cf8ef;
+  --on-teal: #032225;
+  --pad: max(clamp(20px, 5vw, 86px), calc((100vw - 1360px) / 2));
+  --gap: clamp(30px, 4.75vw, 78px);
+}
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 18px }
+body {
+  margin: 0; color: var(--ink); background: var(--ground);
+  font: 400 18px/1.43 Sans, system-ui, sans-serif; letter-spacing: -.015em;
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+::selection { background: var(--teal); color: var(--on-teal) }
+:focus-visible { outline: 3px solid var(--press); outline-offset: 4px }
+h1, h2, h3 { font-weight: 660; letter-spacing: -.045em; line-height: 1.02 }
+h2 { font-size: clamp(44px, 4.8vw, 78px) }
+h3 { font-weight: 640; line-height: 1.2 }
+main > section, .gallery, .foot, .credit { padding-inline: var(--pad) }
+main > section, .gallery { padding-block: var(--gap) }
+.foot li a { display: inline-flex; align-items: center; min-height: 44px }
+.feature a, dialog p a { padding-block: 12px; margin-block: -12px }
+.runs a:hover, .foot a:hover, .credit a:hover,
+.gallery a, .get p a, dialog p a { color: var(--teal) }
+
+/* Hero */
+.hero {
+  padding-block: 0; text-align: center; overflow: clip;
+  background: radial-gradient(ellipse 43% 34% at 26% 64%, #0c71685e, transparent),
+              radial-gradient(ellipse 51% 38% at 76% 61%, #2546728c, transparent),
+              linear-gradient(180deg, #080b12 18%, #0b1220 46%, #111d2f 76%, #0a0f18 96%);
+}
+.title { padding-top: clamp(20px, 3.3vh, 54px) }
+.title h1 { font-size: clamp(46px, 5.94vw, 94px); line-height: 1.03; letter-spacing: -.065em; font-weight: 720 }
+.title h1 em { color: var(--teal); font-style: normal }
+.title > p { font-size: clamp(19px, 1.65vw, 26px); letter-spacing: -.022em; margin: 14px auto 22px; color: #c2cddd }
+.act { display: grid; gap: 11px }
+.go { display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 13px }
+.button, .choose, .other {
+  display: inline-flex; justify-content: center; align-items: center; line-height: 1.22;
+  border-radius: 40px; text-decoration: none; min-height: 48px;
+  transition: background-color .13s, color .13s, box-shadow .13s;
+}
+.button { padding: 17px 24px; font-size: 18px; font-weight: 620; letter-spacing: -.02em; white-space: nowrap }
+.button svg { width: 22px; height: 22px; margin-right: 10px }
+.hero .button { box-shadow: 0 2px 26px #3ee6da19 }
+.other, .choose { background: #101722; border: 1px solid #44536a }
+.other { padding: 16px 25px; font-size: 17px; font-weight: 580 }
+.other:hover, .choose:hover { color: var(--press); background: #102d34; border-color: var(--teal); box-shadow: 0 0 0 1px var(--teal) }
+.button, .own .choose { color: var(--on-teal); background: var(--teal) }
+.button { border: 0 }
+.own .choose { border-color: transparent }
+.button:hover, .own .choose:hover { background: var(--press); color: #031e22; box-shadow: 0 0 0 1px var(--teal) }
+.free { font-size: 16px; color: var(--dim); font-weight: 480 }
+.compat { margin-top: 30px; border-top: 1px solid #354456; padding: 15px 0 24px }
+.runs { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; font-size: 17px; font-weight: 580 }
+.runs a { display: flex; align-items: center; gap: 9px; min-height: 44px; text-decoration: none }
+.runs a:hover span { text-decoration: underline; text-underline-offset: .14em }
+.runs a:has(small) { text-align: left }
+.runs small { display: block; color: var(--teal); font-size: .83em; font-weight: 540; line-height: 1.3 }
+.runs svg { height: 21px; width: auto; flex: none }
+
+/* The devices stand on one line, like on a table. */
+.stage {
+  position: relative; isolation: isolate; aspect-ratio: 1312/566;
+  width: min(100%, max(950px, calc((100svh - 411px) * 2.23))); margin: clamp(22px, 3vh, 48px) auto 0;
+}
+.real { position: absolute }
+.real img { width: 100%; height: auto; filter: drop-shadow(0 15px 15px #000a) }
+.real video { position: absolute; object-fit: cover }
+.real.tv { width: 46%; left: 0; top: 4.6% }
+.real.win { width: 31.8%; right: 0; top: 12% }
+.real.display { width: 43%; left: 27.4%; bottom: 3.2% }
+.real.studio { width: 13.2%; left: 30%; bottom: 2.4% }
+.real.deck { width: 31.5%; left: 0; bottom: 0 }
+.real.phone { width: 11.6%; left: 88.4%; bottom: 1.2% }
+.real.duo { width: 22%; left: 66%; bottom: 0 }
+/* The Duo recording has a larger Terminal window. Fit (8,59)-(727,621)
+   to (12,83)-(707,621) on the 1060 × 731 glass. Keep the still's menu,
+   bridge and rounded bezel around it. Padding is relative to the 1284-wide cut. */
+.real.duo video {
+  object-fit: fill;
+  padding: 2.025% 2.414% .467% .35%;
+  clip-path: inset(11.35% 33.3% 15.05% 1.18% round 2% / 2.87%);
+}
+/* Android glass, 713 × 1613. Let the lens in the still show through. */
+.real.phone video {
+  border-radius: 12.202% / 5.394%;
+  mask-image: radial-gradient(3.3% 1.46% at 49.93% 2.976%, transparent 96%, black 100%);
+}
+/* Six examples. The first two use a pair of screens and a wide desktop. */
+.gallery { background: #0e141f; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(40px, 4.5vw, 72px) 3vw }
+.gallery section, .gallery figure, .feature > * { min-width: 0 }
+.feature { display: flex; flex-direction: column }
+.feature .head { order: 1 }
+.feature .head br { display: none }
+.feature .head, .demos figcaption { margin-top: 22px }
+.gallery h2 { font-size: clamp(25px, 2.35vw, 39px); letter-spacing: -.044em; line-height: 1.08 }
+.gallery p { margin-top: 11px; font-size: clamp(17px, 1.28vw, 21px); line-height: 1.42 }
+.feature .head p { max-width: 34em }
+.crisp figcaption, .demos .demo-credit { color: #a9b7cb; font-size: 15px; line-height: 1.45; max-width: 76em; margin-top: 12px }
+.demos { display: grid; grid-column: 1/-1; grid-template-columns: subgrid; gap: inherit }
+.demos video { width: 100%; height: auto; border-radius: 18px }
+.demos p { max-width: 36em }
+
+/* The physical frame is over the glass, including the camera. */
+.tap { background: radial-gradient(ellipse at 42% 45%, #234450, #142536 74%); border-radius: 18px; aspect-ratio: 1.6; display: flex; justify-content: center; align-items: center }
+.scene { position: relative; width: 89%; aspect-ratio: 1.55 }
+.device { position: absolute; filter: drop-shadow(0 9px 12px #0009) }
+.device img { width: 100%; height: auto }
+.device.monitor { width: 82%; left: 0; top: 0 }
+.device.folded { width: 36.5%; right: 0; bottom: 0 }
+.device > img { position: relative }
+.glass { position: absolute; overflow: hidden; background: #050505 }
+.folded .glass { border-radius: 1.7% 12.7% 12.7% 1.7% / 1.2% 8.7% 8.7% 1.2% }
+.glass img, .glass video { position: absolute; width: 100%; height: 100%; object-fit: cover; object-position: center top }
+.glass video { visibility: hidden }
+.playing video { visibility: visible }
+.crisp figure { display: contents }
+.crisp figcaption { order: 2 }
+.desktop { position: relative; overflow: hidden; border-radius: 18px; background: #111; aspect-ratio: 1.6 }
+.desktop picture { display: block; min-height: 0; height: 100% }
+.desktop img, .desktop video { object-fit: cover; object-position: center bottom; width: 100%; height: 100% }
+.desktop > img { display: none }
+.desktop video { position: absolute; inset: 0 }
+
+/* Downloads */
+.get { position: relative; background: linear-gradient(160deg, #102934 0%, #0e1929 36%, #101a2a 100%) }
+#install { position: absolute; inset: 0 auto auto 0 }
+.get .head, .platformlist { display: grid; grid-template-columns: 1fr 1fr; gap: 3vw }
+.get .head { margin-bottom: 30px; align-items: center }
+.get .head p { max-width: 34em; font-size: clamp(17px, 1.4vw, 21px); color: var(--dim); line-height: 1.42 }
+.get strong { color: var(--teal); font-weight: 630 }
+.platformlist > div { padding: clamp(20px, 2vw, 32px); border-radius: 24px; background: #090f19; box-shadow: inset 0 0 0 1px #28394b }
+.groupname { font-size: clamp(23px, 1.85vw, 30px); letter-spacing: -.04em; margin-bottom: 16px }
+.platformlist .gets { display: grid; grid-auto-rows: 1fr }
+.gets li {
+  container-type: inline-size; display: grid; min-width: 0; grid-template-columns: 32px 1fr auto;
+  align-items: center; gap: 9px 12px; padding: 16px 0; border-top: 1px solid var(--line);
+}
+.gets li:last-child { padding-bottom: 0 }
+.gets li > svg { width: 29px; height: 28px; color: #dce7f6 }
+.gets .own > svg { color: var(--teal) }
+.gets li > div { min-width: 0 }
+.gets h3 { display: inline; font-size: 20px; line-height: 1.14; letter-spacing: -.032em }
+.role { margin-left: 12px; font-size: 14px; font-weight: 530; color: var(--teal) }
+.gets p { color: var(--dim); line-height: 1.45; margin-top: 5px; max-width: 37em; font-size: 14px }
+.choose { gap: 8px; min-height: 46px; padding: 10px 14px; font-size: 15px; font-weight: 640; letter-spacing: -.015em; max-width: 178px; text-align: center }
+.gets code { font-family: Mono, monospace; font-size: .94em; white-space: nowrap }
+.choose .dl { flex: none }
+@container (max-width: 650px) {
+  .gets h3 { display: block }
+  .role { margin: 5px 0 0; display: inline-block; white-space: normal }
+}
+
+/* Footer and credits */
+.foot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 32px; padding-block: 42px 28px; background: var(--night); color: #c9d3e6; font-size: 16px }
+.foot .brand { font-size: 25px; gap: .42em; letter-spacing: -.045em; color: #fff; margin-bottom: 10px }
+.foot .brand svg { height: 25px; width: auto }
+.foot ul { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 28px }
+.foot a { text-decoration: none }
+.foot li a:hover { text-decoration: underline }
+.credit { background: var(--night); color: #a9b7cb; font-size: 14px; line-height: 1.5; padding-bottom: 38px }
+.credit::before { content: ''; display: block; border-top: 1px solid #26314c; margin-bottom: 24px }
+.credit h2 { font-size: 17px; letter-spacing: normal; color: #c9d3e6; margin-bottom: 10px }
+.credit p { margin-top: 8px; max-width: 82em }
+
+/* TestFlight */
+dialog {
+  position: fixed; inset: 0; z-index: 30;
+  margin: auto; padding: clamp(24px, 4vw, 44px);
+  width: min(570px, 100% - 32px); max-width: none;
+  max-height: calc(100dvh - 32px); overflow: auto; overscroll-behavior: contain;
+  background: #111a28; color: var(--ink); border: 1px solid #36465a;
+  border-radius: 24px; box-shadow: 0 30px 100px #0005;
+}
+dialog::backdrop { background: #02060dd6; backdrop-filter: blur(6px) }
+dialog:target:not(.enhanced) { display: block; box-shadow: 0 0 0 100vmax #02060dd6 }
+dialog:not(.enhanced) button.close { display: none }
+.close { border: 0; padding: 0; background: transparent; cursor: pointer; display: grid; place-items: center; width: 44px; height: 44px; position: absolute; top: 10px; right: 10px; font: 30px/1 system-ui; text-decoration: none; border-radius: 50% }
+.close:hover { background: #1d3140; color: var(--teal) }
+dialog h2 { font-size: clamp(28px, 4vw, 38px); letter-spacing: -.035em; line-height: 1.09; padding-right: 24px }
+dialog p { margin-top: 18px }
+dialog .small { font-size: 16px; color: var(--dim); margin-top: 12px }
+.off { position: absolute; left: -9999px }
+.join { margin: 26px 0 }
+.join label { display: block; margin-bottom: 8px; font-size: 16px; font-weight: 600 }
+.join .row { display: flex; flex-wrap: wrap; gap: 10px }
+.join input[type=email] { flex: 1 1 236px; min-width: 0; background: #080d16; border: 1px solid #57667c; border-radius: 12px; padding: 11px 16px }
+.join .button { flex: auto; border: 0; padding: 12px 20px; font-size: 18px; cursor: pointer }
+.join .button:disabled { cursor: default; opacity: .6 }
+.join .said { font-size: 16px; font-weight: 550; color: var(--teal); overflow-wrap: anywhere }
+dialog p a { color: var(--teal) }
+.join.sent label, .join.sent .row, .join .said:empty { display: none }
+
+@media (max-width: 1120px) {
+  .runs { font-size: 15px; justify-content: center; gap: 0 25px }
+}
+@media (min-width: 1291px) {
+  .platformlist > div { display: flex; flex-direction: column }
+  .platformlist .gets { flex: 1 }
+}
+@media (min-width: 1050px) and (max-width: 1290px) {
+  .gets li { grid-template-columns: 28px 1fr }
+  .choose { grid-column: 2; justify-self: start; max-width: none }
+}
+@media (max-width: 1290px) {
+  .platformlist .gets { grid-auto-rows: auto }
+}
+@media (max-width: 1049px) {
+  .platformlist { grid-template-columns: 1fr }
+  .stage { width: 100% }
+  .choose { max-width: none }
+}
+@media (max-width: 900px) {
+  .title h1 { max-width: 12em; margin: auto; font-size: clamp(51px, 7.8vw, 70px) }
+  .title > p { max-width: 26em }
+  .feature .head { margin-top: 20px }
+  .get .head { grid-template-columns: 1fr; gap: 13px }
+  .gets li { grid-template-columns: 30px 1fr auto }
+  .join input[type=email] { flex: 1 1 100% }
+}
+@media (max-width: 680px) {
+  .hero {
+    background: radial-gradient(ellipse 70% 25% at 24% 56%, #10635b65, transparent),
+                radial-gradient(ellipse 68% 24% at 78% 60%, #2546729c, transparent),
+                linear-gradient(#080b12 21%, #0e192a 68%, #0a0f18 98%);
+  }
+  .title h1 { font-size: clamp(37px, 10.3vw, 60px); max-width: 8em }
+  .title > p { font-size: 18px; max-width: 19em; margin-block: 14px 19px }
+  .go { gap: 9px }
+  .hero .other, .hero .button { padding: 13px 14px; font-size: 15px; min-height: 50px }
+  .button svg { width: 17px; height: 18px; margin-right: 8px }
+  .free { font-size: 14px }
+  .stage { aspect-ratio: 1.15; margin-top: 24px }
+  .real.tv { top: 0; width: 64% }
+  .real.win { top: 10%; right: -2%; width: 54% }
+  .real.display { top: 27%; left: 11%; width: 69%; bottom: auto }
+  .real.phone { width: 18%; bottom: 15%; left: 82% }
+  .real.duo { width: 36%; bottom: 0; left: 49% }
+  .real.deck { width: 51%; left: -2% }
+  .real.studio { width: 18%; bottom: 4%; left: 35% }
+  .compat { margin-top: 22px; padding-block: 13px 22px }
+  .runs a { gap: 6px; min-height: 38px }
+  .runs { font-size: 14px; gap: 10px 18px }
+  .runs a:has(small) { align-items: flex-start }
+  .runs a:has(small) svg { margin-top: 2px }
+  .runs small { font-size: 12px }
+  .hero .button { white-space: normal }
+  .runs svg { height: 17px }
+  .gallery { grid-template-columns: 1fr; padding-block: 42px }
+  .gallery h2 { font-size: 29px }
+  .tap { aspect-ratio: 1.1 }
+  .scene { width: 90%; aspect-ratio: 1.1 }
+  .desktop { aspect-ratio: auto; height: 96vw; border-radius: 16px }
+  .desktop img { height: 100% }
+  .get .head { margin-bottom: 24px }
+  .platformlist { gap: 18px }
+  .gets li { grid-template-columns: 26px 1fr; align-items: start; gap: 10px }
+  .gets li > svg { width: 24px; height: 25px }
+  .choose { grid-column: 2; justify-self: start }
+  .foot ul { column-gap: 20px }
+  .foot a { overflow-wrap: anywhere }
+}
+/* Keep the two mobile test options together below the available platforms. */
+@media (min-width: 374px) and (max-width: 680px) {
+  .runs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px 0 }
+  .runs li { grid-column: span 2; justify-self: center }
+  .runs li:nth-child(4) { grid-column: 2/4 }
+  .runs li:nth-child(5) { grid-column: 4/6 }
+  .runs li:has(small) { grid-column: span 3; margin-top: 6px }
+  .runs a:has(small) { gap: 5px; font-size: 13px }
+}
+@media (max-width: 620px) {
+  .device.monitor { width: 100% }
+  .device.folded { width: 48% }
+  /* Two close crops of the same desktop, keeping the skater and the start of the lines. */
+  .desktop { display: grid; grid-template-columns: 54% 46% }
+  .desktop img { object-position: left center }
+  .desktop video { display: none }
+  .desktop > img { display: block; object-position: right center; border-left: 1px solid #788296 }
+  .foot { gap: 16px }
+  .foot ul { gap: 2px 20px }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important }
+  .stage video, .tap video, .desktop video { display: none }
+}
+.desktop .mobile-video { display: none } @media (max-width: 620px) { .desktop img { object-position: 15% center } .desktop > img { object-position: 83% center } } @media (max-width: 620px) and (prefers-reduced-motion: no-preference) { .desktop video:not(.mobile-video) { display: block; inset: 0 auto 0 0; width: 54%; object-position: 15% center } .desktop .mobile-video { display: block; inset: 0 0 0 auto; width: 46%; object-position: 83% center; border-left: 1px solid #788296 } }
