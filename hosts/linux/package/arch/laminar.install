@@ -3,5 +3,5 @@ post_install() {
 }
 
 post_upgrade() {
-  echo "If this computer is shared, the version from before may still be running. \"laminar status\" says so, and \"laminar\" changes to the new one now. That ends a session."
+  echo "If this computer is shared, it changes to the new version by itself when no device is connected."
 }
