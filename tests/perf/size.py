@@ -2,6 +2,7 @@
 """How big each program gets by a change: BASE and NEW built the same way, one after the other.
 
     tests/perf/size.py WHAT[,WHAT...] BASE [NEW] [--out FOLDER]
+    tests/perf/size.py --touched BASE [NEW] [--out FOLDER]   which Apple apps need measuring
     tests/perf/size.py --join FOLDER...        one table out of the results of several computers
     tests/perf/size.py --list                  what there is, and where it can be built
 
@@ -16,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import traceback
 import zlib
 from pathlib import Path
@@ -39,10 +41,74 @@ PROGRAMS = {
 }
 # A difference that counts: this share of the program, and at least so many bytes.
 SHARE, LEAST = .005, 20_000
+# What goes into the Apple apps besides their Swift files, and what measures them. The core counts without its guides.
+CORE = ("core", "vendor")
+SHARED = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clients/icons/icons.json", "clients/web/Cargo.toml",
+          "clients/web/build.rs", "clients/web/src", "clients/web/web", "tests/harness/trace", "clients/apple/apple.sh",
+          "clients/apple/Info.plist", "tools/strip.sh", "tools/version.sh", "tests/perf/size.py", "tests/perf/tools.sh",
+          ".github/workflows/performance.yml")
+APPLE = {
+    "mac": ("macos", "the Mac app", ("hosts/mac/bundle.sh", "hosts/mac/host.sh", "hosts/mac/host.h",
+                                     "hosts/mac/Virtual.m", "hosts/mac/mono-glyph.png", "tools/speech.sh")),
+    "iphone": ("ios", "the iPhone and iPad app", ("clients/apple/Assets.xcassets",)),
+    "tv": ("tvos", "the Apple TV app", ("clients/apple/TVAssets.xcassets",)),
+}
 
 
 def git(*args, cwd=ROOT):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def swift(*command):
+    """Ask the build which files it would give to swiftc, also on Linux."""
+    with tempfile.TemporaryDirectory() as folder:
+        xcrun, args = Path(folder, "xcrun"), Path(folder, "args")
+        xcrun.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$ARGS"\n')
+        xcrun.chmod(0o755)
+        env = dict(os.environ, CHECK="1", PATH=folder + os.pathsep + os.environ["PATH"], ARGS=str(args))
+        for key in ("FIXTURE", "EMULATE", "UPDATES", "IOS_OUT", "DEVICE_ONLY"):
+            env.pop(key, None)
+        subprocess.run(["bash", *command], cwd=ROOT, env=env, check=True, stdout=sys.stderr)
+        files = {p for p in args.read_text().splitlines() if p.endswith(".swift")}
+        if not files:
+            raise RuntimeError(f"No Swift files from {' '.join(command)}")
+        return files
+
+
+def apple_files():
+    files = {name: swift("clients/apple/apple.sh", target) for name, (target, *_) in APPLE.items()}
+    files["mac"].update(swift("hosts/mac/host.sh"))
+    return files
+
+
+def touched(files):
+    files = [f for f in files if not (f.endswith(".md") and f.partition("/")[0] in CORE)]
+
+    def changed(paths):
+        return any(f == p or f.startswith(p + "/") for f in files for p in paths)
+
+    shared = changed((*CORE, *SHARED))
+    sources = apple_files()
+    return {n: shared or changed((*paths, *sources[n])) for n, (_, _, paths) in APPLE.items()}
+
+
+def commits(before, after):
+    new = git("rev-parse", "--verify", "--end-of-options", f"{after}^{{commit}}")
+    try:
+        base = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{before}^{{commit}}")
+    except subprocess.CalledProcessError as e:
+        if e.returncode != 1:
+            raise
+        base = None  # The first commit of all has none before it.
+    return base, new
+
+
+def changes(before, after="HEAD"):
+    base, new = commits(before, after)
+    if not base:
+        return dict.fromkeys(APPLE, True)
+    paths = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, new], cwd=ROOT)
+    return touched(os.fsdecode(paths).split("\0")[:-1])
 
 
 def weigh(folder, patterns):
@@ -109,7 +175,7 @@ def size(n):
     return f"{n / 1e6:.2f} MB" if abs(n) >= 1e6 else f"{n / 1e3:.0f} kB"
 
 
-def table(result):
+def table(result, unchanged=()):
     """Programs whose size moved stand above, the others are folded."""
     lines, quiet, alone = [], [], []
     for name, (title, *_) in PROGRAMS.items():
@@ -136,6 +202,12 @@ def table(result):
                 lines.append(f"| ↳ most of it in `{re.sub(r"[^\w ./+-]", "?", moved[0][1])[:80]}` | {'+' if moved[0][0] > 0 else '−'}{size(abs(moved[0][0]))} | |")
     head = ["| | Installed | Compressed |", "|---|---|---|"]
     out = ["### What it does to the size of the programs", ""]
+    skipped = [title for n, (_, title, _) in APPLE.items() if n in unchanged]
+    if skipped:
+        names = ", ".join(skipped[:-1]) + " and " + skipped[-1] if len(skipped) > 1 else skipped[0]
+        out += [f"We skipped {names} because nothing used to build or measure {'it' if len(skipped) == 1 else 'them'} changed.", ""]
+        if not result:
+            return "\n".join(out)
     if alone:
         out += [f"**Nothing to compare with** for {', '.join(alone)}: the build before this one doesn't exist or doesn't compile.", ""]
     out += [*head, *lines, ""] if lines else [] if alone else [f"**No program changed by a size that counts**, of {len(quiet)}.", ""]
@@ -146,11 +218,18 @@ def table(result):
 
 def join(folders):
     """The results of several computers. One from a pull request brings numbers, and no words of its own."""
-    out = {}
+    out, unchanged = {}, set()
     for folder in folders:
         for f in sorted(Path(folder).rglob("size.json")):
             out.update({n: r for n, r in json.loads(f.read_text()).items() if n in PROGRAMS})
-    return out
+        for f in Path(folder).rglob("unchanged.json"):
+            try:
+                names = json.loads(f.read_text())
+            except ValueError:
+                continue
+            if isinstance(names, list):
+                unchanged.update(n for n in APPLE if n in names)
+    return out, unchanged - out.keys()
 
 
 def main():
@@ -158,6 +237,7 @@ def main():
     a.add_argument("what", nargs="?")
     a.add_argument("commits", nargs="*")
     a.add_argument("--out", type=Path)
+    a.add_argument("--touched", nargs="+", metavar="COMMIT")
     a.add_argument("--join", action="store_true")
     a.add_argument("--list", action="store_true")
     a = a.parse_args()
@@ -165,16 +245,22 @@ def main():
         for name, (title, where, command, _) in PROGRAMS.items():
             print(f"{name:15} {title:27} {where.replace(' ', ', '):14} {command}")
         return 0
-    result = {}
+    if a.touched:
+        if len(a.touched) > 2 or a.what is not None:
+            sys.exit("--touched takes BASE and optionally NEW")
+        needed = changes(*a.touched)
+        if a.out:
+            a.out.mkdir(parents=True, exist_ok=True)
+            (a.out / "unchanged.json").write_text(json.dumps([n for n in needed if not needed[n]]))
+        for name, yes in needed.items():
+            print(f"{name}={str(yes).lower()}")
+        return 0
+    unchanged = ()
     if a.join:
-        result = join([a.what, *a.commits])
+        result, unchanged = join([a.what, *a.commits])
     else:
         before, after = (*a.commits, "HEAD")[:2]
-        new = git("rev-parse", "--verify", f"{after}^{{commit}}")
-        try:
-            base = git("rev-parse", "--verify", f"{before}^{{commit}}")
-        except subprocess.CalledProcessError:  # The first commit of all has none before it.
-            base = None
+        base, new = commits(before, after)
         what = a.what.split(",")
         # Another one beside it would build the other's files.
         WORK.parent.mkdir(parents=True, exist_ok=True)
@@ -184,11 +270,12 @@ def main():
             fcntl.flock(alone, fcntl.LOCK_EX)
         old, now = build(what, base) if base else dict.fromkeys(what), build(what, new)
         result = {n: [old[n], now[n]] for n in what}
+    report = table(result, unchanged)
     if a.out:
         a.out.mkdir(parents=True, exist_ok=True)
         (a.out / "size.json").write_text(json.dumps(result))
-        (a.out / "size.md").write_text(table(result))
-    print(table(result))
+        (a.out / "size.md").write_text(report)
+    print(report)
     if any(b is None for _, b in result.values()):
         return 2
     return int(any(judge(*r) == "🔴" for r in result.values()))
