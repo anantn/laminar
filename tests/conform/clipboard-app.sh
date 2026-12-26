@@ -6,6 +6,28 @@
 # Touches no other display and no other clipboard. Needs Xvfb, xclip and an
 # NVIDIA or VA-API encoder. About 80 s.
 #   clipboard-app.sh HOST VIEWER PATTERN [MB]
+
+# Also used by the hidden Wayland test, with X11 at just one end.
+display() {
+  exec {n}<>"$work/$1"
+  Xvfb -displayfd "$n" -screen 0 "$2" -nolisten tcp 2>/dev/null &
+  pids+=($!)
+  for _ in {1..50}; do [[ -s $work/$1 ]] && break; sleep .1; done
+}
+clip() { DISPLAY=$1 timeout "$2" xclip -selection clipboard "${@:3}"; }
+# Wait until Laminar offers KIND there, not what was copied there before: only
+# its offers say what a clipboard history should do. Then paste it.
+paste() {
+  local offers
+  for _ in {1..100}; do
+    offers=$(clip "$1" 2 -t TARGETS -o 2>/dev/null || true)
+    grep -qx "$2" <<<"$offers" && grep -qx x-kde-passwordManagerHint <<<"$offers" && break
+    sleep .05
+  done
+  clip "$1" 120 -t "$2" -o
+}
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 set -euo pipefail
 host=$(realpath "$1") viewer=$(realpath "$2") pattern=$(realpath "$3") mb=${4:-300}
 work=$(mktemp -d "${TMPDIR:-/var/tmp}/clip.XXXXXX")
@@ -16,12 +38,6 @@ mkdir -m 700 "$work/.laminar"
 pids=()
 keep() { [[ -z ${KEEP:-} ]] || { mkdir -p "$KEEP"; cp "$work"/*.log "$work"/{phases,flight} "$KEEP" || true; }; }
 trap 'keep 2>/dev/null; kill "${pids[@]}" 2>/dev/null; sleep .5; kill -9 "${pids[@]}" 2>/dev/null || true; rm -rf "$work"' EXIT
-display() {
-  exec {n}<>"$work/$1"
-  Xvfb -displayfd "$n" -screen 0 "$2" -nolisten tcp 2>/dev/null &
-  pids+=($!)
-  for _ in {1..50}; do [[ -s $work/$1 ]] && break; sleep .1; done
-}
 display there 1920x1080x24
 display here 1280x800x24
 there=:$(cat "$work/there") here=:$(cat "$work/here") at=127.0.0.1:49879
@@ -35,18 +51,6 @@ LD_LIBRARY_PATH=$(dirname "$viewer")/lib DISPLAY=$here SDL_VIDEO_DRIVER=x11 \
 now() { date +%s%N; }
 # The pictures shown so far: the viewer writes one row for each.
 rows() { wc -l <"$work/flight"; }
-clip() { DISPLAY=$1 timeout "$2" xclip -selection clipboard "${@:3}"; }
-# Wait until Laminar offers KIND there, not what was copied there before: only
-# its offers say what a clipboard history should do. Then paste it.
-paste() {
-  local offers
-  for _ in {1..100}; do
-    offers=$(clip "$1" 2 -t TARGETS -o 2>/dev/null || true)
-    grep -qx "$2" <<<"$offers" && grep -qx x-kde-passwordManagerHint <<<"$offers" && break
-    sleep .05
-  done
-  clip "$1" 120 -t "$2" -o
-}
 sleep 6
 echo "hello from here ✓" | clip "$here" 5 -i
 begun=$(now)

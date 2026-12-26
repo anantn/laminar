@@ -34,6 +34,7 @@ struct Desk {
   };
   wl_display *d = nullptr;
   wl_registry *registry = nullptr;
+  bool dataControl = false;
   wl_shm *shm = nullptr;
   wl_seat *seat = nullptr;
   uint32_t seatHas = 0;
@@ -96,7 +97,8 @@ private:
   static void added(void *self, wl_registry *r, uint32_t name, const char *is, uint32_t v) {
     auto &me = *static_cast<Desk *>(self);
     std::string_view s = is;
-    if (s == wl_shm_interface.name) take(me.shm, r, name, wl_shm_interface, v, 1);
+    if (s == "ext_data_control_manager_v1") me.dataControl = true;
+    else if (s == wl_shm_interface.name) take(me.shm, r, name, wl_shm_interface, v, 1);
     else if (s == zxdg_output_manager_v1_interface.name) take(me.places, r, name, zxdg_output_manager_v1_interface, v, 3);
     else if (s == ext_image_copy_capture_manager_v1_interface.name) take(me.capture, r, name, ext_image_copy_capture_manager_v1_interface, v, 1);
     else if (s == ext_output_image_capture_source_manager_v1_interface.name) take(me.sources, r, name, ext_output_image_capture_source_manager_v1_interface, v, 1);
