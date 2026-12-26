@@ -3,6 +3,7 @@
 #   full-screen-test.sh          builds target/full-screen/Trial.app
 #   target/full-screen/run.sh    in a virtual Mac, about two minutes: it takes the whole screen
 #   KIND=space target/full-screen/run.sh all quit term displays changes key keys kinds
+#   target/full-screen/run.sh jump     over the whole display in one step
 #   target/full-screen/run.sh kinds    switch both ways, starting on the whole display
 set -euo pipefail
 cd "$(dirname "$0")/../.."
