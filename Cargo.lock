@@ -1143,6 +1143,9 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "windows",
  "windows-sys 0.61.2",
 ]

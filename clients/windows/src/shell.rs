@@ -1,5 +1,5 @@
 //! UI v1 screens: Computers, Pair and Settings (first cut).
-use super::{App, Computer, Key, connect, past, save, sessions, sessions::Sessions, ui::*};
+use super::{App, Computer, Key, connect, past, sessions, sessions::Sessions, storage, streams, ui::*};
 use anyhow::Result;
 use laminar_live::{
     monitors::{self, Choice, Monitor},
@@ -77,32 +77,21 @@ pub struct Settings {
 
 /// The menu was opened: from now on the start of a session doesn't say how.
 pub fn opened_menu() {
-    let mut set = settings();
-    if !set.menu_opened {
-        set.menu_opened = true;
-        let _ = keep(&set);
-    }
+    let _ = change(|set| set.menu_opened = true);
 }
 
 /// Keep the microphone's switch for a computer that says when its apps listen.
 pub fn keep_microphone(address: &str, on: bool) {
-    let mut set = settings();
-    if set.microphone.iter().any(|a| a == address) != on {
-        set.microphone.retain(|a| a != address);
-        if on {
-            set.microphone.push(address.into());
+    let _ = change(|set| {
+        if set.microphone.iter().any(|a| a == address) != on {
+            turn(set, address, "microphone", on);
         }
-        let _ = keep(&set);
-    }
+    });
 }
 
 /// Keep how a computer's session was left: full screen or in a window.
 pub fn left_full_screen(address: &str, full: bool) {
-    let mut set = settings();
-    if set.full_screen.get(address) != Some(&full) {
-        set.full_screen.insert(address.into(), full);
-        let _ = keep(&set);
-    }
+    let _ = change(|set| { set.full_screen.insert(address.into(), full); });
 }
 
 /// The fixed picture sizes offered after Match window (the Mac's list).
@@ -154,7 +143,6 @@ pub fn choose(set: &mut Settings, address: &str, what: u8, value: u32) {
         }
         _ => {}
     }
-    let _ = keep(set);
 }
 
 /// For `Choose`: a monitor of `further`, for a window of its own.
@@ -230,7 +218,6 @@ pub fn turn(set: &mut Settings, address: &str, what: &str, on: bool) {
     if on {
         list.push(address.into());
     }
-    let _ = keep(set);
 }
 
 /// The line that several choices share (a computer's monitors), and the first of them:
@@ -280,9 +267,18 @@ pub fn turn_window(address: &str, at: u32) -> Result<()> {
     let mut window = std::process::Command::new(std::env::current_exe()?);
     window.args([format!("--session={address}"), format!("--beside={}", monitor.id), "--windowed".into()]);
     window.args(std::env::args().filter(|a| ["--profile=", "--title=", "--texts="].iter().any(|o| a.starts_with(o))));
-    // Its lines on stdout are for the app that started this one.
-    window.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
-    all.1.push((monitor.id, window.spawn()?));
+    window.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+    let mut child = window.spawn()?;
+    let out = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) && event["event"] == "front" {
+                super::emit(event);
+            }
+        }
+    });
+    all.1.push((monitor.id, child));
     Ok(())
 }
 
@@ -400,13 +396,11 @@ fn admit(all: laminar_live::viewer::Granted, hosts: &mut Vec<Computer>, path: &P
     for c in all.added {
         let up = |a: &&String| Viewer::reachable(a) == 1;
         let Some(address) = c.addresses.iter().find(up).or(c.addresses.first()) else { continue };
-        // Paired before at any of its addresses: this one replaces it.
-        hosts.retain(|h| !c.addresses.contains(&h.address));
-        hosts.insert(0, Computer { address: address.clone(), name: c.name.clone(), saved: c.saved });
+        *hosts = storage::computers(path, |hosts| {
+            hosts.retain(|h| !c.addresses.contains(&h.address));
+            hosts.insert(0, Computer { address: address.clone(), name: c.name.clone(), saved: c.saved });
+        })?;
         names.push(c.name);
-    }
-    if !names.is_empty() {
-        save(path, hosts)?;
     }
     let head = match &names[..] {
         [] => tr!("No computer was added").into(),
@@ -536,31 +530,29 @@ pub fn offered(set: &mut Settings, address: &str, offer: Vec<(String, String)>, 
 }
 /// Remember what a computer offered (after a connect).
 pub fn heard(address: &str, bits: u32, offer: &[(String, String)], own: &[Monitor]) {
-    let mut set = settings();
-    let offer = startable(&set, address, offer.to_vec());
-    if set.screens.get(address).copied().unwrap_or(0) != bits || launchers(&set, address) != offer || own_monitors(&set, address) != own {
-        set.screens.insert(address.to_owned(), bits);
-        set.monitors.insert(address.to_owned(), own.to_vec());
-        set.launchers.insert(address.to_owned(), offer);
-        let _ = keep(&set);
-    }
+    let _ = change(|set| {
+        set.screens.insert(address.into(), bits);
+        offered(set, address, offer.to_vec(), own.to_vec());
+    });
 }
 
-pub fn keep(set: &Settings) -> Result<()> {
+pub fn change(edit: impl FnOnce(&mut Settings)) -> Result<Settings> {
     if cfg!(test) {
-        return Ok(()); // never this computer's own
+        let mut set = Settings::default();
+        edit(&mut set);
+        return Ok(set);
     }
-    Ok(std::fs::write(settings_path()?, serde_json::to_vec(set)?)?)
+    storage::change(&settings_path()?, edit)
 }
 /// Turns a per-computer flag on or off and keeps it.
 pub fn flag(list: fn(&mut Settings) -> &mut Vec<String>, address: &str, on: bool) {
-    let mut set = settings();
-    let l = list(&mut set);
-    l.retain(|a| a != address);
-    if on {
-        l.push(address.into());
-    }
-    let _ = keep(&set);
+    let _ = change(|set| {
+        let l = list(set);
+        l.retain(|a| a != address);
+        if on {
+            l.push(address.into());
+        }
+    });
 }
 
 pub fn settings() -> Settings {
@@ -588,7 +580,7 @@ pub fn run(
     ui: &RefCell<App>,
     hosts: &mut Vec<Computer>,
     path: &Path,
-    mut launch: Option<String>,
+    request: streams::Launch,
 ) -> Result<()> {
     let creator = ui.borrow().canvas.texture_creator();
     let k = super::ui_scale(ui.borrow().canvas.window());
@@ -652,9 +644,47 @@ pub fn run(
             "abxyudlr".find(ch).map(|i| [B::South, B::East, B::West, B::North, B::DPadUp, B::DPadDown, B::DPadLeft, B::DPadRight][i])
         })
         .collect();
+    let desktop = streams::desktop();
+    if !super::deck() && super::session().is_none()
+        && let Some(screen) = std::env::args().find_map(|s| s.strip_prefix("--ui-screen=").map(str::to_owned))
+        && std::env::var_os("LAMINAR_UI_SHOT").is_some()
+    {
+        ui.borrow_mut().streams.preview(hosts, &screen);
+    }
+    let mut launch = if desktop {
+        ui.borrow_mut().launch(hosts, &mut selected, request);
+        None
+    } else {
+        request.address(hosts).map(|address| (address, request.code))
+    };
     loop {
-        if let Some(address) = launch.take() {
-            let code = std::env::args().find_map(|s| s.strip_prefix("--code=").map(str::to_owned));
+        if desktop {
+            #[cfg(target_os = "linux")]
+            {
+                let mut app = ui.borrow_mut();
+                if let Some(display) = &mut app.activation { display.pump(); }
+                if let Some(next) = app.reopen() {
+                    app.launch(hosts, &mut selected, next);
+                }
+            }
+            loop {
+                let Some(change) = ui.borrow_mut().streams.poll() else { break };
+                ui.borrow().streams.refresh(hosts, path, &mut selected)?;
+                if PICKER.with_borrow(|p| p.is_none()) { set = settings(); }
+                match change {
+                    streams::Change::Refresh => {}
+                    streams::Change::Pair(address) => {
+                        ui.borrow_mut().open(hosts, &address, Some(laminar_live::NEW_CODE));
+                        if let Some(i) = hosts.iter().position(|h| h.address == address) {
+                            selected = i;
+                        }
+                        screen = Screen::Computers;
+                    }
+                    streams::Change::Failed(address, error) => screen = Screen::Unpaired { address, error },
+                }
+            }
+        }
+        if let Some((address, code)) = launch.take() {
             match hosts.iter().position(|h| h.address == address) {
                 // A code for a saved computer pairs anew (it forgot this
                 // device); the saved pairing is replaced only if that works.
@@ -674,11 +704,12 @@ pub fn run(
                 None => {
                     match code {
                         Some(code) => status = pair(ui, hosts, path, &address, &code)?,
+                        None if super::session().is_some() => status = pair(ui, hosts, path, &address, laminar_live::NEW_CODE)?,
                         None => screen = begin(ui, hosts, path, address)?,
                     }
                 }
             }
-            // A session from the Windows app streams once, then hands back.
+            // A session from the list streams once, then hands back.
             if super::session().is_some() {
                 let error = if status.is_empty() { None } else { Some(status) };
                 // Pair again pressed: the Windows app opens its code screen.
@@ -690,7 +721,7 @@ pub fn run(
         if ui.borrow().quit {
             return Ok(());
         }
-        if matches!(screen, Screen::Computers)
+        if matches!(screen, Screen::Computers) && std::env::var_os("LAMINAR_UI_SHOT").is_none()
             && let Some(h) = hosts.get(selected).filter(|h| !h.saved.is_empty())
             && asked.as_ref().is_none_or(|(a, t)| *a != h.address || t.elapsed().as_secs() >= 60)
         {
@@ -705,9 +736,8 @@ pub fn run(
         // An open list's choices are places in the one it was made from.
         if PICKER.with_borrow(|p| p.is_none())
             && let Ok((address, (offer, own))) = offers.try_recv()
-            && offered(&mut set, &address, offer, own)
         {
-            let _ = keep(&set);
+            set = change(|set| { offered(set, &address, offer, own); })?;
         }
         p.t = start.elapsed().as_secs_f32();
         if let Screen::Invite(i) = &mut screen
@@ -720,6 +750,11 @@ pub fn run(
         {
             let mut a = ui.borrow_mut();
             while let Some(e) = a.event() {
+                if desktop && matches!(e, Event::Window { win_event: sdl3::event::WindowEvent::FocusGained, .. })
+                    && PICKER.with_borrow(|p| p.is_none())
+                {
+                    set = settings();
+                }
                 // Over a session's charts the pointer is theirs.
                 if let Screen::Sessions(s) = &mut screen {
                     // Events arrive in window points; layout is logical pixels.
@@ -1092,6 +1127,10 @@ fn hint(p: &mut Painter, c: &mut sdl3::render::WindowCanvas, x: f32, y: f32, bad
 
 /// Pairs with a code this device shows. The page to go on with.
 fn begin(ui: &RefCell<App>, hosts: &mut Vec<Computer>, path: &Path, address: String) -> Result<Screen> {
+    if streams::desktop() {
+        ui.borrow_mut().open(hosts, &address, Some(laminar_live::NEW_CODE));
+        return Ok(Screen::Computers);
+    }
     ui.borrow_mut().v1_left = false;
     let error = pair(ui, hosts, path, &address, laminar_live::NEW_CODE)?;
     Ok(if error.is_empty() || std::mem::take(&mut ui.borrow_mut().v1_left) {
@@ -1116,6 +1155,7 @@ fn pair(
     ui.borrow_mut().mic = None;
     ui.borrow_mut().voice = false;
     ui.borrow_mut().switch = None; // never for the next computer
+    if ui.borrow().v1_left { return Ok(String::new()); }
     Ok(match result {
         Ok(()) => String::new(),
         Err(e) => {
@@ -1201,17 +1241,17 @@ fn handle(
         Hit::Close => {}
         Hit::Limit(m) => {
             if let Some(h) = hosts.get(*selected) {
-                choose(set, &h.address.clone(), 1, m);
+                *set = change(|set| choose(set, &h.address, 1, m))?;
             }
         }
         Hit::StartIn(v) => {
             if let Some(h) = hosts.get(*selected) {
-                choose(set, &h.address.clone(), 3, v);
+                *set = change(|set| choose(set, &h.address, 3, v))?;
             }
         }
         Hit::Size(m) => {
             if let Some(h) = hosts.get(*selected) {
-                choose(set, &h.address.clone(), 2, m);
+                *set = change(|set| choose(set, &h.address, 2, m))?;
             }
         }
         Hit::Select(i) => {
@@ -1220,6 +1260,11 @@ fn handle(
         }
         Hit::Connect if *selected < hosts.len() => {
             let address = hosts[*selected].address.clone();
+            if streams::desktop() {
+                status.clear();
+                ui.borrow_mut().open(hosts, &address, None);
+                return Ok(Flow::Go);
+            }
             *status = run_connect(ui, hosts, path, *selected, "")?;
             *selected = 0;
             // Pair again on the Lost sheet: straight to its pairing screen.
@@ -1238,7 +1283,7 @@ fn handle(
         Hit::Forget if *selected < hosts.len() => {
             let gone = hosts.remove(*selected);
             keep_microphone(&gone.address, false);
-            save(path, hosts)?;
+            *hosts = storage::computers(path, |all| all.retain(|h| h.address != gone.address))?;
             *selected = 0;
             *screen = Screen::Computers;
         }
@@ -1246,19 +1291,18 @@ fn handle(
         Hit::PairNew => *screen = Screen::Address(String::new()),
         Hit::Settings => *screen = Screen::Settings,
         Hit::Logs => {
-            set.no_logs = !set.no_logs;
+            *set = change(|set| set.no_logs = !set.no_logs)?;
             laminar_live::set_logs(!set.no_logs);
-            let _ = keep(set);
         }
         Hit::ForgetAsk => *screen = Screen::Forget,
         Hit::Screen(v) => {
             if let Some(h) = hosts.get(*selected) {
-                choose(set, &h.address, 0, v);
+                *set = change(|set| choose(set, &h.address, 0, v))?;
             }
         }
         Hit::Turn(what, on) => {
             if let Some(h) = hosts.get(*selected) {
-                turn(set, &h.address, what, on);
+                *set = change(|set| turn(set, &h.address, what, on))?;
             }
         }
         Hit::Cancel => *screen = Screen::Computers,
@@ -1266,6 +1310,11 @@ fn handle(
             if let Screen::Address(a) = screen
                 && !a.is_empty()
             {
+                if streams::desktop() {
+                    ui.borrow().streams.find(a.clone());
+                    *screen = Screen::Computers;
+                    return Ok(Flow::Go);
+                }
                 let address = laminar_live::viewer::find(a);
                 *screen = begin(ui, hosts, path, address)?;
                 *selected = 0;
@@ -1457,8 +1506,11 @@ fn draw(
             y += 64.;
             p.text(c, &trim(&name, 40), cx, y, Font::Semi(28), MIST)?;
             y += 40.;
-            // No state: this viewer doesn't check whether a computer answers,
-            // and only a session says Connecting.
+            let live = a.streams.state(&host.address);
+            let status = a.streams.errors.get(&host.address).map_or(status, String::as_str);
+            if let Some(state) = live {
+                p.text(c, state.word(), cx, y, Font::Ui(14), HAZE)?;
+            }
             y += 42.;
             let r = FRect::new(cx, y, cw.min(200.), 36.);
             // Forgotten by the computer: offer pairing (a person's press
@@ -1467,7 +1519,7 @@ fn draw(
                 button(p, c, r, tr!("Pair again"), Btn::Primary)?;
                 hits.push((r, Hit::PairAgain));
             } else {
-                button(p, c, r, tr!("Connect"), Btn::Primary)?;
+                button(p, c, r, live.map_or(tr!("Connect"), streams::State::button), Btn::Primary)?;
                 hits.push((r, Hit::Connect));
             }
             if !status.is_empty() {
@@ -1744,6 +1796,14 @@ fn draw(
             }
             device(p, c, 16., y + 14., 24., SURFACE)?;
             p.text(c, &trim(&host_name(host), ((side - 70.) / 8.) as usize), 56., y + 8., Font::Semi(14), MIST)?;
+            let word = a.streams.state(&host.address).map(streams::State::word)
+                .or_else(|| a.streams.errors.get(&host.address).map(|error| {
+                    if super::hud::forgotten(error) { tr!("Pair again") } else { tr!("Couldn’t connect") }
+                }));
+            if let Some(word) = word {
+                let word = fit(p, word, Font::Ui(12), side - 68.)?;
+                p.text(c, &word, 56., y + 28., Font::Ui(12), HAZE)?;
+            }
             hits.push((r, Hit::Select(i)));
             y += 56.;
         }

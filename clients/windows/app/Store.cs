@@ -66,11 +66,21 @@ public sealed class Store
         return options;
     }
 
-    public void Save()
+    public void Change(Action<Store> edit)
     {
-        var temp = FilePath + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(this, Json));
-        File.Move(temp, FilePath, overwrite: true);
+        using var gate = new Mutex(false, @"Local\Laminar.Viewer.Store");
+        try { gate.WaitOne(); }
+        catch (AbandonedMutexException) { }
+        try
+        {
+            var current = Load();
+            edit(current);
+            var temp = FilePath + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(current, Json));
+            File.Move(temp, FilePath, overwrite: true);
+            (Computers, Preferences) = (current.Computers, current.Preferences);
+        }
+        finally { gate.ReleaseMutex(); }
     }
 
     public static string[] SessionArgs(string address, Preferences p)

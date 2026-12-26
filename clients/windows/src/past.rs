@@ -104,8 +104,7 @@ pub fn answer(past: &mut Past, request: &Value) -> Result<Value> {
         Some("history_logs") => {
             let mut set = super::shell::settings();
             if let Some(on) = request["on"].as_bool() {
-                set.no_logs = !on;
-                super::shell::keep(&set)?;
+                set = super::shell::change(|set| set.no_logs = !on)?;
             }
             Ok(json!({"on": !set.no_logs}))
         }

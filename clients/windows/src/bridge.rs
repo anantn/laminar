@@ -31,14 +31,14 @@
 //! - `{"op":"history","address"}`, `history_range`, `history_logs` and
 //!   `history_delete` → past sessions with that computer (see `past::answer`);
 //!   each reply repeats `op`, `address` and `ask`, and has `error` if it failed
-use super::{computers_path, load, locked, mic, past, past::Past, save, shell, shell::Kind};
+use super::{computers_path, load, locked, mic, past, past::Past, storage, shell, shell::Kind};
 use laminar_live::locked::{Locked, LockedEnd, live_locked_stop};
 use anyhow::{Context, Result};
 use laminar_live::viewer::Viewer;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 fn send(reply: Value) {
@@ -54,9 +54,6 @@ fn list() -> Result<Value> {
         .collect();
     Ok(json!({"op": "list", "computers": computers}))
 }
-
-/// The choices are read, changed and written back on several threads.
-static CHOICES: Mutex<()> = Mutex::new(());
 
 fn choices(set: &shell::Settings, address: &str) -> Value {
     let rows = shell::rows(set, address, mic::lacking(None)).into_iter().map(|r| {
@@ -112,13 +109,7 @@ fn adopt(set: &mut shell::Settings, address: &str, old: &Value) {
 
 /// Changes the settings and says what they are now.
 fn change(address: &str, f: impl FnOnce(&mut shell::Settings)) {
-    let _one = CHOICES.lock().unwrap();
-    let mut set = shell::settings();
-    let before = serde_json::to_vec(&set).ok();
-    f(&mut set);
-    if serde_json::to_vec(&set).ok() != before {
-        let _ = shell::keep(&set);
-    }
+    let set = shell::change(f).unwrap_or_else(|_| shell::settings());
     send(choices(&set, address));
 }
 
@@ -212,9 +203,7 @@ pub fn run() -> Result<()> {
             Some("forget") => {
                 open.remove(&address);
                 let path = computers_path()?;
-                let mut hosts = load(&path)?;
-                hosts.retain(|c| c.address != address);
-                save(&path, &hosts)?;
+                storage::computers(&path, |hosts| hosts.retain(|c| c.address != address))?;
                 let _ = locked::forget(&address);
                 send(list()?);
             }
@@ -230,13 +219,14 @@ pub fn run() -> Result<()> {
                     continue;
                 }
                 let path = computers_path()?;
-                let mut hosts = load(&path)?;
-                for c in load(&path.with_file_name(file))? {
-                    if !hosts.iter().any(|h| h.address == c.address) {
-                        hosts.push(c);
+                let other = load(&path.with_file_name(file))?;
+                storage::computers(&path, |hosts| {
+                    for c in other {
+                        if !hosts.iter().any(|h| h.address == c.address) {
+                            hosts.push(c);
+                        }
                     }
-                }
-                save(&path, &hosts)?;
+                })?;
                 send(list()?);
             }
             _ => send(json!({"op": "error", "error": "unknown request"})),
