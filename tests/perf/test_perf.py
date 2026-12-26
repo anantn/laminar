@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """The verdicts of perf.py and size.py, on made-up numbers. Measures and builds nothing."""
 import copy
+import hashlib
+import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import perf
@@ -29,6 +33,14 @@ def marks(r):
 
 
 class Stream(unittest.TestCase):
+    def test_a_download_recovers(self):
+        data = b"header"
+        script = f"https://example.com/codec/api/wels/\n{hashlib.sha256(data).hexdigest()} codec_api.h"
+        with tempfile.TemporaryDirectory() as t, patch.object(perf, "WORK", Path(t)), patch.object(Path, "read_text", return_value=script):
+            with patch("urllib.request.urlopen", side_effect=[OSError(), OSError(), io.BytesIO(data)]), patch("time.sleep") as sleep:
+                self.assertEqual((perf.headers() / "wels/codec_api.h").read_bytes(), data)
+                self.assertEqual(sleep.call_args_list, [call(2), call(10)])
+
     def test_the_same_packets_are_no_change(self):
         r = result(rows(), rows())
         self.assertIn("exactly the same", perf.report(r))
@@ -118,6 +130,33 @@ class Stream(unittest.TestCase):
 
 
 class Size(unittest.TestCase):
+    def test_the_apps_files_are_all_there(self):
+        sources = size.apple_files()
+        for name, (_, _, paths) in size.APPLE.items():
+            for path in (*size.CORE, *size.SHARED, *paths, *sources[name]):
+                self.assertTrue((size.ROOT / path).exists(), path)
+            self.assertEqual("clients/apple/TV.swift" in sources[name], name == "tv")
+            self.assertEqual("clients/apple/TouchInput.swift" in sources[name], name == "iphone")
+            self.assertEqual("hosts/mac/Host.swift" in sources[name], name == "mac")
+
+    def test_which_apps_need_measuring(self):
+        for path, apps in (("docs/notes.md", []), ("core/engine/src/lib.rs", list(size.APPLE)), ("core/README.md", []),
+                           ("corelib/a", []), ("clients/apple/MacInput.swift", ["mac"]), ("clients/apple/emulation/Driver.swift", []),
+                           ("clients/apple/Assets.xcassets/icon.png", ["iphone"]), ("clients/apple/TVAssets.xcassets/icon.png", ["tv"])):
+            self.assertEqual([n for n, yes in size.touched([path]).items() if yes], apps, path)
+
+    def test_the_first_commit_and_an_empty_change(self):
+        command = [sys.executable, size.__file__, "--touched"]
+        self.assertEqual(subprocess.check_output([*command, "no-such-base"], text=True), "mac=true\niphone=true\ntv=true\n")
+        bad = subprocess.run([*command, "HEAD", "no-such-new"], capture_output=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertEqual(bad.stdout, b"")
+        with tempfile.TemporaryDirectory() as t:
+            self.assertEqual(subprocess.check_output([*command, "HEAD", "--out", t], text=True), "mac=false\niphone=false\ntv=false\n")
+            got = size.table(*size.join([t]))
+            self.assertIn("the Mac app, the iPhone and iPad app and the Apple TV app", got)
+            self.assertNotIn("of 0", got)
+
     def test_what_counts(self):
         a = {"laminar": [4_000_000, 1_500_000]}
         for step, mark in ((0, ""), (10_000, ""), (30_000, "🔴"), (-30_000, "🟢")):
@@ -135,7 +174,17 @@ class Size(unittest.TestCase):
             for i, (n, r) in enumerate({"web": [{"a": [1, 1]}] * 2, "evil": [{"a": [1, 1]}] * 2}.items()):
                 (Path(t) / str(i)).mkdir()
                 (Path(t) / str(i) / "size.json").write_text(json.dumps({n: r}))
-            self.assertEqual(list(size.join([t])), ["web"])
+            result, unchanged = size.join([t])
+            self.assertEqual(list(result), ["web"])
+            self.assertEqual(size.table(result, unchanged), size.table(result))
+            Path(t, "unchanged.json").write_text('{"mac": true}')
+            self.assertEqual(size.join([t]), (result, set()))
+            Path(t, "0/unchanged.json").write_text('["mac", "iphone", "web", "evil", {}]')
+            Path(t, "1/unchanged.json").write_text('["tv"]')
+            Path(t, "size.json").write_text('{"iphone": [null, null]}')
+            got = size.table(*size.join([t]))
+            self.assertIn("skipped the Mac app and the Apple TV app because", got)
+            self.assertNotIn("evil", got)
 
 
 if __name__ == "__main__":

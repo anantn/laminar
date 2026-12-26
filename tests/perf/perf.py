@@ -145,7 +145,15 @@ def headers():
     for total, name in re.findall(r"^([0-9a-f]{64}) (codec_\w+\.h)$", said, re.M):
         f = to / name
         if not f.exists():
-            f.write_bytes(urllib.request.urlopen(source + name, timeout=60).read())
+            for wait in (2, 10, 30, 0):
+                try:
+                    data = urllib.request.urlopen(source + name, timeout=60).read()
+                    break
+                except OSError:
+                    if not wait:
+                        raise
+                    time.sleep(wait)
+            f.write_bytes(data)
         if hashlib.sha256(f.read_bytes()).hexdigest() != total:
             f.unlink()
             sys.exit(f"{name} of OpenH264 isn't the one we know")

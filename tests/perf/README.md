@@ -10,6 +10,8 @@ tests/perf/size.py linux-host OLD NEW
 
 On Linux install OpenH264 first (`libopenh264-7` on Ubuntu 24.04). A Mac uses Apple's encoder. Compare numbers of one run only, never those of a Mac with those of Linux.
 
+On pull requests, GitHub measures the size of each Apple app only when a file used to build or measure it changes, including the shared core. On pushes to `main` and manual runs, GitHub measures all three.
+
 ## How it measures
 
 Both builds run the real engine on both sides: what changed on the screen, exact text, letters, video, rate, repair. The pictures are really coded and decoded, on Linux by the host's own H.264 for computers without a graphics card. The network and the clock are simulated, and so is the time that a graphics card takes for coding: a fixed one for each pixel, the same for both builds. That is why the same build gives the same numbers each time, also on a busy computer, and why small differences can be believed. The numbers compare two builds. They don't say how long something takes on your computer.

@@ -21,6 +21,24 @@ env:
   PYTHONUTF8: 1 # or Windows' Python can't write the report's signs
 
 jobs:
+  # GitHub has few Macs. A pull request waits only for those whose app it changes, the others are skipped.
+  touched:
+    name: which Apple apps changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.apps.outputs.mac }}
+      iphone: ${{ steps.apps.outputs.iphone }}
+      tv: ${{ steps.apps.outputs.tv }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: apps
+        run: python3 tests/perf/size.py --touched "$BASE" HEAD --out result >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: size-unchanged, path: result/unchanged.json }
+
   stream:
     # Each connection on a computer of its own, both builds beside each other on it.
     strategy:
@@ -29,8 +47,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0, persist-credentials: false }
+      - *checkout
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -57,24 +74,22 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   size:
+    name: size (${{ matrix.what }}, ${{ matrix.on }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { what: mac, on: xcode-27 }
-          - { what: iphone, on: xcode-27 }
-          - { what: tv, on: xcode-27 }
-          - { what: "windows-host,windows-viewer", on: ubuntu-24.04 }
-          - { what: windows-app, on: windows-2025 }
-          - { what: "linux-host,linux-viewer", on: ubuntu-26.04 }
-          - { what: deck, on: ubuntu-24.04 }
-          - { what: "web,web-server", on: ubuntu-24.04 }
-          - { what: android, on: ubuntu-24.04 }
+          - { what: "windows-host,windows-viewer", on: ubuntu-24.04, short: windows }
+          - { what: windows-app, on: windows-2025, short: windows-app }
+          - { what: "linux-host,linux-viewer", on: ubuntu-26.04, short: linux }
+          - { what: deck, on: ubuntu-24.04, short: deck }
+          - { what: "web,web-server", on: ubuntu-24.04, short: web }
+          - { what: android, on: ubuntu-24.04, short: android }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0, persist-credentials: false }
+    env: { WHAT: "${{ matrix.what }}", SHORT: "${{ matrix.short }}" }
+    steps: &measure
+      - *checkout
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -82,16 +97,13 @@ jobs:
             ~/.cargo/registry
             ~/.cache/laminar-deck
             target/perf/size/target
-          # By number, because a key takes no commas.
-          key: size-${{ matrix.on }}-${{ strategy.job-index }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: size-${{ matrix.on }}-${{ strategy.job-index }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+          key: size-${{ runner.os }}-${{ env.SHORT }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: size-${{ runner.os }}-${{ env.SHORT }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
       - run: bash tests/perf/tools.sh "$WHAT"
-        env: { WHAT: "${{ matrix.what }}" }
       - run: set +e; python3 tests/perf/size.py "$WHAT" "$BASE" HEAD --out result | tee -a "$GITHUB_STEP_SUMMARY"; [ "${PIPESTATUS[0]}" -lt 2 ]
-        env: { WHAT: "${{ matrix.what }}" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        with: { name: "size-${{ strategy.job-index }}", path: result/size.json }
+        with: { name: "size-${{ env.SHORT }}", path: result/size.json }
       # Only main keeps what it compiled, for everybody. The store holds 10 GB.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'push'
@@ -101,3 +113,30 @@ jobs:
             ~/.cache/laminar-deck
             target/perf/size/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  mac:
+    name: size (mac, xcode-27)
+    needs: touched
+    if: github.event_name != 'pull_request' || needs.touched.outputs.mac == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env: { WHAT: mac, SHORT: mac }
+    steps: *measure
+
+  iphone:
+    name: size (iphone, xcode-27)
+    needs: touched
+    if: github.event_name != 'pull_request' || needs.touched.outputs.iphone == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env: { WHAT: iphone, SHORT: iphone }
+    steps: *measure
+
+  tv:
+    name: size (tv, xcode-27)
+    needs: touched
+    if: github.event_name != 'pull_request' || needs.touched.outputs.tv == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env: { WHAT: tv, SHORT: tv }
+    steps: *measure
