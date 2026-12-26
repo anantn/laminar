@@ -33,12 +33,20 @@ T
 cat >"$root/DEBIAN/postinst" <<'T'
 #!/bin/sh
 set -e
-if [ "$1" = configure ] && [ -d /run/udev ]; then
+[ "$1" = configure ] || exit 0
+if [ -d /run/udev ]; then
+  # Until these are loaded, their devices don't exist for udev, and the rules that open them for controllers
+  # would count only after a restart.
+  modprobe -qa uinput uhid || true
   udevadm control --reload || true
   udevadm trigger --subsystem-match=misc || true
 fi
-if [ "$1" = configure ] && [ -n "$2" ]; then
-  echo "If this computer is shared, the version from before may still be running. \"laminar status\" says so, and \"laminar\" changes to the new one now. That ends a session."
+if [ -z "$2" ]; then
+  echo "Run laminar in a terminal on the desktop you want to share."
+elif dpkg --compare-versions "$2" lt 0.12; then
+  echo "If this computer is shared, run laminar once, so that it changes to the new version. That ends a session."
+else
+  echo "If this computer is shared, it changes to the new version by itself when no device is connected."
 fi
 T
 chmod 755 "$root/DEBIAN/postinst"
