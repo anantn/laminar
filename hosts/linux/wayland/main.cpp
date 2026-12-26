@@ -26,6 +26,7 @@
 #include "../vault.h"
 #include "../reach.h"
 #include "../status.h"
+#include "../renew.h"
 #include "../video.h"
 #include "capture.h"
 #include "input.h"
@@ -141,7 +142,7 @@ struct Host {
     if (!failed) failed = !way->screen().poll(video, live);
     return failed || stopping ? -1 : 250;
   }
-  int run(const char *addr, const Vault &vault, const Reach &reach, Settings &s, const std::string &output, bool portal, bool showCode, bool automatic, int av1) {
+  int run(const char *addr, const Vault &vault, const Reach &reach, Settings &s, const std::string &output, bool portal, bool ownCode, int av1) {
     unsigned w, h;
     way = ::way(portal);
     if (!way->open(output, 120, w, h)) return way->refused ? REFUSED : 1;
@@ -175,26 +176,15 @@ struct Host {
     live_recognizer(live, nullptr);
     live_screens(live, 2); // this screen as it is
     reach.listen(live, vault);
-    if (showCode) live_show_code(live);
-    static bool alone;
-    alone = automatic;
-    live_pairing(live, [](int event, const char *text, unsigned seconds) {
+    if (ownCode) live_show_code(live); // as in the X11 host: for tests
+    live_pairing(live, [](int event, const char *text, unsigned) {
       if (!event || event == 4) return 1;
       if (event == 5) return Reach::asked(text, "laminar-wayland"), 1;
       if (event == 6) return Reach::letIn(text);
-      // As in the X11 host: only where the code alone lets a device in.
-      if (event == 1 && alone && !isatty(2)) fprintf(stderr, "Pair %s\n", text);
+      if (event == 1) fprintf(stderr, "Pair %s\n", text);
       if (event == 3) say(State::Ready, "Pairing", "too many attempts, locked for 30 s");
-      std::unique_ptr<FILE, decltype(&fclose)> tty(fopen("/dev/tty", "r+"), fclose);
-      if (!tty) return int(event != 2);
-      if (event == 1) fprintf(tty.get(), "Pair with this code: %s, expires in 2:00\n", text);
-      if (event != 2) return 1;
-      fprintf(tty.get(), "Approve control if these match: %s [y/N]\n", text);
-      fflush(tty.get());
-      pollfd input{fileno(tty.get()), POLLIN, 0};
-      char line[32];
-      return int(poll(&input, 1, seconds * 1000) > 0 && fgets(line, sizeof line, tty.get()) && line[0] == 'y');
-    }, automatic);
+      return int(event != 2);
+    }, 1);
     vault.load(s);
     if (!live_listening(live)) Reach::wait(addr);
     say(State::Ready, "Sharing " + way->id, std::string("listening on ") + addr);
@@ -240,14 +230,14 @@ int main(int argc, char **argv) try {
     return live_share_type_code(argv[2], argc > 3 ? uint32_t(atoi(argv[3])) : 0) == 1 ? 0 : 1;
   const bool given = argc > 1 && argv[1][0] != '-'; // an address, which --lan can do without
   const auto usage = [] {
-    return fprintf(stderr, "usage: laminar-wayland (--lan | IP[:PORT] [--lan]) [--output NAME] [--portal] [--pair] [--pair-auto] [--once] [--check] [--list-viewers | --remove-viewer ID]\n"
+    return fprintf(stderr, "usage: laminar-wayland (--lan | IP[:PORT] [--lan]) [--output NAME] [--portal] [--once] [--check] [--list-viewers | --remove-viewer ID]\n"
                            "       --lan shares on your home network, IP on this computer (127.0.0.1) or its Tailscale address\n"
                            "       laminar-wayland --pair CODE [NUMBER]   the 4 digits that a new device shows\n"), 1;
   };
   std::string output;
   Reach reach;
   const char *remove = nullptr;
-  bool list = false, portal = false, showCode = false, automatic = false, once = false, check = false;
+  bool list = false, portal = false, own = false, automatic = false, once = false, check = false;
   for (int i = given ? 2 : 1; i < argc; ++i) {
     std::string_view a = argv[i];
     if (a == "--output" && i + 1 < argc) output = argv[++i];
@@ -255,7 +245,7 @@ int main(int argc, char **argv) try {
     else if (a == "--list-viewers") list = true;
     else if (a == "--remove-viewer" && i + 1 < argc) remove = argv[++i];
     else if (a == "--portal") portal = true;
-    else if (a == "--pair") showCode = true;
+    else if (a == "--pair") own = true; // as in the X11 host
     else if (a == "--pair-auto") automatic = true;
     else if (a == "--once") once = true;
     else if (a == "--check") check = true;
@@ -286,11 +276,12 @@ int main(int argc, char **argv) try {
       live_processor();
     }
   }
+  // A desktop that asks each time would wait for somebody at the computer.
+  Renew::watch([] { return serving || Portal::asks; });
   std::unique_ptr<Live, decltype(&live_free)> live{live_new(1), live_free};
   int result;
   do {
-    result = Host(live.get()).run(addr.c_str(), vault, reach, settings, output, portal, showCode, automatic, av1);
-    showCode = false;
+    result = Host(live.get()).run(addr.c_str(), vault, reach, settings, output, portal, std::exchange(own, false) && automatic, av1);
     if (result == REFUSED) break;
     if (result && !once) sleep(1);
   } while (!once && !stopping);

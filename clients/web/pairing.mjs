@@ -1,12 +1,12 @@
-// The three ways a page gets in: a code of its own typed at the host, the same
-// after a wrong one, and the host's eight digits. Quick, and measures nothing.
+// The two ways a page gets in: a code of its own typed at the host, and the same
+// after a wrong one. Quick, and measures nothing.
 //   node clients/web/pairing.mjs
 import { join } from 'node:path';
 import { browser, desk, finish, HOST, out, PAGE, pair, run, stop, wait } from './desk.mjs';
 
 try {
   run('laminar-web', '--listen', PAGE, `Desk=${HOST}`);
-  for (const way of ['', 'WRONG_CODE', 'OLD_CODE']) {
+  for (const way of ['', 'WRONG_CODE']) {
     const host = await desk();
     const { page, close } = await browser();
     if (way) process.env[way] = '1';

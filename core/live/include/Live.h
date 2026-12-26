@@ -199,40 +199,6 @@ enum LockedWhat
 typedef int32_t LockedWhat;
 #endif // __cplusplus
 
-/**
- * Why a connection ended.
- */
-enum HistoryWhy
-#ifdef __cplusplus
-  : uint32_t
-#endif // __cplusplus
- {
-  /**
-   * Still open, or the viewer crashed before it could say.
-   */
-  HistoryWhy_Unknown,
-  /**
-   * Closed on this side.
-   */
-  HistoryWhy_Closed,
-  /**
-   * The other computer ended it.
-   */
-  HistoryWhy_Ended,
-  /**
-   * Reconnected at once for a new size.
-   */
-  HistoryWhy_Resized,
-  /**
-   * The network went quiet.
-   */
-  HistoryWhy_Lost,
-  HistoryWhy_Other,
-};
-#ifndef __cplusplus
-typedef uint32_t HistoryWhy;
-#endif // __cplusplus
-
 enum RingPhase
 #ifdef __cplusplus
   : uint8_t
@@ -613,19 +579,6 @@ typedef struct HistorySession {
 } HistorySession;
 
 /**
- * One connection of a session.
- */
-typedef struct HistoryConnection {
-  uint64_t id;
-  uint32_t start;
-  uint32_t end;
-  uint32_t width;
-  uint32_t height;
-  HistoryWhy why;
-  bool live;
-} HistoryConnection;
-
-/**
  * A slice of time reduced to one mark of a chart.
  */
 typedef struct HistoryColumn {
@@ -984,12 +937,6 @@ int32_t live_locked_answer(const struct Locked *l, int32_t yes);
 int32_t live_locked_type(const struct Locked *l, const char *text, int32_t enter);
 
 /**
- * 1 Enter, 2 Tab, 3 Shift+Tab, 4 Escape, 5 Backspace, 6 Delete, 7 left, 8
- * right, 9 up, 10 down, 11 Home, 12 End.
- */
-int32_t live_locked_press(const struct Locked *l, uint8_t key);
-
-/**
  * In the picture's pixels.
  */
 int32_t live_locked_click(const struct Locked *l,
@@ -1326,12 +1273,6 @@ int32_t live_desk_type(const struct Desk *d, uint32_t id, const char *code);
 void live_desk_decline(const struct Desk *d, uint32_t id);
 
 /**
- * How the last typed code went: its request in `id`, and 1 if it was right,
- * 0 if not. -1 before the first.
- */
-int32_t live_desk_tried(const struct Desk *d, uint32_t *id);
-
-/**
  * The devices that a paired one let in, `[{"name":"…","by":"…","at":unix}]`,
  * until live_desk_seen. As live_desk_list.
  */
@@ -1402,22 +1343,14 @@ int32_t live_vouch_finish(const struct Vouch *v);
 void live_vouch_close(struct Vouch *v);
 
 /**
- * Viewer: why pairing with the code "new" failed, after live_open did.
- * 1: the computer is too old for it and shows a code of its own. 2: it takes
- * no new devices now. 3: nobody typed the code in time. 4: someone there said
- * no. 5: stopped by live_stop_asking. 6: the codes were wrong each time.
- * 0: anything else. live_path has a sentence for each.
- */
-int32_t live_pairing_ended(const struct Live *l);
-
-/**
  * Viewer: the person gave up on a connect that shows a code (live_open with
  * the code "new"). Any thread. The host's card goes too.
  */
 void live_stop_asking(void);
 
 /**
- * Request one local pairing window on the next host listen.
+ * Test hosts only: one code of this host's own on the next listen, as prompt
+ * event 1. What people pair with is the code on the new device (ask.rs).
  */
 void live_show_code(struct Live *l);
 
@@ -1474,15 +1407,9 @@ int32_t live_settle_pairings(const struct Live *l,
 int32_t live_pairings(struct Live *l, const struct Settings *s);
 
 /**
- * Asks `address` for a code, as `live_knock`, and writes what to tell the
- * person (`viewer::knocked`, the words every viewer uses). Returns its bytes
- * without the closing 0, and 0 when the code shows now. Writes nothing
- * unless all of it fits in `room` bytes.
- */
-size_t live_knock_words(const char *address, char *out, size_t room);
-
-/**
- * Explicit pairing UI only. A reachability probe never asks for a code.
+ * Whether Laminar answers there, for the choice among several open ports:
+ * 1 a test host's code is open, 2 its list is full, 3 yes, 0 one from before
+ * 0.10 in a session. A host of 0.10 or 0.11 may show its old code for it.
  */
 int32_t live_knock(const char *address);
 
@@ -1752,14 +1679,11 @@ bool live_physical_keys(const struct Live *l);
 /**
  * Viewer: a key of a Mac's own keyboard (its virtual key code, modifiers
  * included) goes down or up, held on the host for as long as it is held
- * here; another down while held is the key repeating (Space and Escape were 0 ms taps that games never saw). 1 when sent, 0
+ * here; another down while held is the key repeating. 1 when sent, 0
  * when the host can't take physical keys (the caller types text instead)
  * or the key has no usage, so nothing was sent.
  */
-int32_t live_mac_key(struct Live *l,
-                     uint16_t key,
-                     bool down,
-                     uint16_t modifiers);
+int32_t live_mac_key(struct Live *l, uint16_t key, bool down, uint16_t modifiers);
 
 /**
  * Viewer: a hardware keyboard key by its USB usage (as iPadOS and
@@ -1931,14 +1855,6 @@ size_t live_history_refresh(struct History *h);
  * Session `i`, oldest first. False past the last.
  */
 bool live_history_session(const struct History *h, size_t i, struct HistorySession *out);
-
-/**
- * Connection `n` of session `i`. False past the last.
- */
-bool live_history_connection(const struct History *h,
-                             size_t i,
-                             size_t n,
-                             struct HistoryConnection *out);
 
 /**
  * What session `i` ran on and what changed, as JSON (`Session::about`).
@@ -2202,9 +2118,10 @@ int32_t dictation_setup(const char *dir,
 /**
  * Host: offer dictation to each viewer that connects while `dictation_setup`
  * says it is on and ready. Call once, before the first open. `library` is the
- * folder with transcribe.cpp, or NULL for the one packed with the host. The
- * model loads when someone first dictates. It is gone when the session ends, or
- * 5 minutes after its last use.
+ * folder with transcribe.cpp, or NULL for the one packed with the host. On
+ * Windows, where none is packed, `dictation_setup` brings it. The model loads
+ * when someone first dictates. It is gone when the session ends, or 5 minutes
+ * after its last use.
  */
 int32_t live_recognizer(struct Live *l, const char *library);
 
@@ -2269,12 +2186,6 @@ struct ShareClient *live_share_dial(const char *path, void *ctx, void (*on_statu
  * Send a command (JSON). 1 when sent.
  */
 int32_t live_share_send(struct ShareClient *c, const char *command);
-
-/**
- * The running engine's fresh pairing code into `out` (9 bytes or more),
- * and its seconds left. 1 on success; otherwise the reason is printed.
- */
-int32_t live_share_pair_code(char *out, size_t size, uint32_t *seconds);
 
 /**
  * Types `code` for the new device that shows it (`--pair CODE [NUMBER]`;

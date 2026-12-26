@@ -24,4 +24,4 @@ Above all: connecting without pairing, reading or changing a session from outsid
 
 ## Which versions
 
-Laminar is young and has no numbered releases yet. Fixes go into `main`.
+Laminar is young. Fixes go into `main` and the next release, and only the newest release gets them.

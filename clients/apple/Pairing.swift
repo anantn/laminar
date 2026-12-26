@@ -324,9 +324,7 @@ extension View {
   }
 }
 
-/// Pairing with one computer: this device shows a code to type there. The
-/// computer's own 8 digits are still taken here, for a computer that is too
-/// old for the new way.
+/// Pairing with one computer: this device shows a code to type there.
 struct PairSheet: View {
   let computer: Computer
   @ObservedObject var link: Link
@@ -334,20 +332,14 @@ struct PairSheet: View {
   let submit: (String) -> Void
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var still
-  @State var code = ""
   @State var until: Date?
-  /// The computer shows the code and it is typed here.
-  @State var typing = false
   /// Codes shown so far: from the second on, the last one was typed wrong.
   @State var codes = 0
-  @State private var notice = ""
   @State private var help = false
   @State private var ssh = false
   @State private var start = Date()
   private var busy: Bool { link.status == T("Connecting…") }
   private var failed: Bool { !busy && !link.status.isEmpty }
-  /// Meeting through a rendezvous keeps its own way, with words to compare.
-  private var old: Bool { typing || !computer.rendezvous.isEmpty }
 
   private func ask() {
     codes = 0
@@ -355,23 +347,9 @@ struct PairSheet: View {
     link.status = ""
     if !computer.address.isEmpty { submit(newCode) }
   }
-  private func type() {
-    if busy { link.disconnect() }
-    link.status = ""
-    until = nil
-    typing = true
-    Task { await request() }
-  }
   private func close() {
     if busy { link.disconnect() }
     dismiss()
-  }
-  private func request() async {
-    #if !UI_TEST
-    notice = T("Requesting a code…")
-    notice = await computer.requestCode()
-    if notice.isEmpty { until = Date().addingTimeInterval(120) }
-    #endif
   }
   var body: some View {
     VStack(spacing: 14) {
@@ -384,7 +362,7 @@ struct PairSheet: View {
         Text(T("Connecting…")).foregroundStyle(.secondary)
       } else {
         FlowMark(state: busy ? .connecting : .ready, height: 36).padding(.top, 4)
-        if old { typed } else { shown }
+        shown
         buttons
       }
     }.multilineTextAlignment(.center).padding(20)
@@ -408,10 +386,7 @@ struct PairSheet: View {
         #if FIXTURE
         if let preview = argument("--computers-preview") {
           switch preview {
-          case "pair-typed": (typing, code, until) = (true, "04827", Date().addingTimeInterval(95))
-          case "pair-wrong": (typing, link.status) = (true, Link.unreached)
           case "pair-late": link.status = T("Nobody typed the code on the computer in time.")
-          case "pair-words": (typing, link.status, link.comparison) = (true, T("Connecting…"), "maple river candle")
           default:
             link.shownCode = "4827"
             if preview == "pair-again" { codes = 1 }
@@ -421,7 +396,7 @@ struct PairSheet: View {
         }
         #endif
         #endif
-        if old { await request() } else { ask() }
+        ask()
         #endif
       }
       .onChange(of: link.shownCode) {
@@ -429,8 +404,6 @@ struct PairSheet: View {
         codes += 1
         until = Date().addingTimeInterval(180)
       }
-      // Too old to ask for a code: it shows its own.
-      .onChange(of: link.status) { if !old && link.pairingEnded == 1 && failed { type() } }
   }
 
   @ViewBuilder private var shown: some View {
@@ -450,40 +423,19 @@ struct PairSheet: View {
       Group { if let until, link.shownCode != nil { Expiry(until: until) } else { Text(" ") } }.font(.callout)
     }
   }
-  @ViewBuilder private var typed: some View {
-    VStack(spacing: 4) {
-      Text(T("Pair with \(computer.title)")).font(.title3.weight(.semibold)).lineLimit(2)
-      Text(T("Type the code shown in Laminar on \(computer.title).")).foregroundStyle(.secondary)
-    }
-    CodeBoxes(code: $code, length: 8, failed: failed) { if !computer.address.isEmpty { submit($0) } }
-      .disabled(busy).onChange(of: code) { if failed && !code.isEmpty { link.status = "" } }
-      .padding(.vertical, 4)
-    Group {
-      if busy {
-        Text(computer.rendezvous.isEmpty || link.comparison.isEmpty ? T("Connecting…") : T("Approve on \(computer.title) only if it shows: \(link.comparison)"))
-          .foregroundStyle(.secondary)
-      } else if failed {
-        Text(link.status == Link.unreached
-          ? T("That code didn’t work. Check it, or get a new one on \(computer.title).") : link.status)
-          .foregroundStyle(Color.lostText)
-      } else if let until { Expiry(until: until) }
-      else if !notice.isEmpty { Text(notice).foregroundStyle(.secondary) }
-      else { Text(" ") }
-    }.font(.callout)
-  }
   @ViewBuilder private var buttons: some View {
     #if os(macOS)
     HStack {
-      HelpLink { help = true }.popover(isPresented: $help) { helpText }.help(T("Where’s the code?"))
+      HelpLink { help = true }.popover(isPresented: $help) { helpText }.help(T("Nothing there?"))
       if computer.address.isEmpty { Button(T("Add by address…"), action: address) }
-      else if !old { overSSH }
+      else { overSSH }
       Spacer()
       Button(T("Cancel"), action: close).keyboardShortcut(.cancelAction)
     }.padding(.top, 8)
     #else
     HStack(spacing: 20) {
-      if old { Button(T("Add by address"), action: address) } else { overSSH }
-      Button(old ? T("Where’s the code?") : T("Nothing there?")) { help = true }.popover(isPresented: $help) { helpText }
+      overSSH
+      Button(T("Nothing there?")) { help = true }.popover(isPresented: $help) { helpText }
     }.buttonStyle(.borderless).font(.callout)
     #endif
   }
@@ -492,9 +444,7 @@ struct PairSheet: View {
       .popover(isPresented: $ssh) { OverSSHView(code: link.shownCode ?? "") }
   }
   private var helpText: some View {
-    Text(old
-      ? T("In Laminar on that computer. On Linux, in the terminal it runs in, or its log. A code lasts two minutes; pair again for a new one.")
-      : T("Open Laminar on that computer. Nobody there? A phone that’s already paired can let this device in: Add computer, then Pair with your phone."))
+    Text(T("Open Laminar on that computer. Nobody there? A phone that’s already paired can let this device in: Add computer, then Pair with your phone."))
       .frame(width: 260).padding().presentationCompactAdaptation(.popover)
   }
 }

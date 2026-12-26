@@ -21,37 +21,67 @@ struct File {
     name: &'static str,
     size: u64,
     sha256: &'static str,
+    /// An archive: only what is in it stays, in this folder, which is of no use
+    /// without the file named second.
+    folder: Option<(&'static str, &'static str)>,
+    /// Where it comes from, if not from the others' place.
+    url: Option<&'static str>,
 }
 struct Source<'a> {
     url: &'a str,
     files: &'a [File],
 }
+/// transcribe.cpp 0.6.0 for Windows with its licences, as `tools/speech.sh` packs it.
+/// The installer goes without it: 57 MB that only a PC with dictation needs.
+#[cfg(any(windows, test))]
+const LIBRARY: File = File {
+    name: "transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz",
+    size: 18_044_508,
+    sha256: "d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f",
+    folder: Some(("speech-0.6.0", "transcribe.dll")), // PACKED and LIBRARY in recognize.rs
+    url: Some("https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/"),
+};
 // NVIDIA's parakeet-unified-en-0.6b, converted by the authors of
 // transcribe.cpp and pinned to one revision. The licence and notice come with it.
 const PARAKEET: Source = Source {
     url: "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/843b1b175ace04f5a89d379c79e2518c0d065b25/",
-    files: &[
-        File {
-            name: "LICENSE",
-            size: 10_597,
-            sha256: "99d771ff4869fcddca4907a360e04d4c0a4627dcdc0d74f6618acabe64da5e75",
-        },
-        File {
-            name: "NOTICE",
-            size: 472,
-            sha256: "7ba185c5fee7bce29bf44ced41a7baa5bdd4393a6f394cd1d11bada44956b3a2",
-        },
-        File {
-            name: "parakeet-unified-en-0.6b-Q5_K_M.gguf",
-            size: 540_795_264,
-            sha256: "f9def6f9b4e83ab7d006df3e1b676dfa1f973a3b6da232a9c99fcaa66bcd2836",
-        },
-    ],
+    files: &[LICENCE, NOTICE, MODEL],
 };
+/// The same with the library first, for a host that has none beside it.
+#[cfg(windows)]
+const BOTH: Source = Source { url: PARAKEET.url, files: &[LIBRARY, LICENCE, NOTICE, MODEL] };
+const LICENCE: File = File {
+    name: "LICENSE",
+    size: 10_597,
+    sha256: "99d771ff4869fcddca4907a360e04d4c0a4627dcdc0d74f6618acabe64da5e75",
+    folder: None,
+    url: None,
+};
+const NOTICE: File = File {
+    name: "NOTICE",
+    size: 472,
+    sha256: "7ba185c5fee7bce29bf44ced41a7baa5bdd4393a6f394cd1d11bada44956b3a2",
+    folder: None,
+    url: None,
+};
+const MODEL: File = File {
+    name: "parakeet-unified-en-0.6b-Q5_K_M.gguf",
+    size: 540_795_264,
+    sha256: "f9def6f9b4e83ab7d006df3e1b676dfa1f973a3b6da232a9c99fcaa66bcd2836",
+    folder: None,
+    url: None,
+};
+/// What this computer needs.
+fn needed() -> &'static Source<'static> {
+    #[cfg(windows)]
+    if !super::recognize::beside() {
+        return &BOTH;
+    }
+    &PARAKEET
+}
 /// The model's file, if dictation is on and it is all here.
 pub(super) fn ready(dir: &Path) -> Option<PathBuf> {
-    let model = PARAKEET.files.last()?;
-    (dir.join(ON).exists() && PARAKEET.complete(dir)).then(|| dir.join(model.name))
+    (dir.join(ON).exists() && needed().complete(dir)).then(|| dir.join(MODEL.name))
 }
 /// Exists while dictation is turned on.
 pub(super) const ON: &str = "on";
@@ -75,6 +105,9 @@ impl Source<'_> {
     }
     /// Only checked files get their final name, so the size is enough here.
     fn has(&self, dir: &Path, f: &File) -> bool {
+        if let Some((folder, library)) = f.folder {
+            return dir.join(folder).join(library).exists();
+        }
         fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.size)
     }
     fn complete(&self, dir: &Path) -> bool {
@@ -103,7 +136,7 @@ impl Source<'_> {
                     fs::remove_file(&part)?;
                 }
                 if have != f.size {
-                    curl(&format!("{}{}", self.url, f.name), &part, stop)?;
+                    curl(&format!("{}{}", f.url.unwrap_or(self.url), f.name), &part, stop)?;
                     // curl calls a missing file a success when it resumes.
                     ensure!(part.exists(), crate::listed!("The download failed. Try again."));
                 }
@@ -113,13 +146,53 @@ impl Source<'_> {
                 fs::remove_file(&part)?;
                 ensure!(again, crate::listed!("The download was damaged. Try again."));
             }
-            fs::rename(&part, dir.join(f.name))?;
+            match f.folder {
+                None => fs::rename(&part, dir.join(f.name))?,
+                Some((folder, _)) => {
+                    unpack(dir, &part, folder)?;
+                    fs::remove_file(&part)?;
+                }
+            }
         }
         Ok(())
     }
 }
 fn part(dir: &Path, f: &File) -> PathBuf {
     dir.join(format!("{}.part", f.name))
+}
+/// The checked archive's files in this folder of `dir`, which is there only once
+/// all of them are. Windows 10 and later have tar, as macOS and Linux do.
+fn unpack(dir: &Path, archive: &Path, folder: &str) -> Result<()> {
+    let to = dir.join(folder);
+    let new = to.with_extension("new");
+    clear(&new)?;
+    fs::create_dir_all(&new)?;
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").context("SystemRoot")?;
+        let mut c = Command::new(Path::new(&root).join("System32\\tar.exe"));
+        c.creation_flags(0x0800_0000); // no console window
+        c
+    };
+    #[cfg(not(windows))]
+    let mut command = Command::new("tar");
+    // Names only: Windows' tar may not read a path with letters of another script.
+    let name = |p: &Path| p.file_name().map(|n| n.to_owned()).unwrap_or_default();
+    command.current_dir(dir).arg("-xzf").arg(name(archive)).arg("-C").arg(name(&new));
+    // The names in there start with a folder of their own.
+    command.args(["--strip-components", "1"]);
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let done = command.status()?;
+    ensure!(done.success(), crate::listed!("The model couldn’t be saved. Check that there is enough disk space."));
+    clear(&to)?; // one that lost its library
+    Ok(fs::rename(&new, to)?)
+}
+fn clear(folder: &Path) -> Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 fn checksum(path: &Path, stop: &AtomicBool) -> Result<String> {
     use std::io::Read;
@@ -263,7 +336,19 @@ fn setup(source: &'static Source, dir: &Path, action: i32) -> Result<(i32, u64, 
             gone(dir.join(ON))?;
             if action == 3 {
                 for f in source.files {
-                    gone(dir.join(f.name))?;
+                    match f.folder {
+                        // Whole or not at all: Windows refuses while it is in use.
+                        Some((folder, _)) => {
+                            let folder = dir.join(folder);
+                            let gone = folder.with_extension("new");
+                            clear(&gone)?;
+                            if folder.exists() {
+                                fs::rename(folder, &gone)?;
+                                clear(&gone)?;
+                            }
+                        }
+                        None => gone(dir.join(f.name))?,
+                    }
                     gone(part(dir, f))?;
                 }
             }
@@ -308,11 +393,11 @@ pub(super) fn command(word: Option<&str>) -> Result<()> {
         Some(_) => bail!("--dictation [on | off | remove]"),
     };
     let dir = home()?;
-    let mut now = setup(&PARAKEET, &dir, action)?;
+    let mut now = setup(needed(), &dir, action)?;
     while action == 1 && now.0 == DOWNLOADING {
-        eprint!("\r{} of {} MB ", now.1 / 1_000_000, PARAKEET.total() / 1_000_000);
+        eprint!("\r{} of {} MB ", now.1 / 1_000_000, needed().total() / 1_000_000);
         thread::sleep(Duration::from_millis(500));
-        now = setup(&PARAKEET, &dir, 0)?;
+        now = setup(needed(), &dir, 0)?;
     }
     match now.0 {
         OFF => println!("Dictation is off."),
@@ -349,8 +434,8 @@ pub(super) unsafe extern "C" fn dictation_setup(
             false => PathBuf::from(unsafe { CStr::from_ptr(dir) }.to_str()?),
         };
         ensure!(dir.is_absolute(), "model directory");
-        let (state, have, why) = setup(&PARAKEET, &dir, action)?;
-        *out = DictationModel { have, total: PARAKEET.total(), why: [0; 256] };
+        let (state, have, why) = setup(needed(), &dir, action)?;
+        *out = DictationModel { have, total: needed().total(), why: [0; 256] };
         let mut n = why.len().min(255);
         while !why.is_char_boundary(n) {
             n -= 1;
@@ -364,7 +449,7 @@ pub(super) unsafe extern "C" fn dictation_setup(
 #[cfg(test)]
 pub(super) fn pretend(dir: &Path) {
     fs::write(dir.join(ON), "").unwrap();
-    for f in PARAKEET.files {
+    for f in needed().files {
         fs::File::create(dir.join(f.name)).unwrap().set_len(f.size).unwrap();
     }
 }
@@ -391,7 +476,7 @@ mod tests {
         let dir = home.path().join("dictation");
         let body = vec![7u8; 300_000];
         let sha: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
-        let files = vec![File { name: "model", size: 300_000, sha256: sha.leak() }];
+        let files = vec![File { name: "model", size: 300_000, sha256: sha.leak(), folder: None, url: None }];
         let url = format!("file://{}/", server.path().display());
         let source: &'static Source =
             Box::leak(Box::new(Source { url: url.leak(), files: files.leak() }));
@@ -421,6 +506,47 @@ mod tests {
         assert_eq!(setup(source, &dir, 1)?.0, READY);
         assert_eq!(setup(source, &dir, 3)?, (OFF, 0, String::new()));
         assert_eq!(fs::read_dir(&dir)?.count(), 0);
+
+        // An archive is here once all of it is unpacked, and goes as a whole.
+        fs::create_dir_all(server.path().join("made/licenses"))?;
+        fs::write(server.path().join("made/library"), "code")?;
+        fs::write(server.path().join("made/licenses/MIT"), "words")?;
+        let mut tar = Command::new("tar");
+        tar.arg("-czf").arg(server.path().join("lib.tar.gz")).arg("-C").arg(server.path()).arg("made");
+        ensure!(tar.status()?.success());
+        let body = fs::read(server.path().join("lib.tar.gz"))?;
+        let sha: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
+        let size = body.len() as u64;
+        let archive = File { name: "lib.tar.gz", size, sha256: sha.leak(), folder: Some(("lib-1.0", "library")), url: Some(source.url) };
+        let source: &'static Source =
+            Box::leak(Box::new(Source { url: "file:///nowhere/", files: vec![archive].leak() }));
+        fs::create_dir_all(dir.join("lib-1.new"))?; // cut off while it unpacked
+        fs::write(dir.join("lib-1.new/library"), "co")?;
+        setup(source, &dir, 1)?;
+        assert_eq!(wait(source, &dir), (READY, size, String::new()));
+        assert_eq!(fs::read(dir.join("lib-1.0/library"))?, b"code");
+        assert_eq!(fs::read(dir.join("lib-1.0/licenses/MIT"))?, b"words");
+        assert_eq!(fs::read_dir(&dir)?.count(), 2, "the switch and the folder, no archive");
+        // Without its library the folder counts for nothing, and all of it comes again.
+        fs::remove_file(dir.join("lib-1.0/library"))?;
+        assert_eq!(setup(source, &dir, 0)?, (DOWNLOADING, 0, String::new()));
+        setup(source, &dir, 1)?;
+        assert_eq!(wait(source, &dir), (READY, size, String::new()));
+        assert_eq!(fs::read(dir.join("lib-1.0/library"))?, b"code");
+        // Removing takes along what an earlier try left, with the folder or without.
+        fs::create_dir_all(dir.join("lib-1.new/licenses"))?;
+        assert_eq!(setup(source, &dir, 3)?, (OFF, 0, String::new()));
+        assert_eq!(fs::read_dir(&dir)?.count(), 0);
+        fs::create_dir_all(dir.join("lib-1.new/licenses"))?;
+        assert_eq!(setup(source, &dir, 3)?, (OFF, 0, String::new()));
+        assert_eq!(fs::read_dir(&dir)?.count(), 0);
         Ok(())
+    }
+    /// A host brings the same library that others are packed with.
+    #[test]
+    fn the_library_is_the_one_that_other_builds_pack() {
+        let packs = include_str!("../../../tools/speech.sh");
+        assert!(packs.contains(&format!("name=windows-x86_64-cpu-vulkan sum={}", LIBRARY.sha256)));
+        assert_eq!(LIBRARY.folder, Some(("speech-0.6.0", "transcribe.dll")));
     }
 }

@@ -2,7 +2,7 @@
 # The computer's own screen after a viewer of another size, on a private X server with one
 # and with two monitors: its mode and rate have to be as before, also when the host is
 # told to end while it waits for a viewer to come back. And a host that only shows leaves the keys
-# of the person at the computer alone. Loopback only, about two minutes.
+# of the person at the computer alone. Loopback only, about six minutes.
 #   linux-screen-back.sh HOST TESTS   (the host, and laminar-live's test program for screen_viewer)
 # Needs Xorg with its dummy driver, xrandr, cvt, xdotool and python3-xlib, such as in a container of debian:13.
 set -uo pipefail
@@ -10,6 +10,8 @@ host=$(realpath "$1") view=$(realpath "$2") work=$(mktemp -d) pids=() failed=0
 export HOME=$work XDG_RUNTIME_DIR=$work LAMINAR_NO_HARDWARE=1 LAMINAR_TRIAL=1 DISPLAY=:97
 trap 'kill "${pids[@]}" 2>/dev/null; wait; rm -rf "$work"' EXIT
 cd "$work"
+# An xrandr that refuses the rate of 75 while there is a file `refuse`, and gives no answer once if there is a file `mute`.
+mkdir bin; printf '#!/bin/sh\n[ -e "%s/refuse" ] && case "$*" in *75*) exit 1;; esac\n[ "$*" = --current ] && rm "%s/mute" 2>/dev/null && exit 1\nexec %s "$@"\n' "$work" "$work" "$(command -v xrandr)" >bin/xrandr; chmod +x bin/xrandr; PATH=$work/bin:$PATH
 cat >xorg.conf <<'T'
 Section "Device"
   Identifier "D"
@@ -88,5 +90,14 @@ look 5 1; wait $v # the host ends such a session, and every viewer dials again l
 grep -aq 'TRIAL first picture' view.log && echo "ok: the viewer sees it" || { echo "WRONG: the viewer sees nothing"; failed=1; }
 grep -aq "Can't write" host.log && echo "ok: it says why" || { echo "WRONG: it doesn't say why"; failed=1; }
 stop
+echo "7. The screen refuses its own rate once, and somebody sets another size after that"
+rm -rf "$work"/.laminar/*.screen*; xrandr --output DUMMY0 --mode 1280x1024 --rate 75; sleep 1
+touch refuse; start; look 5; wait $v; sleep 33; same "refused" "$(shown)" "DUMMY0 1280x1024+0+0 85.02 Hz"
+rm refuse; look 5; wait $v; sleep 33; same "after the next viewer" "$(shown)" "$one"
+touch refuse; look 5; wait $v; sleep 33; stop; rm refuse; start; same "refused, and then the host started again" "$(shown)" "$one"
+touch refuse; look 5; wait $v; sleep 33; stop; rm refuse; touch mute; start; same "refused, and at the next start xrandr gives no answer once" "$(shown)" "$one"
+[ -e mute ] && { echo "WRONG: nobody asked"; failed=1; }
+touch refuse; look 5; wait $v; sleep 33; rm refuse; xrandr --output DUMMY0 --mode 1024x768 --rate 60
+look 5; wait $v; sleep 33; same "set by hand meanwhile" "$(shown)" "DUMMY0 1024x768+0+0 60.00 Hz"; stop
 [ $failed = 0 ] || sed '/^Pair /d' host.log
 exit $failed

@@ -18,7 +18,6 @@ windows = "_WIN32"
 "target_vendor = apple" = "__APPLE__"
 
 [export.rename]
-"Why" = "HistoryWhy"
 "Column" = "HistoryColumn"
 "Reported" = "HistoryReport"
 "Ring" = "RingState"

@@ -31,4 +31,4 @@ case ${LINUX_APP:-pattern} in
   *) exit 1 ;;
 esac
 children+=($!)
-HOME="$(mktemp -d "$XDG_RUNTIME_DIR/host.XXXXXX")" target/linux/laminar "$DISPLAY" "$LINUX_ADDR" --pair --once
+HOME="$(mktemp -d "$XDG_RUNTIME_DIR/host.XXXXXX")" target/linux/laminar "$DISPLAY" "$LINUX_ADDR" --pair --pair-auto --once

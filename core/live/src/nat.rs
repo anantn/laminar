@@ -117,13 +117,6 @@ pub(crate) fn is_cut(port: u16) -> bool {
     let g = PORTS.lock().unwrap().get(&port).copied();
     g.is_some_and(|g| CUT.lock().unwrap().contains(&g))
 }
-/// The network a group's sockets were on is gone, as when a phone leaves
-/// Wi-Fi: nothing they send gets out, though they may still hear.
-#[allow(dead_code)] // kept for tests of a one-way loss
-pub(crate) fn strand(g: u32) {
-    STRANDED.lock().unwrap().push(g);
-}
-static STRANDED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// A poor link for a group: `loss` of sent datagrams dropped at random,
 /// and at most `bps` bits a second, the rest dropped (a policer).
 struct Impair {
@@ -143,10 +136,6 @@ pub(crate) fn dropped(local: Option<SocketAddr>, other: SocketAddr, len: usize) 
         return true;
     }
     let ports = PORTS.lock().unwrap();
-    let own = local.and_then(|l| ports.get(&l.port()));
-    if own.is_some_and(|g| STRANDED.lock().unwrap().contains(g)) {
-        return true;
-    }
     let g = local.and_then(|l| ports.get(&l.port()).copied()).or_else(|| ports.get(&other.port()).copied());
     drop(ports);
     let Some(g) = g else { return false };

@@ -4,6 +4,16 @@ It sends recorded screens through the real engine and a simulated network, and c
 
 It is for work on the engine. For "did my change make anything worse", the [performance check](../tests/perf/README.md) is quicker and needs no recording. What neither sees: capture, the graphics card's time, a real radio, drawing on a real screen.
 
+## Record a scene
+
+A script plays the scene in Chromium. It needs Node, FFmpeg, and up to a few GB for each scene:
+
+```sh
+cargo build --release -p laminar-trace
+(cd tests/scenes && npm ci && npx playwright install chromium)
+node tests/scenes/record.mjs typing --size 1280x800@1 --out corpus/typing
+```
+
 ## One run
 
 ```sh
@@ -12,7 +22,7 @@ cargo run --release -p laminar-harness --bin laminar-harness -- run \
   --duration-ms 10000 --no-video --out out/typing
 ```
 
-The [README](../README.md#test-your-change) says how to record `corpus/typing` first. `--out` must be a new folder. `report.html` in it shows the pictures side by side, with the numbers over time. `report.json` has the numbers. `matrix` takes several engines, sources, profiles and seeds, separated by commas, `compare` shows the difference between two results, and `render` makes the page again.
+`--out` must be a new folder. `report.html` in it shows the pictures side by side, with the numbers over time. `report.json` has the numbers. `matrix` takes several engines, sources, profiles and seeds, separated by commas, `compare` shows the difference between two results, and `render` makes the page again.
 
 **On Linux and Windows** the harness has no video encoder. The engine then sends its exact squares only, and the run says so at its start. For the whole engine use a Mac, or the performance check, which brings its own encoder on Linux.
 
@@ -36,7 +46,7 @@ The [README](../README.md#test-your-change) says how to record `corpus/typing` f
 
 A profile in [tests/profiles](../tests/profiles) describes both directions: rate, delay, loss at random or in bursts, the length of the queue, pauses, a change of path, another connection on the same link, packets out of order or twice. [profile.rs](../tests/harness/src/profile.rs) has every field. The seed decides where chance falls. Each packet counts with its headers.
 
-The numbers in the profiles are chosen to be hard in one way each. They aren't measurements of a network, unless the file says so. `lte-tmobile` and `lte-verizon` need public recordings of mobile networks first: `python3 tests/harness/cellular.py` fetches them.
+The numbers in the profiles are chosen to be hard in one way each. They aren't measurements of a network, unless the file says so.
 
 ## What it measures
 

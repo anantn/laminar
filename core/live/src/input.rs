@@ -516,7 +516,8 @@ fn released(a: Action) -> Option<What> {
 }
 /// Host: gives every click a length, and a press whose release comes too soon
 /// after it (a quick tap, or both in one packet). Only releases wait, and never
-/// past a press or a scroll that comes after them. The same key again that soon has to be seen up in between,
+/// past a press or a scroll that comes after them.
+/// The same key again that soon has to be seen up in between,
 /// or two presses are one: it waits for that, and all after it to keep the order.
 #[derive(Default)]
 pub struct Presses {

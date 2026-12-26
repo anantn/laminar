@@ -10,7 +10,7 @@
     tools/texts.py --not-shown TEXT    it is for a log or a test: keep it off the list
 
 The English text itself is the key. texts/list.json has each of them once, with the apps
-that show it. Nobody edits that file by hand.
+that show it. Run tools/texts.py to regenerate it.
 texts/notes.json is kept by hand: a note for translators where a text is unclear by
 itself, and what looks like a text but isn't shown to anybody.
 

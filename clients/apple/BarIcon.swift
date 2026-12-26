@@ -7,8 +7,6 @@ import SwiftUI
 struct BarIcon: View {
   let name: String
 
-  static func image(_ name: String) -> BarIcon { BarIcon(name: name) }
-
   var body: some View {
     Canvas { context, size in
       let k = min(size.width, size.height) / 20
@@ -24,44 +22,9 @@ struct BarIcon: View {
     }
     .accessibilityHidden(true)
   }
-  // Kept so callers written for the image still read the same.
-  func resizable() -> BarIcon { self }
-
   /// The icon's parts: a path and its stroke width, 0 for a filled part.
   static func parts(_ name: String) -> [(Path, CGFloat)] {
     switch name {
-    case "mic":
-      return [
-        (Path { p in
-          p.addRoundedRect(in: CGRect(x: 7.2, y: 2.4, width: 5.6, height: 9.6), cornerSize: CGSize(width: 2.8, height: 2.8))
-        }, 1.7),
-        (Path { p in
-          p.move(to: CGPoint(x: 4.4, y: 9.4))
-          p.addCurve(to: CGPoint(x: 10, y: 15), control1: CGPoint(x: 4.4, y: 12.493), control2: CGPoint(x: 6.907, y: 15))
-          p.addCurve(to: CGPoint(x: 15.6, y: 9.4), control1: CGPoint(x: 13.093, y: 15), control2: CGPoint(x: 15.6, y: 12.493))
-          p.move(to: CGPoint(x: 10, y: 15))
-          p.addLine(to: CGPoint(x: 10, y: 17.8))
-          p.move(to: CGPoint(x: 7.2, y: 17.8))
-          p.addLine(to: CGPoint(x: 12.8, y: 17.8))
-        }, 1.7),
-      ]
-    case "mic.slash":
-      return [
-        (Path { p in
-          p.addRoundedRect(in: CGRect(x: 7.2, y: 2.4, width: 5.6, height: 9.6), cornerSize: CGSize(width: 2.8, height: 2.8))
-        }, 1.7),
-        (Path { p in
-          p.move(to: CGPoint(x: 4.4, y: 9.4))
-          p.addCurve(to: CGPoint(x: 10, y: 15), control1: CGPoint(x: 4.4, y: 12.493), control2: CGPoint(x: 6.907, y: 15))
-          p.addCurve(to: CGPoint(x: 15.6, y: 9.4), control1: CGPoint(x: 13.093, y: 15), control2: CGPoint(x: 15.6, y: 12.493))
-          p.move(to: CGPoint(x: 10, y: 15))
-          p.addLine(to: CGPoint(x: 10, y: 17.8))
-          p.move(to: CGPoint(x: 7.2, y: 17.8))
-          p.addLine(to: CGPoint(x: 12.8, y: 17.8))
-          p.move(to: CGPoint(x: 3.6, y: 2.6))
-          p.addLine(to: CGPoint(x: 16.4, y: 17.4))
-        }, 1.7),
-      ]
     case "dictate":
       return [
         (Path { p in
@@ -86,25 +49,6 @@ struct BarIcon: View {
           p.addLine(to: CGPoint(x: 10, y: 11.2))
           p.move(to: CGPoint(x: 13, y: 8))
           p.addLine(to: CGPoint(x: 13, y: 9.8))
-        }, 1.7),
-      ]
-    case "waveform":
-      return [
-        (Path { p in
-          p.move(to: CGPoint(x: 2.5, y: 8.5))
-          p.addLine(to: CGPoint(x: 2.5, y: 11.5))
-          p.move(to: CGPoint(x: 5, y: 6))
-          p.addLine(to: CGPoint(x: 5, y: 14))
-          p.move(to: CGPoint(x: 7.5, y: 3.5))
-          p.addLine(to: CGPoint(x: 7.5, y: 16.5))
-          p.move(to: CGPoint(x: 10, y: 6.5))
-          p.addLine(to: CGPoint(x: 10, y: 13.5))
-          p.move(to: CGPoint(x: 12.5, y: 4.5))
-          p.addLine(to: CGPoint(x: 12.5, y: 15.5))
-          p.move(to: CGPoint(x: 15, y: 7))
-          p.addLine(to: CGPoint(x: 15, y: 13))
-          p.move(to: CGPoint(x: 17.5, y: 9))
-          p.addLine(to: CGPoint(x: 17.5, y: 11))
         }, 1.7),
       ]
     case "keyboard":
@@ -151,21 +95,6 @@ struct BarIcon: View {
         }, 0),
         (Path { p in
           p.addEllipse(in: CGRect(x: 13.9, y: 8.4, width: 3.2, height: 3.2))
-        }, 0),
-      ]
-    case "flag":
-      return [
-        (Path { p in
-          p.move(to: CGPoint(x: 5, y: 18))
-          p.addLine(to: CGPoint(x: 5, y: 2.8))
-        }, 1.7),
-        (Path { p in
-          p.move(to: CGPoint(x: 5.6, y: 3))
-          p.addLine(to: CGPoint(x: 14.8, y: 3))
-          p.addLine(to: CGPoint(x: 12.4, y: 6.6))
-          p.addLine(to: CGPoint(x: 14.8, y: 10.2))
-          p.addLine(to: CGPoint(x: 5.6, y: 10.2))
-          p.closeSubpath()
         }, 0),
       ]
     case "hand":
@@ -318,24 +247,6 @@ struct BarIcon: View {
           p.addLine(to: CGPoint(x: 15, y: 15))
           p.move(to: CGPoint(x: 15, y: 5))
           p.addLine(to: CGPoint(x: 5, y: 15))
-        }, 1.7),
-      ]
-    case "mic.fill":
-      return [
-        (Path { p in
-          p.addRoundedRect(in: CGRect(x: 7, y: 2.2, width: 6, height: 10), cornerSize: CGSize(width: 3, height: 3))
-        }, 1.7),
-        (Path { p in
-          p.addRoundedRect(in: CGRect(x: 7, y: 2.2, width: 6, height: 10), cornerSize: CGSize(width: 3, height: 3))
-        }, 1.7),
-        (Path { p in
-          p.move(to: CGPoint(x: 4.4, y: 9.4))
-          p.addCurve(to: CGPoint(x: 10, y: 15), control1: CGPoint(x: 4.4, y: 12.493), control2: CGPoint(x: 6.907, y: 15))
-          p.addCurve(to: CGPoint(x: 15.6, y: 9.4), control1: CGPoint(x: 13.093, y: 15), control2: CGPoint(x: 15.6, y: 12.493))
-          p.move(to: CGPoint(x: 10, y: 15))
-          p.addLine(to: CGPoint(x: 10, y: 17.8))
-          p.move(to: CGPoint(x: 7.2, y: 17.8))
-          p.addLine(to: CGPoint(x: 12.8, y: 17.8))
         }, 1.7),
       ]
     case "keyboard.down":
@@ -791,12 +702,13 @@ enum RingSpot: String, CaseIterable {
 /// More's rows on every viewer, in order (icons.json "panel"). A viewer
 /// shows the ones whose `on` lists it, when it can do them now.
 enum PanelItem: String, CaseIterable {
-  case fullScreen, lockMouse, ctrlCommand, keyboard, keys, fit, bringHere, bandwidth, screen, sound, microphone, paste, sendFiles, sendKey, editBar, end
+  case fullScreen, lockMouse, ctrlCommand, commandCtrl, keyboard, keys, fit, bringHere, bandwidth, screen, sound, microphone, paste, sendFiles, sendKey, editBar, end
   var title: String {
     switch self {
     case .fullScreen: return T("Full screen")
     case .lockMouse: return T("Lock mouse")
     case .ctrlCommand: return T("Ctrl as Command")
+    case .commandCtrl: return T("Command as Ctrl")
     case .keyboard: return T("Show keyboard")
     case .keys: return T("Show keys")
     case .fit: return T("Fit")
@@ -818,6 +730,7 @@ enum PanelItem: String, CaseIterable {
     case .fullScreen: return T("Exit full screen")
     case .lockMouse: return T("Release mouse")
     case .ctrlCommand: return T("Ctrl as Control")
+    case .commandCtrl: return T("Command as Windows key")
     case .keyboard: return T("Hide keyboard")
     case .keys: return T("Hide keys")
     case .fit: return nil
@@ -839,6 +752,7 @@ enum PanelItem: String, CaseIterable {
     case .fullScreen: return "F"
     case .lockMouse: return "R"
     case .ctrlCommand: return "M"
+    case .commandCtrl: return "M"
     case .keyboard: return nil
     case .keys: return nil
     case .fit: return nil
@@ -860,6 +774,7 @@ enum PanelItem: String, CaseIterable {
     case .fullScreen: return ["mac", "windows", "linux", "web"]
     case .lockMouse: return ["mac", "windows", "linux", "web"]
     case .ctrlCommand: return ["windows", "linux", "web"]
+    case .commandCtrl: return ["mac", "iphone"]
     case .keyboard: return ["iphone", "android"]
     case .keys: return ["iphone", "android"]
     case .fit: return ["iphone", "android"]

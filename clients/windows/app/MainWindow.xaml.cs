@@ -63,6 +63,7 @@ public sealed partial class MainWindow : Window
         // A closed bar would still leave a gap.
         ShareError.RegisterPropertyChangedCallback(InfoBar.IsOpenProperty, (_, _) => ShareError.Visibility = Shown(ShareError.IsOpen));
         share = new Share(fixture is null ? null : Preview(fixture), installed: fixture is not null && Environment.GetCommandLineArgs().Contains("--screen=share-trying"));
+        if (fixture is not null && Argument("screen") == "share-more") share.Settings.Page = true;
         // This PC at the bottom, above Settings, under a line.
         Nav.FooterMenuItems.Add(new NavigationViewItemSeparator());
         Nav.FooterMenuItems.Add(thisPc);
@@ -166,7 +167,6 @@ public sealed partial class MainWindow : Window
             case "menu" when selected is not null: RowMenu(selected).ShowAt(items[selected]); break;
             case "forgotten" when selected is not null: Fail(selected, Forgotten, null); break;
             case "failed" when selected is not null: Fail(selected, "Can’t reach workshop. Check that it’s awake, that Laminar there shares on this network, and that the address is right. If it shares over Tailscale only, use its Tailscale address on a device with Tailscale.", null); break; // English
-            case "type": _ = TypeCodeAsync("workshop.invalid"); break;
             case "connecting" or "waking" or "streaming" when selected is not null:
                 sessions[selected] = new Live(null!) { State = screen == "waking" ? State.Waking : screen == "streaming" ? State.Streaming : State.Connecting };
                 Refresh(selected);
@@ -749,9 +749,6 @@ public sealed partial class MainWindow : Window
                     done?.Invoke(null);
                     done = null;
                     break;
-                case "words":
-                    Words?.Invoke(m.GetProperty("words").GetString() ?? "");
-                    break;
                 case "code":
                     Code?.Invoke(address, m.GetProperty("code").GetString() ?? "", m.GetProperty("seconds").GetInt32(), m.GetProperty("ssh").Clone());
                     break;
@@ -759,7 +756,6 @@ public sealed partial class MainWindow : Window
                     if (m.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String)
                         error = e.GetString();
                     pairAgain = m.TryGetProperty("pair", out var p) && p.ValueKind == JsonValueKind.True;
-                    showsItsOwn = m.TryGetProperty("own_code", out var own) && own.ValueKind == JsonValueKind.True;
                     break;
             }
             Refresh(address);
@@ -777,13 +773,9 @@ public sealed partial class MainWindow : Window
         Refresh(address);
     }
 
-    event Action<string>? Words;
     /// The four digits this PC shows, for whom, how many seconds they last, and
     /// the commands that type them over SSH.
     event Action<string, string, int, JsonElement>? Code;
-    /// The last session ended because that computer is too old to take a code
-    /// from here: it shows its own.
-    bool showsItsOwn;
 
     /// Core's text (laminar_live::FORGOTTEN) for a computer that has no
     /// pairing with this device.
@@ -864,13 +856,12 @@ public sealed partial class MainWindow : Window
     async Task PairAsync(string address)
     {
         if (sessions.ContainsKey(address)) { Connect(address); return; }
-        if (await ShowCodeAsync(address)) await TypeCodeAsync(address);
+        await ShowCodeAsync(address);
         selected = address;
     }
 
-    /// This PC shows four digits, and someone types them on the computer. True
-    /// if that computer is too old for them and shows its own code.
-    async Task<bool> ShowCodeAsync(string address)
+    /// This PC shows four digits, and someone types them on the computer.
+    async Task ShowCodeAsync(string address)
     {
         var note = new TextBlock { TextWrapping = TextWrapping.Wrap, Style = (Style)Application.Current.Resources["CardNote"] };
         var code = new TextBlock
@@ -889,7 +880,7 @@ public sealed partial class MainWindow : Window
         foreach (var part in new UIElement[] { note, code, left, ssh, ring, status }) panel.Children.Add(part);
         var dialog = Dialog(F($"Pair with {NameAt(address)}"), panel, "");
         dialog.DefaultButton = ContentDialogButton.None;
-        bool closed = false, own = false, again = false;
+        bool closed = false, again = false;
         var until = DateTimeOffset.Now;
         var clock = DispatcherQueue.CreateTimer();
         clock.Interval = TimeSpan.FromSeconds(1);
@@ -943,8 +934,7 @@ public sealed partial class MainWindow : Window
             Connect(address, "new", error =>
             {
                 if (closed) return;
-                own = error is not null && showsItsOwn;
-                if (error is null || own) { dialog.Hide(); return; }
+                if (error is null) { dialog.Hide(); return; }
                 busy(false);
                 note.Text = "";
                 status.Severity = InfoBarSeverity.Error;
@@ -967,75 +957,6 @@ public sealed partial class MainWindow : Window
             asking.Viewer.Stop();
             for (var i = 0; i < 100 && sessions.ContainsKey(address); i++) await Task.Delay(30);
         }
-        return own;
-    }
-
-    /// The computer shows eight digits, typed here.
-    async Task TypeCodeAsync(string address)
-    {
-        // One that shows codes on request does so now.
-        bridge.Send(new { op = "knock", address });
-        var code = new TextBox
-        {
-            PlaceholderText = "00000000",
-            MaxLength = 8,
-            FontSize = 28,
-            CharacterSpacing = 200,
-            TextAlignment = TextAlignment.Center,
-            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-            InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } },
-        };
-        var note = new TextBlock
-        {
-            Text = F($"Type the code shown in Laminar on {NameAt(address)}."),
-            TextWrapping = TextWrapping.Wrap,
-            Style = (Style)Application.Current.Resources["CardNote"],
-        };
-        var status = new InfoBar { IsClosable = false, IsOpen = false };
-        var ring = new ProgressRing { IsActive = false, Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
-        var panel = new StackPanel { Spacing = 8, MinWidth = 360 };
-        panel.Children.Add(note);
-        panel.Children.Add(code);
-        panel.Children.Add(ring);
-        panel.Children.Add(status);
-        var dialog = Dialog(F($"Pair with {NameAt(address)}"), panel, T("Pair"));
-        dialog.IsPrimaryButtonEnabled = false;
-        code.TextChanged += (_, _) =>
-            dialog.IsPrimaryButtonEnabled = code.Text.Length == 8 && code.Text.All(char.IsAsciiDigit);
-        void words(string w)
-        {
-            status.Severity = InfoBarSeverity.Informational;
-            status.Title = T("Compare these words");
-            status.Message = F($"Approve on {NameAt(address)} only if it shows: {w}");
-            status.IsOpen = true;
-        }
-        Words += words;
-        dialog.PrimaryButtonClick += async (d, args) =>
-        {
-            args.Cancel = true; // stays up until the computer answers
-            var deferral = args.GetDeferral();
-            d.IsPrimaryButtonEnabled = false;
-            code.IsEnabled = false;
-            ring.IsActive = true;
-            ring.Visibility = Visibility.Visible;
-            status.IsOpen = false;
-            var result = new TaskCompletionSource<string?>();
-            Connect(address, code.Text, err => result.TrySetResult(err));
-            var error = await result.Task;
-            ring.IsActive = false;
-            ring.Visibility = Visibility.Collapsed;
-            deferral.Complete();
-            if (error is null) { d.Hide(); return; }
-            status.Severity = InfoBarSeverity.Error;
-            status.Title = T("That code didn’t work");
-            status.Message = F($"Check it, or get a new one on {NameAt(address)}.");
-            status.IsOpen = true;
-            code.IsEnabled = true;
-            code.Text = "";
-            code.Focus(FocusState.Programmatic);
-        };
-        await dialog.ShowAsync();
-        Words -= words;
     }
 
     void OnRename(object sender, RoutedEventArgs e)
@@ -1100,12 +1021,10 @@ public sealed partial class MainWindow : Window
             status.Devices[0].LastSeen = (ulong)DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds();
             status.Devices[1].LastSeen = (ulong)DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds();
         }
-        if (screen != "share-old") status.Code = ""; // it asks for the 8 digits, which the page doesn't show
         if (screen is "share-ready" or "share-ask" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
         if (screen == "share-dictation-ready") (status.Dictation.State, status.Dictation.Have) = ("ready", status.Dictation.Total);
         if (screen == "share-dictation-failed") (status.Dictation.State, status.Dictation.Why) = ("failed", "The connection was lost."); // English
         if (screen == "share-news") status.News = [new() { By = "Sam’s iPhone", Name = "Sam’s Apple TV" }];
-        if (screen == "share-words") status.Words = "maple river candle";
         if (screen == "share-ask") status.Requests = [new() { Id = 3, Name = "Sam’s Apple TV", Address = "192.168.1.77", Via = "network" }];
         if (screen == "share-alone") (status.Addresses, status.Waiting) = ([], "tailscale"); // nobody can reach this PC yet
         // Reachable, but not at the address it kept, or not on this network.
@@ -1113,7 +1032,8 @@ public sealed partial class MainWindow : Window
         if (screen == "share-needs") // what Windows itself says on a PC with none of it
             status.Steps = Steps(false, false);
         else if (screen is not null) status.Steps = Steps(true, true); // a PC where only the microphone is left
-        return screen is "share-off" or "share-off-let-in" or "share-trying" or "share-refused" ? null! : status;
+        // A first start shares nothing yet, so it offers both ways to begin, as on the Mac.
+        return screen is "empty" or "share-off" or "share-off-let-in" or "share-trying" or "share-refused" ? null! : status;
     }
 
     static List<ShareStep> Steps(bool firewall, bool drivers) => [
@@ -1213,13 +1133,11 @@ public sealed partial class MainWindow : Window
         if (st is null) return;
         ViewerCard.Visibility = st.Viewer is null ? Visibility.Collapsed : Visibility.Visible;
         ViewerText.Text = st.Viewer is null ? "" : st.Controlling ? F($"{st.Viewer} is in control") : F($"{st.Viewer} is watching");
-        WordsCard.Visibility = st.Words.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        WordsText.Text = st.Words;
         ShowAsk(st);
-        OldCard.Visibility = Shown(st.Words.Length == 0 && st.Code.Length > 0);
         loading = true;
         AllowSwitch.IsOn = st.AllowPairing;
         AllowNote.Visibility = Shown(st.AllowPairing);
+        PageSwitch.IsOn = share.Settings.Page;
         SoundSwitch.IsOn = st.Audio;
         loading = false;
         DeviceList.Children.Clear();
@@ -1349,7 +1267,26 @@ public sealed partial class MainWindow : Window
             }
         }
         ShowNetwork(open);
+        ShowPage(share.Settings.Page ? st.Page : null);
         Lines(ReachGroup);
+    }
+
+    string pageUrl = "";
+
+    void ShowPage(BrowserPage? page)
+    {
+        PageNote.Text = page?.Note ?? "";
+        PageNote.Visibility = Shown(PageNote.Text.Length > 0);
+        var url = page?.Url ?? "";
+        PageRow.Visibility = Shown(url.Length > 0);
+        if (url != pageUrl)
+        {
+            pageUrl = url;
+            PageAddress.Content = url.Length > 0 ? Copyable(url) : null;
+        }
+        PageLink.NavigateUri = page is { Url.Length: 0, Why.Length: > 0 } && page.Link.StartsWith("https://", StringComparison.Ordinal)
+            && Uri.TryCreate(page.Link, UriKind.Absolute, out var link) ? link : null;
+        PageLink.Visibility = Shown(PageLink.NavigateUri is not null);
     }
 
     void OnReachMore(object sender, RoutedEventArgs e)
@@ -1366,7 +1303,7 @@ public sealed partial class MainWindow : Window
     {
         var loadingBefore = loading;
         loading = true;
-        var size = d.Total > 0 ? ShareDictation.Megabytes(d.Total) : "541 MB";
+        var size = d.Total > 0 ? ShareDictation.Megabytes(d.Total) : "559 MB";
         DictationSwitch.IsOn = d.State is "downloading" or "ready";
         DictationBar.Visibility = Shown(d.State == "downloading");
         DictationBar.Value = d.Total > 0 ? (double)d.Have / d.Total : 0;
@@ -1499,8 +1436,6 @@ public sealed partial class MainWindow : Window
     static string Refused => T("Sharing is still off. Turn it on again and choose Yes when Windows asks.");
 
     void OnShareDisconnect(object sender, RoutedEventArgs e) => share.Send(new { cmd = "disconnect" });
-    void OnWordsMatch(object sender, RoutedEventArgs e) => share.Send(new { cmd = "compare", approved = true });
-    void OnWordsRefuse(object sender, RoutedEventArgs e) => share.Send(new { cmd = "compare", approved = false });
     // Where viewers can reach this PC.
     void ShowNetwork(bool open)
     {
@@ -1540,6 +1475,12 @@ public sealed partial class MainWindow : Window
     void OnAllowToggled(object sender, RoutedEventArgs e)
     {
         if (!loading) share.Send(new { cmd = "allow_pairing", on = AllowSwitch.IsOn });
+    }
+
+    async void OnPageToggled(object sender, RoutedEventArgs e)
+    {
+        if (loading || PageSwitch.IsOn == share.Settings.Page) return;
+        await share.SetPage(PageSwitch.IsOn);
     }
 }
 

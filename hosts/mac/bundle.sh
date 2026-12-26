@@ -10,7 +10,7 @@ id=${APP_ID:-in.kix.laminar}.host # clients/apple/release.sh names the app that 
 if [[ ${FIXTURE:-} == 1 ]]; then
   DEST="$PWD/target/emulation/Trial.app"
 elif [[ -z ${DEST:-} ]]; then
-    echo 'Say where: DEST=/path/Name.app hosts/mac/bundle.sh, or FIXTURE=1 for the trial host' >&2
+  echo 'Say where: DEST=/path/Name.app hosts/mac/bundle.sh, or FIXTURE=1 for the trial host' >&2
   exit 2
 fi
 IDENTITY="$IDENTITY" bash hosts/mac/host.sh

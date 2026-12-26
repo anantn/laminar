@@ -22,4 +22,4 @@ class RigTests(unittest.TestCase):
         self.check_process("/Users/u/Applications/Laminar Trial.app/Contents/MacOS/laminar-host", 1)
         self.check_process("/Users/u/Applications/Laminar Host.app/Contents/MacOS/laminar-host", 0)
         self.check_process("/Users/u/Library/Developer/CoreSimulator/Devices/id/Laminar.app/Laminar", 1)
-        self.check_process("/tmp/target/release/examples/relay lte-verizon 1", 1)
+        self.check_process("/tmp/target/release/examples/relay cell-loss 1", 1)

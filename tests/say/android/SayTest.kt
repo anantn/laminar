@@ -4,7 +4,7 @@ import org.json.JSONArray
 import java.io.File
 import kotlin.system.exitProcess
 
-/** Say.kt against the cases that every app has.  */
+/** Say.kt against the cases that every app has. */
 fun main(args: Array<String>) {
     var bad = 0
     fun same(got: String, want: String, why: String) {

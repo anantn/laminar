@@ -244,49 +244,10 @@ static bool takeRemovals(Settings &s, bool idle) {
   sh.list(s, who);
   return true;
 }
-// Open the actual console. Redirecting stdout or stderr must never persist a code.
-int32_t pairing(int32_t event, const char *text, uint32_t seconds) {
-  if (!event)
-    return 1;
-  if (event == 6) return letIn(text);
-  // Typing its code needs the app or --pair, which need --share.
-  if (event == 5) return 0;
-  HANDLE out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_EXISTING, 0, nullptr);
-  std::string message = event == 4   ? std::string("Host ID ") + text + "\r\n"
-                        : event == 1 ? std::string("Pair ") + text + " (two minutes)\r\n"
-                        : event == 2 ? std::string("Compare on viewer: ") + text +
-                                           "\r\nPress Y to pair, any other key to decline.\r\n"
-                                     : "Too many attempts. Pairing locked for 30 seconds.\r\n";
-  DWORD written = 0;
-  BOOL shown = WriteConsoleA(out, message.data(), DWORD(message.size()), &written, nullptr);
-  if (out != INVALID_HANDLE_VALUE)
-    CloseHandle(out);
-  if (!shown || written != message.size())
-    return 0;
-  if (event != 2)
-    return 1;
-  HANDLE input =
-      CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                  nullptr, OPEN_EXISTING, 0, nullptr);
-  if (input == INVALID_HANDLE_VALUE)
-    return 0;
-  FlushConsoleInputBuffer(input);
-  auto end = GetTickCount64() + seconds * 1000;
-  bool approve = false;
-  for (;;) {
-    INPUT_RECORD r;
-    auto now = GetTickCount64();
-    if (now >= end || WaitForSingleObject(input, DWORD(end - now)) != WAIT_OBJECT_0 ||
-        !ReadConsoleInputW(input, &r, 1, &written))
-      break;
-    if (r.EventType == KEY_EVENT && r.Event.KeyEvent.bKeyDown) {
-      approve = r.Event.KeyEvent.wVirtualKeyCode == 'Y';
-      break;
-    }
-  }
-  CloseHandle(input);
-  return approve;
+int32_t pairing(int32_t event, const char *text, uint32_t) {
+  if (!event) return 1;
+  // Typing a device's code needs the app or --pair, which need --share.
+  return event == 6 ? letIn(text) : 0;
 }
 // `laminar.exe --stop` asks the running host to end its session as
 // "restarting" and exit, so viewers dial again at once: an install then waits
@@ -317,8 +278,7 @@ int main(int argc, char **argv) try {
   setvbuf(stderr, nullptr, _IONBF, 0);
   bool control = false, viewOnly = false, noAudio = false;
   bool outputSelected = false, extended = false, primary = false, av1 = true, audio = false;
-  // Sessions still require the rotating console code.
-  bool showCode = false, listViewers = false, shared = false;
+  bool listViewers = false, shared = false;
   const char *removeViewer = nullptr;
 #ifndef FIXTURE
   constexpr
@@ -391,16 +351,7 @@ int main(int argc, char **argv) try {
     }
     else if (a == "--hevc")
       av1 = false;
-    else if (a == "--pair-code") {
-      // A PC without a screen (over SSH): the sharing engine's fresh code.
-      char code[16]{};
-      uint32_t seconds = 0;
-      if (live_share_pair_code(code, sizeof code, &seconds) != 1) return 1;
-      std::string c = code;
-      printf("Pairing code: %s %s. Type it on the viewer within %u minutes.\n", c.substr(0, 4).c_str(),
-             c.substr(4).c_str(), (seconds + 59) / 60);
-      return 0;
-    } else if (a == "--install-mic")
+    else if (a == "--install-mic")
       return ok(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), Cable::find() || Cable::install() ? 0 : 1;
     else if (a == "--audio")
       audio = true;
@@ -409,16 +360,14 @@ int main(int argc, char **argv) try {
     else if (a == "--pair" && i + 1 < argc && isdigit(uint8_t(*argv[i + 1])))
       // The code that a new device shows, typed over SSH or in a session.
       return live_share_type_code(argv[i + 1], i + 2 < argc ? uint32_t(atoi(argv[i + 2])) : 0) == 1 ? 0 : 1;
-    else if (a == "--pair")
-      showCode = true;
     else if (a == "--list-viewers")
       listViewers = true;
     else if (a == "--remove-viewer" && i + 1 < argc)
       removeViewer = argv[++i];
-    else if (a == "--pair-auto")
-      ; // what every host here does: the code alone pairs. Older start-up files still say it
+    else if (a == "--pair" || a == "--pair-auto")
+      ; // about a code of its own, in older start-up files
     else if (a == "--share")
-      shared = forApp = true; // started by the Laminar app: codes show on its This PC page
+      shared = forApp = true; // started by the Laminar app: pairing is on its This PC page
 #ifdef FIXTURE
     else if (a == "--reel" && i + 1 < argc) {
       play = true;
@@ -432,10 +381,10 @@ int main(int argc, char **argv) try {
 #endif
     else
       throw std::runtime_error("Usage: laminar.exe --bind LAN_IP:PORT "
-                               "[--pair] [--list-viewers | --remove-viewer ID] "
+                               "[--list-viewers | --remove-viewer ID] "
                                "[--primary | --output N] [--no-audio] [--view-only] "
-                               "[--hevc] [--pair-auto] "
-                               "[--share] [--lan | --lan-public] [--page PORT] | --firewall | --stop | --pair-code");
+                               "[--hevc] "
+                               "[--share] [--lan | --lan-public] [--page PORT] | --firewall | --stop | --pair CODE");
   }
   // `--bind auto:PORT`, what the Laminar app starts: Tailscale's address when
   // Tailscale runs, with --lan this network's too, and always this PC itself.
@@ -672,10 +621,10 @@ int main(int argc, char **argv) try {
       throw std::runtime_error("Sharing is already running");
     }
     remove(whyNot);
-    live_pairing(live.get(), [](int32_t e, const char *t, uint32_t sec) {
+    live_pairing(live.get(), [](int32_t e, const char *t, uint32_t) {
       auto &sh = share::state();
       if (e == 6) return sh.allowed() ? letIn(t) : 0;
-      return sh.pairing(e, t, sec);
+      return sh.pairing(e);
     },
                  1);
     share::state().micCheck = [] {
@@ -697,7 +646,6 @@ int main(int argc, char **argv) try {
     };
     share::state().list(s, "");
   }
-  if (showCode) live_show_code(live.get());
   Adapter adapter{};
   if (control) adapter.inject = WindowsIO::inject;
   if (control && !beside) {

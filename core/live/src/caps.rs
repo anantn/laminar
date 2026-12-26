@@ -365,7 +365,7 @@ fn parity() {
     pc_caps.insert(PhysicalKeys); // generated table describes Windows even elsewhere
     linux_caps.insert(PhysicalKeys);
     // Every viewer holds keys: one that can but doesn't offer it sends 0 ms
-    // taps that games never see, as the Apple viewers did until 2026-12-23.
+    // taps that games never see.
     assert!(viewer.capabilities(true, true).has(PhysicalKeys), "every viewer holds keys");
     assert!(desktop.capabilities(true, true).has(PhysicalKeys), "the desktop viewer holds keys");
     let mut apple_caps = viewer.capabilities(true, true);

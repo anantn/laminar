@@ -57,6 +57,7 @@ static const char *beside = nullptr;
 #include "apps.h"
 #include "monitors.h"
 #include "size.h"
+#include "renew.h"
 
 static void resize(Display *d, const std::string &output, unsigned w, unsigned h, unsigned hz, bool back = false) {
   if (system(resizing(output, w, h, hz, back).c_str())) fprintf(stderr, "Could not switch to %ux%u\n", w, h);
@@ -104,7 +105,8 @@ struct Home {
   bool flipping = false; // the driver flips, asked before a viewer waits
   std::string monitors;  // while a viewer's size stands in for the computer's own: those from before
   Monitors::Mode own;    // and what the monitor showed, with its rate
-  bool stuck = false;    // the screen refused its own size: tried again later, and until then it is as it is
+  bool stuck = false;    // the screen refused that: tried again later, and until then it is as it is
+  Monitors::Mode refused; // what it showed instead. If it no longer does, somebody set it by hand, and that stays
   // Until then a returning or next viewer finds the screen as it was. Already
   // past if the last one left on purpose.
   std::chrono::steady_clock::time_point until{};
@@ -114,7 +116,8 @@ struct Home {
 
   Home(Display *display, std::string path, OneApp *one) : d(display), file(std::move(path)), app(one) {
     if (beside) return;
-    std::ifstream(file) >> w >> h >> flipped >> own.output >> own.mode >> own.rate;
+    std::ifstream(file) >> w >> h >> flipped >> own.output >> own.mode >> own.rate >> refused.mode >> refused.rate;
+    stuck = !refused.mode.empty();
     back();
   }
   void size(unsigned &width, unsigned &height) {
@@ -136,7 +139,7 @@ struct Home {
   bool held() const { return w && !stuck; }
   bool save() {
     auto next = file + ".new"; // the note is whole or the one from before
-    return std::ofstream(next) << w << " " << h << " " << flipped << " " << own.output << " " << own.mode << " " << own.rate << std::endl &&
+    return std::ofstream(next) << w << " " << h << " " << flipped << " " << own.output << " " << own.mode << " " << own.rate << " " << refused.mode << " " << refused.rate << std::endl &&
            !rename(next.c_str(), file.c_str());
   }
   // At the start of a session. Without the file a crash would leave flipping off.
@@ -169,13 +172,20 @@ struct Home {
     late = false;
   }
   void noteWindows() { windows.note(held() || density.changed(), density.ratio(), pending || std::chrono::steady_clock::now() < follow); }
+  void byHand() {
+    if (!stuck) return;
+    // No answer, or no monitor on, says nothing about that.
+    if (auto now = Monitors::mode(); now.shown && !refused.mode.empty() && (now.output != own.output || now.mode != refused.mode || now.rate != refused.rate)) w = h = 0, own = {};
+    stuck = false, refused = {};
+    if (w) save();
+  }
   // The viewer's size in place of the computer's own.
   void take(unsigned width, unsigned height, unsigned hz) {
     std::lock_guard lock(mutex);
     noteWindows();
-    stuck = false;
+    byHand();
+    if (!w || monitors.empty()) monitors = Monitors::text(Monitors::now());
     if (!w) {
-      monitors = Monitors::text(Monitors::now());
       own = Monitors::mode();
       rootSize(d, w, h);
       if (!save()) { // a crash would leave the viewer's size here for good
@@ -198,9 +208,10 @@ struct Home {
       if (system(("xrandr" + to + " 2>/dev/null || xrandr --dpi 96" + to).c_str())) fprintf(stderr, "Could not switch to %s at %s Hz\n", own.mode.c_str(), own.rate.c_str());
     }
     if (!done()) resize(d, own.output, w, h, 60, true);
-    // The size is what programs stand on. Without the rate alone nobody is stuck.
-    if (auto now = Monitors::mode(); !own.rate.empty() && now.rate != own.rate) fprintf(stderr, "The monitor is at %s Hz, not %s as before\n", now.rate.c_str(), own.rate.c_str());
-    return done();
+    if (own.rate.empty()) return done();
+    auto now = Monitors::mode();
+    if (now.rate != own.rate) fprintf(stderr, "The monitor is at %s Hz, not %s as before\n", now.rate.c_str(), own.rate.c_str());
+    return done() && now.mode == own.mode && now.rate == own.rate;
   }
   void back() {
     std::lock_guard lock(mutex);
@@ -220,6 +231,7 @@ struct Home {
     rootSize(d, nowW, nowH);
     noteWindows();
     pending = late = false;
+    byHand();
     bool scaled = density.back(), changed = scaled;
     // A later viewer can have had this very size, at another rate.
     auto other = [&] {
@@ -228,7 +240,7 @@ struct Home {
     };
     if (w && (nowW != w || nowH != h || (!own.rate.empty() && other()))) {
       changed = true;
-      stuck = !restore();
+      if ((stuck = !restore()) && !own.rate.empty()) refused = Monitors::mode();
       fprintf(stderr, stuck ? "The screen doesn't go back to %ux%u, trying again later\n" : "Screen back to %ux%u\n", w, h);
     } else stuck = false;
     if (!stuck) w = h = 0, own = {};
@@ -381,7 +393,7 @@ struct Host {
       return -1;
     }
   }
-  int run(const char *addr, const Vault &vault, Settings &s, bool showCode, bool automatic, bool av1) {
+  int run(const char *addr, const Vault &vault, Settings &s, bool ownCode, bool av1) {
     home.size(s.width, s.height);
     s.scale = s.mirror = 1;
     // Offer the viewer's own size, a phone's with twice the pixels. If the screen has
@@ -439,32 +451,20 @@ struct Host {
     // Once: it follows this host for as long as it runs.
     if (page >= 0 && page < 65536) live_page(l, uint16_t(std::exchange(page, -1)));
     if (!beside) share(l, vault);
-    if (showCode) live_show_code(l);
-    static bool alone;
-    alone = automatic;
+    // Only for tests: whoever reads the log has it.
+    if (ownCode) live_show_code(l);
     live_pairing(
         l,
-        [](int event, const char *text, unsigned seconds) {
+        [](int event, const char *text, unsigned) {
           if (!event) return 1;
           if (beside) return 0;
           if (event == 5) return asked(text), 1;
           if (event == 6) return letIn(text);
-          // --pair-auto: the code alone lets a device in, and whoever reads the log has it. Else it isn't written there.
-          if (event == 1 && alone && !isatty(2)) fprintf(stderr, "Pair %s\n", text);
+          if (event == 1) fprintf(stderr, "Pair %s\n", text);
           if (event == 3) say(State::Ready, "Pairing", "too many attempts, locked for 30 s");
-          std::unique_ptr<FILE, decltype(&fclose)> tty(fopen("/dev/tty", "r+"), fclose);
-          if (!tty) return int(event != 2);
-          int half = int(strlen(text) / 2);
-          if (event == 1) fprintf(tty.get(), "● Pair with this code: %.*s %s · expires in 2:00\n", half, text, text + half);
-          if (event != 2) return 1;
-          fprintf(tty.get(), "Approve control if these match: %s [y/N]\n", text);
-          fflush(tty.get());
-          pollfd input{fileno(tty.get()), POLLIN, 0};
-          char line[32];
-          return int(poll(&input, 1, seconds * 1000) > 0 && fgets(line, sizeof(line), tty.get()) &&
-                     line[0] == 'y');
+          return int(event != 2);
         },
-        automatic);
+        1);
     this->vault = &vault;
     settings = &s;
     pairingsChanged();
@@ -617,12 +617,12 @@ int main(int argc, char **argv) try {
   // The code that a new device shows, typed over SSH or in a session.
   if (argc > 2 && !strcmp(argv[1], "--pair"))
     return live_share_type_code(argv[2], argc > 3 ? uint32_t(atoi(argv[3])) : 0) == 1 ? 0 : 1;
-  bool once = false, showCode = false, list = false, automatic = false;
+  bool once = false, list = false, own = false, automatic = false;
   const char *remove = nullptr;
   const bool given = argc > 2 && argv[2][0] != '-'; // an address, which --lan can do without
   for (int i = given ? 3 : 2; i < argc; ++i) {
     std::string_view a = argv[i];
-    if (a == "--pair") showCode = true;
+    if (a == "--pair") own = true; // with --pair-auto, for tests: one code of its own, in the log
     else if (a == "--once") once = true;
     else if (a == "--lan") lanToo = true;
     else if (a == "--page" && i + 1 < argc) page = atoi(argv[++i]);
@@ -635,7 +635,7 @@ int main(int argc, char **argv) try {
     else throw std::runtime_error("Unknown or incomplete host option");
   }
   if (argc < 2 || argv[1][0] != ':' || !(given || lanToo)) {
-    fprintf(stderr, "usage: laminar :display (--lan | IP[:PORT] [--lan]) [--pair] [--pair-auto] [--once] [--page PORT] [--view-only] [--no-audio] [--list-viewers | --remove-viewer ID]\n"
+    fprintf(stderr, "usage: laminar :display (--lan | IP[:PORT] [--lan]) [--once] [--page PORT] [--view-only] [--no-audio] [--list-viewers | --remove-viewer ID]\n"
                     "       --lan shares on your home network, IP on this computer (127.0.0.1) or its Tailscale address\n"
                     "       laminar --pair CODE [NUMBER]   the 4 digits that a new device shows\n");
     return 1;
@@ -745,6 +745,7 @@ int main(int argc, char **argv) try {
     screen->end();
   }).detach();
   ending = ends[1];
+  if (!beside) Renew::watch([] { return serving != 0; });
   live_monitors([](char *out, size_t size) { return screen->tell(out, size); });
   // It keeps listening between two sessions. A viewer whose window changed size
   // dials again within milliseconds, while the last session is still closing.
@@ -766,8 +767,7 @@ int main(int argc, char **argv) try {
   }
   int result;
   do {
-    result = Host{d, home, live.get()}.run(addr.c_str(), vault, settings, showCode, automatic, av1);
-    showCode = false;
+    result = Host{d, home, live.get()}.run(addr.c_str(), vault, settings, std::exchange(own, false) && automatic, av1);
     // At once if nobody will be here later.
     if (once || stopping) home.back();
     else home.backLater();

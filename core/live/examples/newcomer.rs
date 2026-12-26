@@ -2,13 +2,12 @@
 //!
 //!     newcomer code HOST:PORT FILE   shows a code, and keeps the pairing in FILE
 //!     newcomer qr FILE               the QR code's text, then what a phone gave it
-//!     newcomer knock HOST:PORT       has the computer show its own eight digits
 //!     newcomer again HOST:PORT FILE  connects with the pairing in FILE
 //!     newcomer hear HOST:PORT FILE S the same, stays S seconds, and prints each second
 //!                                    how many sound packets came and how loud they were
 //!     newcomer talk HOST:PORT FILE S the same, and is a microphone that hears a tone,
 //!                                    open only while an app on the host listens
-//!     newcomer see HOST:PORT CODE S  pairs with the computer's own code, stays S seconds, and
+//!     newcomer see HOST:PORT CODE S  pairs with a code the computer opened for tests, stays S seconds, and
 //!                                    prints each second how many pictures came, and what the
 //!                                    host says: open, locked or asking for permission
 //!                                    (CODE may be @FILE, the pairing in FILE)
@@ -226,7 +225,6 @@ fn main() -> Result<()> {
         ["talk", host, file, seconds] => {
             talk(dial(host, "", &mut fs::read(file)?)?, seconds.parse()?)?
         }
-        ["knock", host] => println!("knocked: {}", Viewer::knock(host)),
         ["qr", file] => {
             let invite = Invite::new("Test TV")?;
             println!("qr {}", invite.text());
@@ -246,7 +244,7 @@ fn main() -> Result<()> {
                 }
             }
         }
-        _ => bail!("newcomer code HOST FILE | qr FILE | knock HOST | again HOST FILE"),
+        _ => bail!("newcomer code HOST FILE | qr FILE | again HOST FILE"),
     }
     Ok(())
 }

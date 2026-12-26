@@ -84,8 +84,7 @@ pub fn line(text: &str) {
 }
 
 /// A ledger row ("dispatch,…", "prepared,…", "input,…"): to the file, and
-/// with LAMINAR_LEDGER set also to the console as before, where
-/// a script can read whether someone is using a host.
+/// with LAMINAR_LEDGER set also to the console so a script can tell whether a host is busy.
 pub fn ledger(text: &str) {
     line(text);
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

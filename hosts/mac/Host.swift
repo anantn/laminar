@@ -5,6 +5,11 @@ import MetalKit
 import ScreenCaptureKit
 
 let flags = CommandLine.arguments
+private let skipLaunch = skipHostLaunch(
+  flags,
+  home: ProcessInfo.processInfo.environment["LAMINAR_SHARE_HOME"].map { URL(fileURLWithPath: $0) }
+    ?? FileManager.default.homeDirectoryForCurrentUser,
+  exists: FileManager.default.fileExists(atPath:))
 #if FIXTURE
   let demo = flags.contains("--pages")
   let scratch = flags.contains("--scratch")
@@ -172,22 +177,8 @@ private func pairingPrompt(_ event: Int32, _ bytes: UnsafePointer<CChar>?, _ sec
       return 1
     }
   #endif
-  // Loopback test mode, for end-to-end viewer tests without the screen:
-  // only a host nobody else can reach, with LAMINAR_LOOPBACK_TEST=1, which uses its own test
-  // pairing account. The code goes to the log and the words auto-match.
-  if loopbackTest, ProcessInfo.processInfo.environment["LAMINAR_LOOPBACK_TEST"] == "1" {
-    if event == 1 { print("loopback pairing code", text); fflush(stdout) }
-    if event == 2 { print("loopback words approved", text); fflush(stdout); return 1 }
-  }
-  if event == 2 {
-    let done = DispatchSemaphore(value: 0)
-    var approved = false
-    DispatchQueue.main.async {
-      HostMenu.shared.compare(text, seconds: seconds) { approved = $0; done.signal() }
-    }
-    done.wait()
-    return approved ? 1 : 0
-  }
+  // The rest is a code of this Mac's own, which only a test host has.
+  guard [0, 5, 6].contains(event) else { return 0 }
   return DispatchQueue.main.sync { HostMenu.shared.prompt(event, text, seconds) }
 }
 
@@ -298,6 +289,7 @@ private final class MacIO {
     exit(1)
   }
   @MainActor static func main() {
+    if skipLaunch { exit(0) }
     let done = live_recognize()
     if done >= 0 { exit(done) }
     throughOpen()
@@ -310,9 +302,7 @@ private final class MacIO {
       DefaultInput.guardInput()
       return
     }
-    // A Mac without a screen (over SSH): the sharing engine's fresh code.
-    if flags.contains("--pair-code") { exit(pairCode()) }
-    // And the four digits that a new device shows: `--pair 1234 [NUMBER]`.
+    // The four digits that a new device shows, on a Mac without a screen (over SSH): `--pair 1234 [NUMBER]`.
     if let at = flags.firstIndex(of: "--pair"), flags.count > at + 1, flags[at + 1].first?.isNumber == true {
       exit(live_share_type_code(flags[at + 1], flags.count > at + 2 ? UInt32(flags[at + 2]) ?? 0 : 0) == 1 ? 0 : 1)
     }
@@ -693,7 +683,7 @@ private final class MacIO {
       print(String(cString: viewers), terminator: "")
       return
     }
-    if automatic || flags.contains("--pair") { live_show_code(session.handle) }
+    if automatic { live_show_code(session.handle) }
     guard !flags.contains("--report-dir") || argument("--report-dir") != nil else {
       print("--report-dir requires a directory")
       exit(2)
@@ -1147,16 +1137,15 @@ private final class MacIO {
           #if EMULATE
             DispatchQueue.main.sync { Workload.shared.input(event, session) }
           #endif
+          // The core takes the pointer's place only on this thread while an input goes in.
+          var pointer: CGPoint?
           if let controller, let display, indicator != nil {
             DispatchQueue.main.sync {
               guard event.kind == TYPED || AXIsProcessTrusted() && CGDisplayIsActive(display) != 0
                 && CGDisplayBounds(display) == controller.bounds
               else { return }
               guard controller.apply(event) else { return }
-              if event.kind == 1 || event.kind == 8 {
-                let p = controller.normalized
-                _ = live_pointer(session.handle, Float(p.x), Float(p.y))
-              }
+              if event.kind == 1 || event.kind == 8 { pointer = controller.normalized }
               applied = true
             }
           }
@@ -1165,14 +1154,12 @@ private final class MacIO {
               DispatchQueue.main.sync {
                 if destination.apply(event) {
                   applied = true
-                  if event.kind == 1 || event.kind == 2 {
-                    let p = destination.normalized
-                    _ = live_pointer(session.handle, Float(p.x), Float(p.y))
-                  }
+                  if event.kind == 1 || event.kind == 2 { pointer = destination.normalized }
                 }
               }
             }
           #endif
+          if let p = pointer { _ = live_pointer(session.handle, Float(p.x), Float(p.y)) }
           return applied
         }
         io.run(session.handle)
@@ -1227,16 +1214,6 @@ private final class MacIO {
       }
     }
   }
-}
-
-/// `--pair-code`: print the running engine's pairing code. 0 when shown.
-func pairCode() -> Int32 {
-  var code = [CChar](repeating: 0, count: 16)
-  var seconds: UInt32 = 0
-  guard live_share_pair_code(&code, code.count, &seconds) == 1 else { return 1 }
-  let digits = String(cString: code)
-  print("Pairing code: \(digits.prefix(4)) \(digits.suffix(4)). Type it on the viewer within \((seconds + 59) / 60) minutes.")
-  return 0
 }
 
 /// DNS-SD on only the interfaces the host listens on: the --bind address's,

@@ -165,7 +165,6 @@ class Main : ComponentActivity() {
         var open by remember { mutableStateOf(false) }
         var state by remember { mutableStateOf(JSONObject()) }
         var failure by remember { mutableStateOf("") }
-        var own by remember { mutableStateOf(false) }  // the computer shows the code, as it is too old for ours
         var target by remember { mutableStateOf(Target("", listOf())) }
         val pages = remember { mutableStateListOf<Page>() }  // a session ends on the page it began on
         val locked = remember { LockedLink(this) }
@@ -193,15 +192,14 @@ class Main : ComponentActivity() {
                 if (now != was) state = JSONObject(now)
                 was = now
                 state.optString("notice").let { if (it.isNotEmpty()) Toast.makeText(this@Main, it, Toast.LENGTH_SHORT).show() }
-                if (state.getString("phase") in listOf("ended", "own")) {
+                if (state.getString("phase") == "ended") {
                     failure = state.getString("text")
-                    own = state.getString("phase") == "own"
                     close()
                 }
                 delay(50)
             }
         }
-        LaunchedEffect(pages.toList()) { failure = ""; own = false }
+        LaunchedEffect(pages.toList()) { failure = "" }
         // Back from the code leaves the pairing page too, or it would ask again.
         val stop = { close(); if (pages.lastOrNull() is Page.Pair) pages.removeAt(pages.lastIndex) }
         val streaming = open && state.optBoolean("streamed")
@@ -233,7 +231,7 @@ class Main : ComponentActivity() {
             streaming -> Stream(state, target, locked, answer, close, pair)
             lost -> Lost(state, target, locked, answer, close, pair)
             open -> Connecting(state, target.name, stop)
-            else -> Computers(pages, failure, own) { to, code ->
+            else -> Computers(pages, failure) { to, code ->
                 failure = ""
                 target = to
                 state = JSONObject()
@@ -365,10 +363,7 @@ class Main : ComponentActivity() {
     private fun Connecting(state: JSONObject, name: String, stop: () -> Unit) = Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {
-        if (state.optString("phase") == "words") {
-            Text(F("Does {name} show the same words?", name), color = haze)
-            Text(state.getString("text"), style = MaterialTheme.typography.headlineMedium)
-        } else if (state.optString("phase") == "code") {
+        if (state.optString("phase") == "code") {
             // The first code, and a later one after that was typed wrong.
             val code = state.getString("text")
             val first = remember { code }

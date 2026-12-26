@@ -2,7 +2,7 @@
 
 ## Build it
 
-The Windows programs are built on a Mac or on Linux. On a Windows PC, a Linux of its own (WSL) does it: run `wsl --install -d Ubuntu-24.04` in a terminal as administrator, restart if it asks, and open Ubuntu. [Get the source and Rust](../../README.md#build-it) there, in your Linux home folder. The packages for Ubuntu or Debian:
+The Windows programs are built on a Mac or on Linux. On a Windows PC, a Linux of its own (WSL) does it: run `wsl --install -d Ubuntu-24.04` in a terminal as administrator, restart if it asks, and open Ubuntu. [Get the source and Rust](../../docs/build.md) there, in your Linux home folder. The packages for Ubuntu or Debian:
 
 ```sh
 sudo apt install build-essential cmake curl git perl xz-utils nasm ninja-build

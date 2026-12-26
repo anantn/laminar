@@ -1,6 +1,6 @@
 #!/bin/bash
 # The Apple apps as other people get them. It builds, signs and checks. Nothing leaves this Mac without SEND=1.
-#   clients/apple/release.sh mac    out/apple/Laminar.dmg, signed with Developer ID. SEND=1 has Apple notarize it.
+#   clients/apple/release.sh mac    out/apple/Laminar-VERSION.dmg, signed with Developer ID. SEND=1 has Apple notarize it.
 #   clients/apple/release.sh ios    out/apple/ios.xcarchive, for iPhone and iPad. SEND=1 uploads it to TestFlight.
 #   clients/apple/release.sh tvos   the same for Apple TV
 # SEND=1 needs a key from App Store Connect (Users and Access, Integrations): NOTARY=NAME after
@@ -39,7 +39,8 @@ mac)
   trap 'rm -rf "$work"' EXIT
   ditto "$app" "$work/Laminar.app"
   ln -s /Applications "$work/Applications"
-  rm -f "$out/Laminar.dmg"
+  dmg=$out/Laminar-$(bash tools/version.sh).dmg
+  rm -f "$out"/Laminar*.dmg
   # Written once open, for the window that shows where the app goes (dmg.swift), then packed. In a plain folder,
   # since Finder's notes on the disk keep where it was made.
   plain=/tmp/laminar-dmg
@@ -49,15 +50,15 @@ mac)
   swift clients/apple/dmg.swift "$plain/disk" || { hdiutil detach -quiet "$plain/disk"; rm -rf "$plain"; exit 1; }
   rm -rf "$plain/disk/.fseventsd" "$plain/disk/.Trashes"
   hdiutil detach -quiet "$plain/disk" || { sleep 3; hdiutil detach -quiet -force "$plain/disk"; }
-  hdiutil convert -quiet "$plain/window.dmg" -format ULMO -o "$out/Laminar.dmg"
+  hdiutil convert -quiet "$plain/window.dmg" -format ULMO -o "$dmg"
   rm -r "$plain"
-  codesign --force --timestamp --sign "$IDENTITY" "$out/Laminar.dmg"
+  codesign --force --timestamp --sign "$IDENTITY" "$dmg"
   if [[ ${SEND:-} == 1 ]]; then
-    xcrun notarytool submit "$out/Laminar.dmg" --keychain-profile "${NOTARY:?}" --wait
-    xcrun stapler staple "$out/Laminar.dmg"
-    spctl --assess --type open --context context:primary-signature "$out/Laminar.dmg"
+    xcrun notarytool submit "$dmg" --keychain-profile "${NOTARY:?}" --wait
+    xcrun stapler staple "$dmg"
+    spctl --assess --type open --context context:primary-signature "$dmg"
   fi
-  ls -la "$out/Laminar.dmg" ;;
+  ls -la "$dmg" ;;
 ios | tvos)
   # An archive as Xcode makes it. Xcode signs it for TestFlight when it exports.
   sdk=iphoneos platform=iPhoneOS profile=${PROFILE:?a development profile of your team}

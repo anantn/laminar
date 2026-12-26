@@ -16,12 +16,12 @@ extension Link {
       }
       return
     }
-    if down { heldHere.insert(usage) } else if heldHere.remove(usage) == nil { return }
+    if down { heldHere[usage] = usage } else if heldHere.removeValue(forKey: usage) == nil { return }
     let flags = [227: 1, 231: 1, 226: 2, 230: 2, 224: 4, 228: 4, 225: 8, 229: 8] as [UInt16: UInt16]
     send(Action(kind: down ? 11 : 12, x: 0, y: 0, phase: 0, momentum: 0, key: usage,
-                modifiers: heldHere.reduce(0) { $0 | (flags[$1] ?? 0) }, input_seq: 0))
+                modifiers: heldHere.keys.reduce(0) { $0 | (flags[$1] ?? 0) }, input_seq: 0))
   }
-  func letGo() { for usage in heldHere { hold(usage, down: false) } }
+  func letGo() { for usage in heldHere.keys { hold(usage, down: false) } }
 }
 
 /// A key of the Type page: down while the remote is pressed.

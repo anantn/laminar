@@ -116,6 +116,10 @@ try {
   expect('Escape stays here', escapes() === 0, desk.log.slice(from));
   await page.keyboard.press('Escape');
   await wait('the next one goes to the host', () => escapes() === 1);
+  // While the host loads its recognizer the caption says so (state 1), then that it listens (2).
+  const says = (state) => page.evaluate((state) => { laminar.session.heard({ state, words: '' }); return document.getElementById('caption').textContent; }, state);
+  expect('it says that it loads, then that it listens', await says(1) === 'Getting ready…' && await says(2) === 'Listening…', [await says(1), await says(2)]);
+  await says(3);
   results.dictation = 'typed, with its caption, and closed';
 
   // An encoder that fails ends it, and says so.

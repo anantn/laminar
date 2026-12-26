@@ -13,6 +13,11 @@ Laminar itself is under the [Apache License 2.0](LICENSE). This page lists every
 | The Steam Controller's Bluetooth reports and commands, after [SDL](https://github.com/libsdl-org/SDL). Copyright (C) 1997-2026 Sam Lantinga. Rewritten in Swift, so it is not the original software. The idea for reconnecting is from Punktfunk | `clients/apple/SteamPad.swift` | zlib, text below |
 | [dimpl](https://github.com/algesten/dimpl) 0.10.0, renumbered, and [str0m-rust-crypto](https://github.com/algesten/str0m) 0.7.0, with post-quantum keys in DTLS 1.3. Each has a LAMINAR.md on what we changed | `vendor` | MIT or Apache 2.0, texts beside them |
 | The descriptions of six Wayland protocols, unchanged, from [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols), [wlr-protocols](https://gitlab.freedesktop.org/wlroots/wlr-protocols) and [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots). Copyright holders in each file | `hosts/linux/wayland/protocols` | MIT, or the older permissive licence of X11 and Wayland, text in each file |
+| A frame of the film [Spring](https://studio.blender.org/projects/spring/) in a picture. © Blender Foundation. Cropped and made smaller | `docs/pictures/hero.jpg` | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| The game [Low Sun](https://x.com/brandongalang/status/2135105706399613052) by @brandongalang in the same picture | `docs/pictures/hero.jpg` | No license named, shown with credit |
+| A [black hole visualization](https://science.nasa.gov/svs/black-hole-accretion-disk-visualization/) by NASA's Goddard Space Flight Center/Jeremy Schnittman, and its description by Francis Reddy, in the same picture | `docs/pictures/hero.jpg` | [NASA's media guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/). NASA doesn't endorse Laminar |
+| The game [DOGWALK](https://studio.blender.org/dogwalk): (CC) Blender Foundation \| studio.blender.org/dogwalk. Cropped, with a drawn controller laid over it | `docs/pictures/controller.jpg` | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| The wallpaper and the windows of macOS in screenshots, by Apple | `docs/pictures/*` | Apple's own, not under this repository's licence |
 
 The icons in `clients/icons` and the app's own icons were drawn for Laminar.
 
@@ -31,10 +36,9 @@ Written here after published interfaces and descriptions, without their code: th
 | [Sparkle 2.11.1](https://github.com/sparkle-project/Sparkle), only in a release (`UPDATES=1`) | updates of the Mac app | MIT, with parts under BSD 2-clause and zlib. The whole text goes into the app as `Sparkle-LICENSE.txt` |
 | [WinSparkle 0.9.4](https://github.com/vslavik/winsparkle), only in a release's installer | updates of the Windows app | MIT, also for the Expat in it, and Apache 2.0 for its OpenSSL. The texts come with the app as `WinSparkle-license.txt`, and Apache 2.0 as `LICENSE.txt` |
 | AndroidX, Jetpack Compose and [ZXing](https://github.com/zxing/zxing) | the Android app | Apache 2.0 |
-| [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) with ggml, only if you give the build its archive | dictation, packed with a host | MIT. Its licences come in the archive and go into the Mac app |
+| [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) with ggml, only if you give the build its archive | dictation, packed with a Mac or Linux host. A Windows host fetches it when dictation is turned on | MIT. Its licences come in the archive and go into the Mac app |
 | Microsoft's Visual C++ runtime (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`), only in the Windows installer | dictation on a PC that has none of its own | [Microsoft's licence for Visual Studio](https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/), which lets apps bring these files along unmodified. They are Microsoft's and not open source: use them only with Laminar, and don't change them, take them apart or pass them on by themselves |
 | [Playwright](https://github.com/microsoft/playwright) | recording the test scenes, only if you ask for it | Apache 2.0 |
-| Recorded mobile networks of [Mahimahi](https://github.com/ravinet/mahimahi) | `tests/harness/cellular.py`, only if you run it | see that project |
 | libva, libdrm and libxcb-present, copied from Valve's Steam Runtime | spare copies in the Steam Deck package | MIT |
 
 The scripts that pack a download put all of these texts into it as `THIRD-PARTY.txt`, by `tools/notices.py`. `cargo tree` prints which crates go into which program. Anyone else who hands out built programs has to pass these licences on too. FFmpeg's asks for more than a notice: people must be able to swap in their own copy of it. This repository has all it takes: the scripts name FFmpeg's version and where its source is, and build it unchanged.
@@ -43,7 +47,7 @@ The scripts that pack a download put all of these texts into it as `THIRD-PARTY.
 
 - **OpenH264's library** is taken from the Linux system it runs on. H.264 is patented, so check what that means for you.
 - **The speech model** for dictation, NVIDIA's `parakeet-unified-en-0.6b`, is downloaded only when someone turns dictation on. It is under the [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/).
-- **The two Windows drivers**, for a virtual display ([libvirtualdisplay](https://github.com/Nonary/libvirtualdisplay)) and for controllers ([libvirtualgamepad](https://github.com/Nonary/libvirtualgamepad)), are by Chase Payne under the MIT License below, and signed by their author. The Windows installer brings them. This repository doesn't hold them.
+- **The two Windows drivers**, for a virtual display ([libvirtualdisplay](https://github.com/Nonary/libvirtualdisplay)) and for controllers ([libvirtualgamepad](https://github.com/Nonary/libvirtualgamepad)), are by Chase Payne under the MIT License below, with signatures by the SignPath Foundation. The Windows installer brings them. This repository holds only their two signature files, in `tools/installer/signed`, and `tools/installer/drivers.sh` fetches the rest from the author's releases.
 
 ## MIT License (libvirtualgamepad, libvirtualdisplay, AccessGuide, and in the Windows app .NET and the Windows App SDK)
 

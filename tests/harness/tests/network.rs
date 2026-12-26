@@ -198,7 +198,7 @@ fn fixture(name: &str, body: &str) -> Profile {
     Profile::load(&path, 42).unwrap().0
 }
 #[test]
-fn mahimahi_replay() {
+fn trace_replay() {
     // Saturated 1200 B wire probe, [0,15 ms]. Each loop gives 6016 B.
     let text = include_str!("../../profiles/lan.toml").replacen(
         "trace = false",

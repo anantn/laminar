@@ -70,6 +70,18 @@ pub struct Settings {
     /// The computers whose apps may open this microphone while they listen.
     #[serde(default)]
     pub microphone: Vec<String>,
+    /// The menu was opened here once: the start of a session no longer says how.
+    #[serde(default)]
+    pub menu_opened: bool,
+}
+
+/// The menu was opened: from now on the start of a session doesn't say how.
+pub fn opened_menu() {
+    let mut set = settings();
+    if !set.menu_opened {
+        set.menu_opened = true;
+        let _ = keep(&set);
+    }
 }
 
 /// Keep the microphone's switch for a computer that says when its apps listen.
@@ -328,7 +340,6 @@ thread_local! {
 enum Screen {
     Computers,
     Address(String),
-    Pair { address: String, code: String, error: String, help: bool },
     /// No pairing came of the code this device showed, and why.
     Unpaired { address: String, error: String },
     /// A QR code for a phone that is already paired.
@@ -426,11 +437,9 @@ enum Hit {
     AddressContinue,
     /// The computer doesn't know this device: open pairing for it.
     PairAgain,
-    UseAddress,
     /// Show a new code for this address, or a new QR code.
     ShowCode(String),
     Invite,
-    Help,
     Quit,
     Sessions,
     Past(sessions::Tap),
@@ -588,17 +597,10 @@ pub fn run(
     let mut p = Painter::new(&creator, k);
     let start = Instant::now();
     let mut selected = 0usize;
-    // For screenshots without input: --ui-screen=settings|pair|address.
+    // For screenshots without input: --ui-screen=settings|address.
     let mut screen = match std::env::args().find_map(|a| a.strip_prefix("--ui-screen=").map(str::to_owned)).as_deref() {
         Some("settings") => Screen::Settings,
         Some("address") => Screen::Address(String::new()),
-        Some("pair") => Screen::Pair {
-            address: "workshop:49761".into(),
-            code: "4130".into(),
-            error: String::new(),
-            help: true,
-        },
-        Some("again") => Screen::Pair { address: "workshop:49761".into(), code: String::new(), error: laminar_live::viewer::unpaired("", "", "Workshop"), help: false }, // English
         Some("forget") => Screen::Forget,
         Some("unpaired") => Screen::Unpaired {
             address: "workshop:49761".into(),
@@ -681,9 +683,7 @@ pub fn run(
                 let error = if status.is_empty() { None } else { Some(status) };
                 // Pair again pressed: the Windows app opens its code screen.
                 let pair = std::mem::take(&mut ui.borrow_mut().v1_pair_again);
-                // Too old to take a code from here: it shows its own.
-                let own = error.as_ref().is_some_and(|e| laminar_live::viewer::shows_its_own(e));
-                super::emit(serde_json::json!({"event": "ended", "error": error, "pair": pair, "own_code": own}));
+                super::emit(serde_json::json!({"event": "ended", "error": error, "pair": pair}));
                 return Ok(());
             }
         }
@@ -797,7 +797,7 @@ pub fn run(
                     }
                     Event::TextInput { text, .. } => {
                         drop(a);
-                        type_text(ui, &text, hosts, path, &mut screen, &mut selected)?;
+                        type_text(&text, &mut screen);
                         a = ui.borrow_mut();
                     }
                     // The left stick moves the focus like the D-pad, once per lean.
@@ -877,47 +877,14 @@ thread_local! {
     static EXTRA: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
-/// Characters a controller can type: digits first (codes and addresses), then letters for names.
+/// Characters a controller can type: digits first (addresses), then letters for names.
 const WHEEL: &[u8] = b"0123456789.:abcdefghijklmnopqrstuvwxyz-";
-fn wheel_len(screen: &Screen) -> usize {
-    if matches!(screen, Screen::Pair { .. }) { 10 } else { WHEEL.len() }
-}
 
 /// Typed text from the keyboard (including Steam's on-screen one) or the controller wheel.
-fn type_text(
-    ui: &RefCell<App>,
-    text: &str,
-    hosts: &mut Vec<Computer>,
-    path: &Path,
-    screen: &mut Screen,
-    selected: &mut usize,
-) -> Result<()> {
-    match screen {
-        Screen::Address(v) => v.extend(text.chars().filter(char::is_ascii_graphic).take(60 - v.len())),
-        Screen::Pair { code, error, address, .. } => {
-            for ch in text.chars().filter(char::is_ascii_digit) {
-                if code.len() < 8 {
-                    code.push(ch);
-                    error.clear();
-                }
-            }
-            if code.len() == 8 {
-                // Pairs as soon as the last character is in.
-                let (address, typed) = (address.clone(), code.clone());
-                let result = pair(ui, hosts, path, &address, &typed)?;
-                if result.is_empty() {
-                    *screen = Screen::Computers;
-                    *selected = 0;
-                } else if let Screen::Pair { error, code, .. } = screen {
-                    // No coral boxes: clear them and say so once, under them.
-                    *error = result;
-                    code.clear();
-                }
-            }
-        }
-        _ => {}
+fn type_text(text: &str, screen: &mut Screen) {
+    if let Screen::Address(v) = screen {
+        v.extend(text.chars().filter(char::is_ascii_graphic).take(60 - v.len()));
     }
-    Ok(())
 }
 
 /// Controller-first navigation (Steam Deck): D-pad moves, A acts, B goes back,
@@ -940,9 +907,8 @@ fn pad_down(
             key_down(ui, $k, hosts, path, screen, selected, set, status)
         };
     }
-    let text_screen = matches!(screen, Screen::Address(_) | Screen::Pair { .. });
-    if text_screen {
-        let n = wheel_len(screen);
+    if matches!(screen, Screen::Address(_)) {
+        let n = WHEEL.len();
         *wheel %= n;
         match button {
             B::DPadLeft => *wheel = (*wheel + n - 1) % n,
@@ -951,11 +917,11 @@ fn pad_down(
             B::DPadDown => *wheel = (*wheel + 10.min(n - 1)) % n,
             B::South => {
                 let ch = (WHEEL[*wheel] as char).to_string();
-                type_text(ui, &ch, hosts, path, screen, selected)?;
+                type_text(&ch, screen);
             }
             B::West => return key!(Key::Backspace),
             B::Start => return key!(Key::Return),
-            B::North if matches!(screen, Screen::Address(_)) => {
+            B::North => {
                 return handle(ui, Hit::Invite, hosts, path, screen, selected, set, status);
             }
             B::East => *screen = Screen::Computers,
@@ -1124,20 +1090,12 @@ fn hint(p: &mut Painter, c: &mut sdl3::render::WindowCanvas, x: f32, y: f32, bad
     Ok(r.x + r.w + 8. + lw + 18.)
 }
 
-/// For a computer that is too old for our code: it shows its own.
-fn knock(address: String) -> Screen {
-    let error = laminar_live::viewer::knocked(Viewer::knock(&address), &address);
-    Screen::Pair { address, code: String::new(), error, help: false }
-}
-
 /// Pairs with a code this device shows. The page to go on with.
 fn begin(ui: &RefCell<App>, hosts: &mut Vec<Computer>, path: &Path, address: String) -> Result<Screen> {
     ui.borrow_mut().v1_left = false;
     let error = pair(ui, hosts, path, &address, laminar_live::NEW_CODE)?;
     Ok(if error.is_empty() || std::mem::take(&mut ui.borrow_mut().v1_left) {
         Screen::Computers
-    } else if laminar_live::viewer::shows_its_own(&error) {
-        knock(address)
     } else {
         Screen::Unpaired { address, error }
     })
@@ -1285,7 +1243,7 @@ fn handle(
             *screen = Screen::Computers;
         }
         Hit::Forget => {}
-        Hit::PairNew | Hit::UseAddress => *screen = Screen::Address(String::new()),
+        Hit::PairNew => *screen = Screen::Address(String::new()),
         Hit::Settings => *screen = Screen::Settings,
         Hit::Logs => {
             set.no_logs = !set.no_logs;
@@ -1337,11 +1295,6 @@ fn handle(
                 *screen = Screen::Computers;
             }
         }
-        Hit::Help => {
-            if let Screen::Pair { help, .. } = screen {
-                *help = !*help;
-            }
-        }
     }
     Ok(Flow::Go)
 }
@@ -1376,10 +1329,6 @@ fn key_down(
         (Screen::Address(_), Key::Return) => {
             return handle(ui, Hit::AddressContinue, hosts, path, screen, selected, set, status);
         }
-        (Screen::Pair { code, error, .. }, Key::Backspace) => {
-            code.pop();
-            error.clear();
-        }
         _ => {}
     }
     Ok(Flow::Go)
@@ -1395,7 +1344,6 @@ fn page_id(screen: &Screen, empty: bool) -> u8 {
         Screen::Computers | Screen::Forget if empty => 0,
         Screen::Computers | Screen::Forget => 1,
         Screen::Address(_) => 2,
-        Screen::Pair { .. } => 3,
         Screen::Settings => 4,
         Screen::Sessions(_) => 5,
         Screen::Unpaired { .. } => 6,
@@ -1407,7 +1355,7 @@ fn page_id(screen: &Screen, empty: bool) -> u8 {
 /// and hints take the foot of the text pages.
 fn page_room(screen: &Screen, pad: bool, h: f32) -> f32 {
     match screen {
-        Screen::Address(_) | Screen::Pair { .. } if pad => h - 150.,
+        Screen::Address(_) if pad => h - 150.,
         _ => h,
     }
 }
@@ -1696,53 +1644,6 @@ fn draw(
                 hits.push((r, Hit::Invite));
             }
         }
-        Screen::Pair { address, code, error, help } => {
-            let name = short(address);
-            let mid = pane_x + pane_w / 2.;
-            let mut y = ((h - 330.) / 2. - h * 0.08).max(32.);
-            p.center_text(c, &tr!("Pair with {name}", name = name), mid, y, Font::Semi(28), MIST)?;
-            y += 46.;
-            for line in super::hud::wrap(p, &tr!("Type the code shown in Laminar on {name}.", name = name), Font::Ui(14), pane_w - 32., 2)? {
-                p.center_text(c, &line, mid, y, Font::Ui(14), HAZE)?;
-                y += 20.;
-            }
-            y += 20.;
-            let (gap, split) = (8., 16.);
-            let bw = ((pane_w - 32. - 7. * gap - split) / 8.).min(40.);
-            let x0 = mid - (8. * bw + 7. * gap + split) / 2.;
-            for i in 0..8 {
-                let r = FRect::new(x0 + i as f32 * (bw + gap) + if i >= 4 { split } else { 0. }, y, bw, 52.);
-                p.card(c, r, 8., RAISED, if i == code.len() { MIST } else { LINE })?;
-                if let Some(d) = code.chars().nth(i) {
-                    p.center_text(c, &d.to_string(), r.x + bw / 2., r.y + 13., Font::Mono(20), MIST)?;
-                }
-            }
-            y += 68.;
-            for line in super::hud::wrap(p, error, Font::Ui(12), pane_w - 32., 2)? {
-                p.center_text(c, &line, mid, y, Font::Ui(12), CORAL)?;
-                y += 17.;
-            }
-            y += 28.;
-            for (label, hit) in [(tr!("Enter an address instead"), Hit::UseAddress), (tr!("Where’s the code?"), Hit::Help)] {
-                let (tw, _) = p.measure(label, Font::Ui(14))?;
-                let r = FRect::new(mid - tw / 2. - 8., y, tw + 16., 28.);
-                p.center_text(c, label, mid, y + 5., Font::Ui(14), HAZE)?;
-                hits.push((r, hit));
-                y += 30.;
-            }
-            if *help {
-                let text = tr!("In Laminar on that computer. On Linux, in the terminal it runs in, or its log.");
-                for line in super::hud::wrap(p, text, Font::Ui(12), (pane_w - 32.).min(520.), 3)? {
-                    p.center_text(c, &line, mid, y + 2., Font::Ui(12), HAZE)?;
-                    y += 17.;
-                }
-                y += 11.;
-            }
-            y += 20.;
-            let r = FRect::new(mid - 60., y, 120., 36.);
-            button(p, c, r, tr!("Cancel"), Btn::Secondary)?;
-            hits.push((r, Hit::Cancel));
-        }
         Screen::Settings => {
             // The same rows and words as the Mac viewer's Settings; each
             // computer's own choices are on its page.
@@ -1805,8 +1706,8 @@ fn draw(
         if matches!(screen, Screen::Sessions(_)) {
             p.rrect(c, FRect::new(pane_x, base - 14., pane_w, h - base + 14.), 0., ABYSS)?;
         }
-        if matches!(screen, Screen::Address(_) | Screen::Pair { .. }) {
-            let n = wheel_len(screen);
+        if matches!(screen, Screen::Address(_)) {
+            let n = WHEEL.len();
             let (cell, mid) = (26., pane_x + pane_w / 2.);
             let x0 = mid - cell * n.min(20) as f32 / 2.;
             // Two rows of at most 20; the selected character is raised.
@@ -1847,7 +1748,7 @@ fn draw(
             y += 56.;
         }
         let r = FRect::new(8., y + 4., side - 16., 36.);
-        if matches!(screen, Screen::Address(_) | Screen::Pair { .. }) || EXTRA.get() == 1 {
+        if matches!(screen, Screen::Address(_)) || EXTRA.get() == 1 {
             p.rrect(c, r, 8., RAISED)?;
         }
         // In the computers' columns: the mark where their icons are, the words where their names are.
@@ -1952,7 +1853,7 @@ fn draw(
         Ok(())
     })?;
     // The controller's focus: a clear frame on one control, never lost.
-    if pad.is_some() && !matches!(screen, Screen::Address(_) | Screen::Pair { .. } | Screen::Sessions(_)) {
+    if pad.is_some() && !matches!(screen, Screen::Address(_) | Screen::Sessions(_)) {
         let targets: Vec<usize> = (0..hits.len()).filter(|&i| !matches!(hits[i].1, Hit::Close)).collect();
         let centre = |r: &FRect| (r.x + r.w / 2., r.y + r.h / 2.);
         let pick = match FOCUS.get() {

@@ -372,8 +372,7 @@ impl Inbox {
             return Ok(packet(ACK, id, len));
         }
         ensure!(offset == len, "unexpected report offset");
-        // Battery readings from an older phone: acknowledged, never kept
-        // (no battery in the logs).
+        // Battery readings from an older phone: acknowledged, never kept.
         if kind == ENERGY {
             return Ok(packet(ACK, id, len));
         }

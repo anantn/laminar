@@ -73,7 +73,7 @@ impl App {
         // A fixed picture size doesn't follow the window.
         #[cfg(windows)]
         let fixed = super::shell::size(&super::shell::settings(), &super::shell::CURRENT.lock().unwrap()) > 0;
-        if std::mem::replace(&mut self.v1_toasted, true) {
+        if std::mem::replace(&mut self.v1_toasted, true) || super::shell::settings().menu_opened {
             hud.toast_until = 0.;
         }
         #[cfg(target_os = "linux")]
@@ -845,6 +845,7 @@ impl App {
                         String::new()
                     }
                     // While the host loads the recognizer it keeps the sound.
+                    1 => tr!("Getting ready…").into(),
                     _ if text.is_empty() => tr!("Listening…").into(),
                     _ => text,
                 };

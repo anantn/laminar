@@ -1,7 +1,6 @@
 // Flat bars that move over the whole desktop, 60 and then 30 times a second: how
 // many of them the page really shows. The engine sends some of these pictures as
-// video and some as exact pages, in turn. On 23 Dec 2026 a Linux viewer counted 55
-// pictures a second, and 5 to 14 new ones were on its screen.
+// video and some as exact pages, in turn.
 //   node clients/web/bars.mjs [WIDTHxHEIGHT]
 import { browser, desk as start, finish, HOST, PAGE, pair, pause, run, stop, wait } from './desk.mjs';
 const [width, height] = (process.argv[2] ?? '2560x1440').split('x').map(Number);

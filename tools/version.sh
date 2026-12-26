@@ -20,6 +20,11 @@ clients/windows/ui/laminar.rc|^PRODUCTVERSION |C|,0,0$
 clients/windows/ui/laminar.rc|"FileVersion", "|N|"$
 clients/windows/ui/laminar.rc|"ProductVersion", "|N|"$
 hosts/linux/package/arch/PKGBUILD|^pkgver=|N|.r0.g0000000$
+README.md|/download/v|N|/Laminar-
+README.md|/Laminar-|N|.dmg
+README.md|/Laminar-|N|-Setup.exe
+README.md|/download/v|N|/laminar-host_
+README.md|/laminar-host_|N|_amd64.deb
 T
 }
 # Our own packages in Cargo.lock, which the builds don't change themselves.

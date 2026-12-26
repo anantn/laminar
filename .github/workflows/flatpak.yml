@@ -24,13 +24,18 @@ jobs:
     timeout-minutes: 5
     permissions:
       pages: read
+      contents: read
     outputs: { on: "${{ steps.look.outputs.on }}" }
     steps:
       - id: look
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           how=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>said) || grep -q "HTTP 404" said || { cat said; exit 1; }
-          [[ $how == workflow ]] && echo "on=yes" >>"$GITHUB_OUTPUT" || echo "::warning::GitHub Pages is off or doesn't take its pages from Actions, so nothing goes up."
+          [[ $how == workflow ]] || { echo "::warning::GitHub Pages is off or doesn't take its pages from Actions, so nothing goes up."; exit; }
+          gh api "repos/$GITHUB_REPOSITORY/branches/website" >/dev/null 2>said || {
+            grep -q "HTTP 404" said || { cat said; exit 1; }
+            echo "::warning::There is no branch website yet, so nothing goes up."; exit; }
+          echo "on=yes" >>"$GITHUB_OUTPUT"
   pages:
     needs: ready
     if: needs.ready.outputs.on == 'yes'
@@ -62,3 +67,11 @@ jobs:
         with: { path: site }
       - id: up
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      # GitHub calls it a success and keeps the old pages when it has published for the same commit before.
+      - if: hashFiles('site/flatpak/summary') != ''
+        run: |
+          for i in 1 2 3 4 5 6; do
+            curl -fsS "https://laminardesktop.org/flatpak/summary?$GITHUB_RUN_ID$i" | cmp - site/flatpak/summary && exit
+            sleep 20
+          done
+          echo "The new Flatpak source isn't up. Push a new commit to the branch website, an empty one will do."; exit 1

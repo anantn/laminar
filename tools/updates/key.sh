@@ -4,7 +4,7 @@
 # Needs OpenSSL 3 or later (brew install openssl). The key is a file with a passphrase from its first moment.
 #   key.sh key              makes it, and writes tools/updates/public.key, which belongs in the repository
 #   key.sh proof COPY       COPY is the file fetched back from its backup: is it the same key, and does the passphrase open it?
-#   key.sh list VERSION DIR [NOTES]   DIR holds the release's Laminar.dmg, Laminar-Setup.exe and flatpak-source.tar, or with PART=1 some
+#   key.sh list VERSION DIR [NOTES]   DIR holds the release's Laminar-VERSION.dmg, Laminar-VERSION-Setup.exe and flatpak-source.tar, or with PART=1 some
 #                           of them. Signs them, writes DIR/appcast.xml and renews DIR/SHA256SUMS if it is there. NOTES is a text file:
 #                           what is new, one line for each. The Flatpak source is left for later if its address isn't up yet.
 #   key.sh flatpak DIR      signs only DIR/flatpak-source.tar, also when the rest of the release is out already
@@ -47,8 +47,8 @@ sums() { # FOLDER, and the files that go on the release from here
   local f
   [[ -e $1/SHA256SUMS ]] || return 0
   (cd "$1"
-    { grep -vE ' \*?(Laminar\.dmg|Laminar\.apk|Laminar-Setup\.exe|appcast\.xml|flatpak-source\.tar|Laminar\.flatpakref)$' SHA256SUMS || true
-      for f in Laminar.dmg Laminar.apk Laminar-Setup.exe appcast.xml Laminar.flatpakref flatpak-source.tar; do
+    { grep -vE ' \*?(Laminar-[0-9.]+(\.dmg|\.apk|-Setup\.exe)|appcast\.xml|flatpak-source\.tar|Laminar\.flatpakref)$' SHA256SUMS || true
+      for f in Laminar-*.dmg Laminar-*.apk Laminar-*-Setup.exe appcast.xml Laminar.flatpakref flatpak-source.tar; do
         # Without the .flatpakref the source isn't signed yet, and stays here.
         if [[ -e $f && ($f != flatpak-source.tar || -e Laminar.flatpakref) ]]; then shasum -a 256 "$f"; fi
       done; } >SHA256SUMS.new
@@ -78,6 +78,7 @@ proof)
 list)
   version=${2:?version} files=${3:?folder} notes=${4:-}
   url=${LAMINAR_FILES:-https://github.com/anantn/laminar/releases/download/v$version}
+  mac=Laminar-$version.dmg windows=Laminar-$version-Setup.exe
   unlock
   signed() { printf '%s\n' "$seed" | "$sign" -f - "$@"; } # a pipe: <<< would write it to a file first
   item() { # BUILD SYSTEM FILE [MORE]
@@ -86,27 +87,27 @@ list)
     [[ -z $notes ]] || echo "<description><![CDATA[$(sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s|.*|<p>&</p>|' "$notes")]]></description>"
     echo "<enclosure url=\"$url/$3\" type=\"application/octet-stream\" sparkle:os=\"$2\" $by/></item>"
   }
-  for f in Laminar.dmg Laminar-Setup.exe flatpak-source.tar; do
+  for f in "$mac" "$windows" flatpak-source.tar; do
     [[ -e $files/$f || ${PART:-} == 1 ]] || die "$files has no $f, so nobody there would hear of $version. PART=1 goes on without it"
   done
   list=$files/new.xml # Nothing half made under the real name. sign_update signs a list only if it ends in .xml.
   {
     echo '<?xml version="1.0" encoding="utf-8"?>'
     echo '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><title>Laminar</title>'
-    if [[ -e $files/Laminar.dmg ]]; then
+    if [[ -e $files/$mac ]]; then
       at=$(mktemp -d)
-      hdiutil attach -quiet -nobrowse -readonly -mountpoint "$at" "$files/Laminar.dmg" >&2
+      hdiutil attach -quiet -nobrowse -readonly -mountpoint "$at" "$files/$mac" >&2
       info=$at/Laminar.app/Contents/Info.plist
       is=$(plutil -extract CFBundleShortVersionString raw "$info") build=$(plutil -extract CFBundleVersion raw "$info") least=$(plutil -extract LSMinimumSystemVersion raw "$info")
       hdiutil detach -quiet "$at" >&2
-      [[ $is == "$version" ]] || die "Laminar.dmg says it is $is"
-      item "$build" macos Laminar.dmg "<sparkle:minimumSystemVersion>$least</sparkle:minimumSystemVersion>"
+      [[ $is == "$version" ]] || die "$mac says it is $is"
+      item "$build" macos "$mac" "<sparkle:minimumSystemVersion>$least</sparkle:minimumSystemVersion>"
     fi
-    if [[ -e $files/Laminar-Setup.exe ]]; then
+    if [[ -e $files/$windows ]]; then
       # An installed Laminar refuses a file that says an older version than the list.
       python3 -c 'import sys; sys.exit(("FileVersion\0" + sys.argv[2] + "\0").encode("utf-16-le") not in open(sys.argv[1], "rb").read().replace(b"\0\0\0\0", b"\0\0"))' \
-        "$files/Laminar-Setup.exe" "$version" || die "Laminar-Setup.exe isn't $version"
-      item "$version" windows-x64 Laminar-Setup.exe
+        "$files/$windows" "$version" || die "$windows isn't $version"
+      item "$version" windows-x64 "$windows"
     fi
     echo '</channel></rss>'
   } >"$list"

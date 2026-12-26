@@ -58,8 +58,6 @@ fn profile(name: &str, seed: u64) -> Result<Profile> {
             | "cell-uplink"
             | "cell-step"
             | "cell-loss"
-            | "lte-tmobile"
-            | "lte-verizon"
     ));
     let (p, _) = Profile::load(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../profiles/{name}.toml")),

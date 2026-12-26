@@ -36,8 +36,24 @@ import AppKit
       Array(bytes) == [CGEventType.leftMouseDown, .leftMouseUp].map { UInt8($0.rawValue) })
   }
 
+  static func testHostLaunch() {
+    let home = URL(fileURLWithPath: "/Users/test", isDirectory: true)
+    let bare = ["laminar-host"]
+    let agent = bare + ["--desktop", "virtual", "--share", "--bind", "auto:49761"]
+    precondition(!skipHostLaunch(bare, home: home, exists: { _ in false }))
+    for file in [
+      "/Users/test/Library/LaunchAgents/in.kix.laminar.share.plist",
+      "/Users/test/Library/LaunchAgents/com.dreambard.laminar.share.plist",
+    ] {
+      precondition(skipHostLaunch(bare, home: home, exists: { $0 == file }))
+      precondition(!skipHostLaunch(agent, home: home, exists: { $0 == file }))
+      precondition(!skipHostLaunch(bare + ["--setup"], home: home, exists: { $0 == file }))
+    }
+  }
+
   @MainActor static func main() throws {
     if CommandLine.arguments.count == 2 { exitChild(Int32(CommandLine.arguments[1])!) }
+    testHostLaunch()
     for number in [0, SIGINT, SIGTERM] { try testExit(number) }
     precondition(!macIsLocked(nil) && !macIsLocked([:]))
     precondition(macIsLocked(["CGSSessionScreenIsLocked": NSNumber(value: true)]))

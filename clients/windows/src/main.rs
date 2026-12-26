@@ -119,7 +119,6 @@ struct App {
     /// opens its pairing screen.
     v1_pair_again: bool,
     /// Pairing words are on screen while the connect runs.
-    v1_showing_words: bool,
     /// The code this device shows while it pairs.
     v1_code: Option<Code>,
     /// The person left the code: Some(true) to type the computer's own.
@@ -142,7 +141,7 @@ static OVER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 fn over_shot(app: &mut App, what: &str, out: &str) -> Result<()> {
     let _ = OVER.set(out.into());
     (app.v1_host, app.v1_address) = ("Workshop".into(), "workshop.local:49761".into()); // English
-    let first = ["wait", "waking", "unreachable", "words", "code", "code-again", "code-ssh"].contains(&what);
+    let first = ["wait", "waking", "unreachable", "code", "code-again", "code-ssh"].contains(&what);
     if !first
         && let Ok(bg) = std::env::var("LAMINAR_BAR_BG")
         && let Ok(s) = sdl3::surface::Surface::load_bmp(bg)
@@ -164,9 +163,6 @@ fn over_shot(app: &mut App, what: &str, out: &str) -> Result<()> {
         let until = std::time::Instant::now() + Duration::from_secs(178);
         app.v1_code = Some(Code { digits: "4827".into(), until, again: kind == "-again", ssh: kind == "-ssh", copied: None, buttons: vec![] });
         return app.v1_show_code();
-    }
-    if what == "words" {
-        return app.v1_words("oak snow train star sea wave");
     }
     if ["taken", "ended", "removed", "busy", "away"].contains(&what) {
         let creator = app.canvas.texture_creator();
@@ -196,7 +192,12 @@ fn bar_shot(app: &mut App, out: &str) -> Result<()> {
     // --ui-mic-none: that computer has no use for one.
     hud.mic = (!std::env::args().any(|a| a == "--ui-mic-none")).then(|| std::env::args().any(|a| a == "--ui-mic-on"));
     hud.mic_waits = std::env::args().any(|a| a == "--ui-mic-waits");
-    hud.dictating = std::env::args().find_map(|a| a.strip_prefix("--ui-dictate=").map(|v| v == "on"));
+    // --ui-dictate=loading: the computer isn't ready to listen yet.
+    let dictate = std::env::args().find_map(|a| a.strip_prefix("--ui-dictate=").map(str::to_owned));
+    hud.dictating = dictate.as_deref().map(|v| v != "off");
+    if dictate.as_deref() == Some("loading") {
+        hud.caption = tr!("Getting ready…").into();
+    }
     // As a Windows PC, or one of the other two.
     let mac = std::env::args().any(|a| a == "--ui-mac");
     hud.there(&shell::bar_of(&shell::settings(), "workshop:49761"), (mac, !mac && !std::env::args().any(|a| a == "--ui-linux")));
@@ -361,17 +362,15 @@ impl App {
 }
 
 // CORE1 asks synchronously on the SDL thread, while the connection borrows no UI state.
-/// Where the connecting thread sends pairing words for the window to show.
-/// Event 2: the words. 5: the code this device shows, until event 0.
+/// Where the connecting thread sends the code for the window to show: event 5, until event 0.
 static WORDS: std::sync::Mutex<Option<std::sync::mpsc::Sender<(i32, String)>>> = std::sync::Mutex::new(None);
 /// Called on the connecting thread.
 extern "C" fn compare(event: i32, words: *const c_char, seconds: u32) -> i32 {
-    if !matches!(event, 0 | 2 | 5) {
-        return 1;
+    if !matches!(event, 0 | 5) {
+        return (event != 2).into(); // no connect here has words to compare
     }
     let words = if words.is_null() { "".into() } else { unsafe { CStr::from_ptr(words) }.to_string_lossy() };
     match event {
-        2 => emit(serde_json::json!({"event": "words", "words": words})),
         5 => {
             let ssh = panel::over_ssh(&words);
             emit(serde_json::json!({"event": "code", "code": words, "seconds": seconds,
@@ -722,17 +721,13 @@ fn connect(
                         | Event::GamepadButtonDown { button: sdl3::gamepad::Button::East, .. }
                 );
             }
-            if app.quit || back && app.v1_code.is_none() && !app.v1_showing_words {
+            if app.quit || back && app.v1_code.is_none() {
                 laminar_live::viewer::stop_asking();
                 // The attempt finishes or fails on its own; nothing waits for it.
                 *WORDS.lock().unwrap() = None;
                 return Ok(());
             }
             match heard.try_recv() {
-                Ok((2, words)) => {
-                    app.v1_words(&words)?;
-                    app.v1_showing_words = true;
-                }
                 Ok((5, digits)) => {
                     let until = std::time::Instant::now() + Duration::from_secs(180);
                     let ssh = app.v1_code.as_ref().map_or_else(|| std::env::args().any(|a| a == "--ui-presses=x"), |c| c.ssh);
@@ -740,12 +735,10 @@ fn connect(
                 }
                 Ok(_) => app.v1_code = None,
                 Err(_) if app.v1_code.is_some() => app.v1_show_code()?,
-                Err(_) if !app.v1_showing_words => app.v1_connecting(streamed && retry > 0, &last)?,
-                Err(_) => {}
+                Err(_) => app.v1_connecting(streamed && retry > 0, &last)?,
             }
         };
         *WORDS.lock().unwrap() = None;
-        ui.borrow_mut().v1_showing_words = false;
         ui.borrow_mut().v1_code = None;
         let attempt = attempt.map(|(dialed, saved): (laminar_live::viewer::Dialed, Vec<u8>)| {
             host.saved = saved;
@@ -917,8 +910,7 @@ fn main() -> Result<()> {
         trace(&format!("ignored an unknown option: {bad}"));
         let _ = IGNORED.set(format!("Ignored the unknown option {bad}"));
     }
-    // The person's language, before the first text shows. There is
-    // none yet but a made-up one, for pictures.
+    // The person's language, before the first text shows.
     if let Some(file) = std::env::args().find_map(|a| a.strip_prefix("--texts=").map(str::to_owned)) {
         ensure!(laminar_live::texts::set(&std::fs::read_to_string(file)?), "that language can't be read");
     }
@@ -1120,7 +1112,6 @@ fn run() -> Result<()> {
         v1_look: None,
         v1_signed: None,
         v1_pair_again: false,
-        v1_showing_words: false,
         v1_code: None,
         v1_left: false,
         frozen: None,
@@ -1361,25 +1352,6 @@ impl App {
         {
             let _ = surface.save_bmp(&shot);
         }
-        ensure!(present(&mut self.canvas), "SDL present failed");
-        Ok(())
-    }
-
-    /// Pairing by words: the six words to compare with the host's, in the
-    /// same look as connecting (the host is where they are approved).
-    fn v1_words(&mut self, words: &str) -> Result<()> {
-        let creator = self.canvas.texture_creator();
-        let mut p = ui::Painter::new(&creator, ui_scale(self.canvas.window()));
-        let (w, h) = self.v1_frame(&mut p)?;
-        p.center_text(
-            &mut self.canvas,
-            tr!("Choose Pair there only if it shows the same words"),
-            w / 2.,
-            h / 2. - 36.,
-            ui::Font::Semi(17),
-            ui::HAZE,
-        )?;
-        p.center_text(&mut self.canvas, words, w / 2., h / 2. + 8., ui::Font::Semi(24), ui::MIST)?;
         ensure!(present(&mut self.canvas), "SDL present failed");
         Ok(())
     }

@@ -202,8 +202,21 @@ Section
   ${If} ${FileExists} "$WINDIR\Sysnative\msvcp140.dll"
   ${AndIf} ${FileExists} "$WINDIR\Sysnative\vcruntime140.dll"
   ${AndIf} ${FileExists} "$WINDIR\Sysnative\vcruntime140_1.dll"
-    Delete "$INSTDIR\speech-0.6.0\msvcp140.dll"
-    Delete "$INSTDIR\speech-0.6.0\vcruntime140*.dll"
+    RMDir /r "$INSTDIR\runtime"
+  ${EndIf}
+  ; 0.10 came with the speech recognizer. Since then the host fetches it when dictation is turned on
+  ; (core/live/src/model.rs), and who has it on already keeps the one from before.
+  ${If} ${FileExists} "$LOCALAPPDATA\Laminar\Dictation\on"
+  ${AndIf} ${FileExists} "$INSTDIR.old\speech-0.6.0\transcribe.dll"
+  ${AndIfNot} ${FileExists} "$LOCALAPPDATA\Laminar\Dictation\speech-0.6.0\*.*"
+    RMDir /r "$LOCALAPPDATA\Laminar\Dictation\moving"
+    CreateDirectory "$LOCALAPPDATA\Laminar\Dictation\moving"
+    ClearErrors
+    CopyFiles /SILENT "$INSTDIR.old\speech-0.6.0" "$LOCALAPPDATA\Laminar\Dictation\moving"
+    ${IfNot} ${Errors}
+      Rename "$LOCALAPPDATA\Laminar\Dictation\moving\speech-0.6.0" "$LOCALAPPDATA\Laminar\Dictation\speech-0.6.0"
+    ${EndIf}
+    RMDir /r "$LOCALAPPDATA\Laminar\Dictation\moving"
   ${EndIf}
   !insertmacro TaskOn
   ; Whoever uses this PC from afar can't repair it, so a host that ran before has to run now.

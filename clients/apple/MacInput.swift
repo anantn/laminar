@@ -273,8 +273,8 @@ extension Surface {
           link.loneSend = nil
           // Command-Tab away and back, or a menu, doesn't count either.
           guard link.controlling, !link.controlsOpen, NSApp.isActive else { return }
-          link.macKey(key, down: true, modifiers: 1)
-          link.macKey(key, down: false, modifiers: 0)
+          link.macKey(key, down: true, modifiers: 1, lone: true)
+          link.macKey(key, down: false, modifiers: 0, lone: true)
         }
         link.loneSend = send
         DispatchQueue.main.asyncAfter(deadline: .now() + DoubleTap.window, execute: send)
@@ -305,6 +305,13 @@ extension Surface {
     }
     super.flagsChanged(with: e)
   }
+  /// Command and Option held here go down there too, now that something comes with them.
+  private func sendWaiting(_ keys: Set<UInt16>, _ modifiers: UInt16) {
+    for (key, sent) in link.waiting where !sent && keys.contains(key) {
+      link.macKey(key, down: true, modifiers: modifiers)
+      link.waiting[key] = true
+    }
+  }
   override func keyDown(with e: NSEvent) {
     link.controlTap.other()
     link.clearLone()
@@ -327,12 +334,15 @@ extension Surface {
       return
     }
     guard link.controlling else { return }
-    if link.physicalKeys && (asKey(e) || link.heldHere.contains(e.keyCode)) {
+    // The repeat of a key that Command joined or left while it was down is no
+    // new shortcut and no letter: V would paste again and again, or be typed.
+    if link.turnsCommand {
+      let command = e.modifierFlags.contains(.command)
+      if !e.isARepeat { begun[e.keyCode] = command } else if begun[e.keyCode] ?? command != command { return }
+    }
+    if link.physicalKeys && (asKey(e) || link.heldHere[e.keyCode] != nil) {
       // Held there for as long as here: games look at which keys are down.
-      for (key, sent) in link.waiting where !sent {
-        link.macKey(key, down: true, modifiers: e.wireFlags)
-        link.waiting[key] = true
-      }
+      sendWaiting([54, 55, 58, 61], e.wireFlags)
       link.macKey(e.keyCode, down: true, modifiers: e.wireFlags)
       // AppKit sends no key-up for a key pressed with Command: up at once.
       if e.modifierFlags.contains(.command) { link.macKey(e.keyCode, down: false, modifiers: e.wireFlags) }
@@ -345,11 +355,11 @@ extension Surface {
     }
     switch e.keyCode {
     case 48, 53, 96...101, 103, 109, 111, 115...126:
-      action(9, key: e.keyCode, modifiers: e.wireFlags)
+      action(9, key: e.keyCode, modifiers: link.there(modifiers: e.wireFlags))
     default:
       let text = e.wireFlags & 7 == 0 ? e.characters : e.charactersIgnoringModifiers
       for c in (text ?? "").utf16 {
-        action(4, key: c == 127 ? 8 : c, modifiers: e.wireFlags)
+        action(4, key: c == 127 ? 8 : c, modifiers: link.there(modifiers: e.wireFlags))
       }
     }
   }
@@ -377,13 +387,17 @@ extension Surface {
     }
     switch e.charactersIgnoringModifiers?.lowercased() {
     case "f":
+      // The menu first: it closes by itself while the window changes, and would open again.
+      link.toggleControls.send()
       window?.turnFullScreen()
+      return true
     case "q":
       // Command mode is already deliberate: Q ends at once, like Windows.
       link.toggleControls.send()
       link.disconnect()
       return true
     case "r": lockToggle()
+    case "m" where !link.remoteMac: link.setCommandCtrl(!link.commandCtrl)
     case "d" where link.dictation.ready: link.dictate()
     default:
       if e.keyCode != 53 { return false }
@@ -455,6 +469,8 @@ extension Surface {
       return
     }
     guard locked || move(e) else { return }
+    // Command and a click is Ctrl and a click there. In a game only keys count.
+    if link.turnsCommand, link.physicalKeys, !locked { sendWaiting([54, 55], e.wireFlags) }
     press(UInt16(e.buttonNumber), modifiers: e.wireFlags)
   }
   override func mouseUp(with e: NSEvent) {
@@ -656,9 +672,7 @@ extension NSWindow {
 /// Full screen for a stream: its window lies over the whole display, without a
 /// frame, on the Space where it was. macOS's own full screen won't do. It stays
 /// below the camera and leaves the strip beside it black, which nothing public
-/// changes, and it lets this Mac's menu bar down over the other computer's. Here
-/// the picture goes up to the edge, and no bar but the other computer's is there.
-/// So it is the same on displays without a camera.
+/// changes, and it lets this Mac's menu bar down over the other computer's.
 @MainActor final class FullPanel {
   /// The window went over the whole display, or came back.
   static let turned = Notification.Name("laminar.fullPanel")

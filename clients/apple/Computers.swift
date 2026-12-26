@@ -211,16 +211,6 @@ struct Computer: Codable, Identifiable {
       return (try? JSONDecoder().decode([[String]].self, from: Data(String(cString: text).utf8))).map { ($0, own ?? []) }
     }.value
   }
-  func requestCode() async -> String {
-    guard rendezvous.isEmpty else { return T("Open Laminar on that computer to see its code.") }
-    let address = destination
-    // Core's words, the same on every viewer; empty when the code shows.
-    return await Task.detached {
-      var text = [CChar](repeating: 0, count: 512)
-      let n = live_knock_words(address, &text, text.count)
-      return n > 0 && n < text.count ? String(cString: text) : ""
-    }.value
-  }
   func matches(_ service: Nearby) -> Bool {
     if let pinID { return pinID == service.id }
     return Self.endpoint(address) == service.address
@@ -418,8 +408,7 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
 
   var scanning: Bool { !checking.isEmpty }
   func availability(_ computer: Computer) -> LinkState {
-    // Never Connecting: only a session connects. Otherwise every other
-    // computer says Connecting while one streams.
+    // Never Connecting: only a session connects.
     guard let up = reachable[computer.destination] else { return .unknown }
     return up == 1 ? .ready : .unreachable
   }
@@ -667,18 +656,13 @@ struct ComputerEditor: View {
   @Environment(\.dismiss) private var dismiss
   @State var draft: Computer
   #if os(tvOS)
-  @State private var code = ""
-  @State private var pairingNotice = ""
-  #endif
-  #if os(tvOS)
   @State private var showAdvanced = true
   #else
   @State private var showAdvanced = false
   #endif
   let existing: [Computer]
-  let pair: Bool
   var forget: (() -> Void)? = nil
-  let save: (Computer, String?) -> Void
+  let save: (Computer) -> Void
 
   private var address: String { draft.address.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var empty: Bool { address.isEmpty }
@@ -690,7 +674,7 @@ struct ComputerEditor: View {
     }
   }
   private var adding: Bool { draft.id.isEmpty }
-  private var title: String { pair ? T("Pair computer") : adding ? T("Add computer") : T("Edit \(draft.title)") }
+  private var title: String { adding ? T("Add computer") : T("Edit \(draft.title)") }
   @ViewBuilder private var advanced: some View {
     TextField(T("Connect to"), text: $draft.route, prompt: port(T("Connect to")))
   }
@@ -716,7 +700,7 @@ struct ComputerEditor: View {
   private var saveButton: some View {
     Button(finding ? T("Looking…") : adding ? T("Continue") : T("Save")) {
       draft.address = address
-      guard adding else { return save(draft, nil) }
+      guard adding else { return save(draft) }
       finding = true
       Task {
         let found = await Computer.find(address)
@@ -725,7 +709,7 @@ struct ComputerEditor: View {
         // It may be in the list with the port that was found.
         guard !duplicate else { return }
         draft.id = Computer.endpoint(address)
-        save(draft, nil)
+        save(draft)
       }
     }.disabled(empty || finding || (adding && duplicate)).onDisappear { finding = false }
   }
@@ -796,26 +780,6 @@ struct ComputerEditor: View {
     #else
     NavigationStack {
       Form {
-        #if os(tvOS)
-        if pair {
-          Section {
-            SecureField(T("8-digit code"), text: $code)
-          } header: { Text(T("Pair with \(draft.title)")) }
-            footer: { Text(pairingNotice.isEmpty ? T("Type the code shown in Laminar on \(draft.title).") : pairingNotice) }
-            .task { pairingNotice = await draft.requestCode() }
-          row { Button(T("Pair and connect")) { save(draft, code) } }
-            .disabled(code.count != 8 || !code.allSatisfy(\.isNumber) || empty)
-            #if FIXTURE
-            .task {
-              guard CommandLine.arguments.contains("--pair-screen"), draft.address == "127.0.0.1:49785",
-                let pin = argument("--code") else { return }
-              code = pin
-              do { try await Task.sleep(for: .seconds(4)) } catch { return }
-              save(draft, code)
-            }
-            #endif
-        }
-        #endif
         fields
         #if os(tvOS)
         if draft.paired {
@@ -826,7 +790,7 @@ struct ComputerEditor: View {
           Section { row { Button(T("Forget \(draft.title)"), role: .destructive, action: forget) } }
         }
         #if os(tvOS)
-        if !pair { row { saveButton } }
+        row { saveButton }
         row { Button(T("Cancel")) { dismiss() } }
         #endif
       }
@@ -836,7 +800,7 @@ struct ComputerEditor: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button(T("Cancel")) { dismiss() } }
-        if !pair { ToolbarItem(placement: .confirmationAction) { saveButton } }
+        ToolbarItem(placement: .confirmationAction) { saveButton }
       }
       #else
       .frame(maxWidth: 1120)
@@ -898,7 +862,7 @@ struct ComputerList: View {
     return rows.first { $0.id == selection } ?? recent ?? rows.first
   }
   /// The computer connected to last: what the list shows after a session
-  /// and after a restart (not back to the first one).
+  /// and after a restart.
   private var recent: Computer? {
     computers.rows.filter { $0.paired && $0.lastConnected != nil }.max { $0.lastConnected! < $1.lastConnected! }
   }
@@ -1004,7 +968,7 @@ struct ComputerList: View {
       .sheet(isPresented: $scanning) { ScanPage(letting: Letting(computers.rows)) }
       #endif
       .onChange(of: editor?.id) {
-        if !busy { link.code = ""; link.comparison = ""; link.status = "" }
+        if !busy { link.code = ""; link.status = "" }
       }
       .confirmationDialog(T("Forget \(removal?.title ?? "")?"),
         isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
@@ -1018,9 +982,6 @@ struct ComputerList: View {
       // On the iPhone the list comes back only after Pair again leaves the
       // stream page, so a request made there is still waiting.
       .onAppear { openPairRequest() }
-      .onReceive(NotificationCenter.default.publisher(for: .init("PairingWords"))) {
-        link.comparison = $0.object as? String ?? ""
-      }
       .onDisappear { computers.stop() }
       #if !os(tvOS) && !UI_TEST
       // Nothing answered: perhaps the PC is on and nobody has signed in yet.
@@ -1098,13 +1059,12 @@ struct ComputerList: View {
   }
   #endif
   private func edit(_ item: Editor) -> some View {
-    ComputerEditor(draft: item.computer, existing: computers.saved, pair: item.pair,
+    ComputerEditor(draft: item.computer, existing: computers.saved,
       forget: item.computer.id.isEmpty ? nil : { editor = nil; removal = item.computer }
-    ) { result, code in
+    ) { result in
       var result = result
       // The sheet may be older than what a session kept about its window.
       if let now = computers.saved.first(where: { $0.id == result.id }) { (result.fullScreen, result.frame) = (now.fullScreen, now.frame) }
-      if let code { editor = nil; connect(result, code, result.defaults); return }
       computers.save(result)
       selection = result.id
       editor = item.computer.id.isEmpty ? Editor(computer: result, pair: true) : nil
@@ -1340,7 +1300,6 @@ struct ComputerList: View {
     Form {
       Text(T("Computers")).font(.largeTitle.bold())
       messages
-      if busy && !link.comparison.isEmpty { Text(link.comparison) }
       groups
       Button(action: add) { Label(T("Add computer"), systemImage: "plus") }.disabled(busy || link.active)
       Section(T("Display")) {

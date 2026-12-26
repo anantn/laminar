@@ -37,6 +37,9 @@ if [ "$1" = configure ] && [ -d /run/udev ]; then
   udevadm control --reload || true
   udevadm trigger --subsystem-match=misc || true
 fi
+if [ "$1" = configure ] && [ -n "$2" ]; then
+  echo "If this computer is shared, the version from before may still be running. \"laminar status\" says so, and \"laminar\" changes to the new one now. That ends a session."
+fi
 T
 chmod 755 "$root/DEBIAN/postinst"
 dpkg-deb --root-owner-group -Zxz -b "$root" "out/linux/laminar-host_${version}_amd64.deb"

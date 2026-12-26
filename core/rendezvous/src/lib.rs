@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::{Read, Write},
-    net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
@@ -291,18 +291,6 @@ pub fn binding(request: &[u8], source: SocketAddr) -> Option<[u8; 32]> {
     b[26..28].copy_from_slice(&(source.port() ^ 0x2112).to_be_bytes());
     b[28..].copy_from_slice(&(u32::from(*source.ip()) ^ 0x2112a442).to_be_bytes());
     Some(b)
-}
-pub fn stun(socket: UdpSocket) -> Result<()> {
-    let mut rates = Rates::default();
-    let mut buf = [0; 2048];
-    loop {
-        let (n, source) = socket.recv_from(&mut buf)?;
-        if let Some(reply) = binding(&buf[..n], source)
-            && rates.admit(source.ip(), 1024, 48)
-        {
-            let _ = socket.send_to(&reply, source);
-        }
-    }
 }
 
 #[cfg(test)]

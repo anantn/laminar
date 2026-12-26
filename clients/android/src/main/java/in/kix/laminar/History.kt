@@ -42,8 +42,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.*
 
-// For a phone, the same parts, order and words as every
-// viewer. The numbers and words come from core/live/src/history.rs.
+// Sessions on a phone follow the same order as on every viewer. The numbers and words come from core/live/src/history.rs.
 
 private val panel = Color(0xFF0C1833)
 private val lines = Color(0xFF22325A)

@@ -13,6 +13,8 @@ import SwiftUI
   // False while asking for the microphone. Then every word counts, even while
   // the host still loads the recognizer: it keeps the sound until it can.
   @Published private(set) var listening = false
+  /// The host loads the recognizer and says when it listens.
+  @Published private(set) var loading = false
   // Heard but not typed yet, so a correction is seen, never sent.
   @Published private(set) var caption = ""
   nonisolated let notice = PassthroughSubject<String, Never>()
@@ -59,7 +61,7 @@ import SwiftUI
     case .withdrawn: ready = false; stop()
     case .preparing, .listening:
       guard on, !waiting else { return }
-      if seen { (listening, caption) = (true, text) } else { wait() }
+      if seen { (listening, loading, caption) = (true, state == .preparing, text) } else { wait() }
     // It can also fail after the person stopped, before it typed their words.
     case .off: if on { stop(text) } else if !text.isEmpty { notice.send(text) }
     }
@@ -75,6 +77,7 @@ import SwiftUI
   }
   #if UI_TEST || FIXTURE || AUDIO_TEST
   func offer() { ready = true }
+  func previewLoading() { (ready, on, listening, loading) = (true, true, true, true) }
   func preview(_ words: String) { (ready, on, listening, caption) = (true, true, true, words) }
   #endif
 }
@@ -101,7 +104,7 @@ struct DictationCaption: View {
       HStack(spacing: 10) {
         Image(systemName: "waveform").symbolEffect(.variableColor.iterative, options: .repeating)
           .foregroundStyle(Color.flow)
-        Text(!dictation.listening ? T("Getting ready…") : dictation.caption.isEmpty ? T("Listening…") : dictation.caption)
+        Text(!dictation.listening || dictation.loading ? T("Getting ready…") : dictation.caption.isEmpty ? T("Listening…") : dictation.caption)
           .lineLimit(1).truncationMode(.head).frame(maxWidth: width, alignment: .leading)
           .fixedSize(horizontal: true, vertical: false)
         Button { dictation.stop() } label: { Image(systemName: "xmark.circle.fill").imageScale(.large) }

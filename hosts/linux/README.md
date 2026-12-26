@@ -10,7 +10,7 @@ It shares the desktop you are signed in to, or a private one on a computer witho
 
 ## Build it
 
-On 64-bit Ubuntu or Debian. [Get the source and Rust](../../README.md#build-it) first, and run everything from the top folder. These are the packages for the X11 host:
+On 64-bit Ubuntu or Debian. [Get the source and Rust](../../docs/build.md) first, and run everything from the top folder. These are the packages for the X11 host:
 
 ```sh
 sudo apt install build-essential cmake curl git pkg-config libx11-dev libxext-dev libxfixes-dev libxtst-dev libpulse-dev libva-dev
@@ -28,11 +28,11 @@ Then one of these, for what encodes the picture:
 
 ## As a package
 
-`bash hosts/linux/package/deb.sh` makes a package for Ubuntu 24.04, Debian 13 and newer out of both hosts, X11 and Wayland. Build it on Ubuntu 24.04, after both build scripts. Install it with `sudo apt install ./out/linux/laminar-host_*.deb`, and run `laminar` in a terminal on the desktop you want to share. That picks the host for this desktop, shares now and after every sign-in, lists this computer's addresses and takes the four digits of a new device. `laminar --help` has the rest. Settings go into `~/.config/laminar.conf`, one a line: on a computer without a card that encodes, such as a virtual machine, write `LAMINAR_NO_HARDWARE=1` there, and in a container `LAMINAR_ADDRESS=` with the address that other devices reach it by. After `laminar off` and removing the package, the pairings are still in `~/.laminar`. It uses Tailscale's address too if Tailscale runs. The package also lets the person at the computer make the controllers that a viewer sends.
+`bash hosts/linux/package/deb.sh` makes a package for Ubuntu 24.04, Debian 13 and newer out of both hosts, X11 and Wayland. Build it on Ubuntu 24.04, after both build scripts. Install it with `sudo apt install ./out/linux/laminar-host_*.deb`, and run `laminar` in a terminal on the desktop you want to share. That picks the host for this desktop, shares now and after every sign-in, lists this computer's addresses and takes the four digits of a new device. `laminar --help` has the rest. After installing a newer package, the old version keeps sharing while a device is connected or a program that was started through Laminar still runs. After that it changes to the new one by itself. Coming from 0.10 or 0.11, run `laminar` once more or sign in again. Settings go into `~/.config/laminar.conf`, one a line: on a computer without a card that encodes, such as a virtual machine, write `LAMINAR_NO_HARDWARE=1` there, and in a container `LAMINAR_ADDRESS=` with the address that other devices reach it by. After `laminar off` and removing the package, the pairings are still in `~/.laminar`. It uses Tailscale's address too if Tailscale runs. The package also lets the person at the computer make the controllers that a viewer sends.
 
 On Arch and what is built on it, such as Omarchy, `makepkg -si` in [`package/arch`](package/arch) builds and installs the same host and the viewer from the newest commit. Then `laminar` shares this computer, and `laminar-viewer` opens another one.
 
-The page for browsers is in a package only if `bash clients/web/build.sh` ran before the host was built (what that needs is in [the main guide](../../README.md#build-it)).
+The page for browsers is in a package only if `bash clients/web/build.sh` ran before the host was built (what that needs is in [the main guide](../../docs/build.md)).
 
 Without the package, start the host by hand:
 
@@ -139,7 +139,7 @@ g++ -std=c++20 -O3 -Itarget/linux -Icore/live/include -I. tests/conform/linux_ca
   -lX11 -lXext -ldl -pthread -o target/linux/capture && target/linux/capture
 ```
 
-On a Mac with hardware decoding, enter the host's eight digits when prompted by the shell below. The test sends a click and an A key to the private pattern window. Only run it against that fixture. The red square must turn blue and the viewer must decode the tone.
+On a Mac with hardware decoding, enter the code that the fixture prints (`Pair 12345678`, opened for tests only) when prompted by the shell below. The test sends a click and an A key to the private pattern window. Only run it against that fixture. The red square must turn blue and the viewer must decode the tone.
 
 ```sh
 read -r LINUX_CODE

@@ -438,6 +438,7 @@ struct Look {
   bool asked = false, sure = false; // the X server read this picture; and this one or one like it
   bool calm = false;                // little of the screen changed last time
   bool kept = false;                // the picture is on the card too
+  unsigned top = 0;                 // rows read once more after a copy: the first of what moved last time
   const uint32_t *differ = nullptr; // where the card found it to differ from the last. Then nothing else was fetched
   static constexpr int enough = 8;
   static constexpr uint64_t rest = 300'000'000; // slow games have pauses too
@@ -545,6 +546,24 @@ struct Look {
     back.stamp = stamp;
     return !asked || back.capture(stamp);
   }
+  // Whether the top rows had moved on when the copy was done: then those below are of the next
+  // picture. The X server says so, as a second reading by a full card waits for a turn of its
+  // own (24 ms). One kept on the card isn't asked for: that copy takes far less time.
+  bool passed(Strip &strip, const Slot &back, const uint32_t *from) const {
+    long w = back.im->width;
+    if (kept || differ || !ask(strip.slots[0], top)) return false;
+    return !same(strip.slots[0], from ? from - top * w : back.pixels() + top * w, from ? -w : w);
+  }
+  void begins(const Slot &now, const Slot &last, const std::vector<uint32_t> &changed) {
+    size_t across = (now.im->width + 63) / 64, most = 0, row = 0;
+    std::vector<size_t> n(changed.size() / across);
+    for (size_t i = 0; i < changed.size(); ++i) most = std::max(most, n[i / across] += !!changed[i]);
+    while (n[row] * 2 < most) ++row; // not a clock above a game
+    for (unsigned at : {0, 16, 32, 48}) {
+      top = std::min<unsigned>(row * 64 + at, now.im->height - Strip::rows);
+      if (Strip::differs(now, top, last, top)) break;
+    }
+  }
   void found(bool changed, uint64_t stamp, const std::vector<uint32_t> &squares) {
     if (changed) calm = size_t(std::count_if(squares.begin(), squares.end(), [](auto n) { return n; })) <= squares.size() / 4;
     if (kept || changed) card.keep(kept);
@@ -613,6 +632,7 @@ struct Capture {
       bool blind = !drawn.damage; // the timer found a change that no report came for
       bool owed = false;     // the last change had none yet
       uint64_t reported = 0; // a report whose picture has not shown up yet
+      uint64_t aside = 0;    // when the timer last moved out of a program's way
       uint64_t before = 0;   // the report of the picture before
       unsigned looks = 0;    // since the last new picture
       int steady = 0;        // up while pictures come one at a time, no faster than hz
@@ -649,8 +669,13 @@ struct Capture {
         auto now = steady_clock::now();
         auto stamp = live_clock();
         bool copied = look(*back, *last, strip.y, stamp, watch, from);
-        // A picture that came during the copy left half of itself there.
-        if (copied && watch && seen == Strip::Elsewhere && strip.moved(*last)) {
+        // A picture that came during the copy left half of itself there. Without a compositor one
+        // can come during every copy, so the next ones then begin as this second one does. Not
+        // each time: a program that draws without a limit comes at any moment, and is met anyway.
+        bool passed = copied && timer && look.passed(strip, *back, from);
+        // Nor after a slow look, as the first after a rest is (20 ms): when it came is anybody's guess.
+        if (passed && stamp - aside > 500'000'000 && live_clock() - stamp < uint64_t(step.count()) / 3) next = steady_clock::now(), aside = stamp;
+        if (passed || (copied && watch && seen == Strip::Elsewhere && strip.moved(*last))) {
 #ifdef CARD_TEST
           ++strip.again;
 #endif
@@ -705,7 +730,7 @@ struct Capture {
         }
         moving = changed ? std::min(moving + 1, 3) : 0;
         if (!changed) continue;
-        if (last->stamp) strip.learn(*back, *last, compare.last);
+        if (last->stamp) strip.learn(*back, *last, compare.last), look.begins(*back, *last, compare.last);
         // After motion the last look can find what was reported long before.
         bool known = reported || !last->stamp || seen == Strip::Nothing;
         early = !known && !timer && !watch;

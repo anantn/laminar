@@ -12,7 +12,7 @@
 //! 16:9, 4:3 or 5:4, either way up), ask for that size instead: every host
 //! has it as a mode, games list it, and the black it costs is a thin band.
 //! A Duo then asks for the same size folded and open, so folding it keeps the
-//! session as it is (snap to a reasonable resolution).
+//! session as it is.
 //!
 //! The answer goes in the offer's existing width, height and scale: width and
 //! height in pixels, scale in pixels per point, so points are width / scale.

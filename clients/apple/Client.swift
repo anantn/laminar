@@ -413,7 +413,6 @@ final class Link: ObservableObject, @unchecked Sendable {
   var didConnect: ((Computer) -> Void)?
   func forget(_ host: String, completion: @escaping () -> Void) {
     status = T("Forgetting…")
-    comparison = ""
     worker.async {
       if self.account == host {
         self.lock.withLock { self.session = nil }
@@ -483,8 +482,23 @@ final class Link: ObservableObject, @unchecked Sendable {
     loneSend?.cancel()
     loneSend = nil
   }
-  /// Keys of this Mac held down on the host now.
-  var heldHere: Set<UInt16> = []
+  /// Keys of this Mac held down on the host now, and as which key there.
+  var heldHere: [UInt16: UInt16] = [:]
+  /// On a Windows or Linux computer Command with another key is Ctrl, unless
+  /// the person chose the Windows key for it (More, for each computer).
+  /// Command by itself is the Windows key either way.
+  @Published private(set) var commandCtrl = true
+  var turnsCommand: Bool { commandCtrl && !remoteMac }
+  static func commandCtrl(_ id: String) -> Bool {
+    UserDefaults.standard.object(forKey: "commandCtrl.\(id)") as? Bool ?? true
+  }
+  func setCommandCtrl(_ on: Bool) {
+    keysUp() // none stays down as what it was before
+    commandCtrl = on
+    if let id = selected?.id { UserDefaults.standard.set(on, forKey: "commandCtrl.\(id)") }
+  }
+  /// The modifiers as the computer gets them (Command 1, Control 4).
+  func there(modifiers m: UInt16) -> UInt16 { turnsCommand && m & 1 != 0 ? m & ~1 | 4 : m }
   @Published var macLocked = false {
     didSet {
       #if !os(tvOS)
@@ -771,14 +785,10 @@ final class Link: ObservableObject, @unchecked Sendable {
   var gapStart: Double?
   #endif
   var suspended = false
-  @Published var comparison = ""
   /// The code this device shows while it waits to be let in: type it on the computer.
   @Published var shownCode: String?
   /// The link whose connect shows it: the prompt's callback has no context.
   private static weak var asking: Link?
-  /// Why the last connect with the code "new" failed (live_pairing_ended). Set
-  /// before `status`.
-  @Published var pairingEnded = 0
   @Published var status = ""
   @Published var active = false {
     didSet {
@@ -1052,9 +1062,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     lock.withLock { closing = false }
     live_hurry()  // an earlier session's close stops waiting for its host
     desired = true
-    comparison = ""
     shownCode = nil
-    pairingEnded = 0
     Self.asking = self
     if waking == nil { status = T("Connecting…") }
     let (waking, others) = (waking, others)
@@ -1084,11 +1092,9 @@ final class Link: ObservableObject, @unchecked Sendable {
       func create(keep: Bool) -> Session {
         let made = Session(host: false, account: host, keep: keep)
         live_pairing(made.handle, { event, text, _ in
-          let words = String(cString: text!)
-          DispatchQueue.main.async {
-            if event == 5 { Link.asking?.shownCode = words; return }
-            if event == 0 { Link.asking?.shownCode = nil }
-            NotificationCenter.default.post(name: .init("PairingWords"), object: words)
+          let text = String(cString: text!)
+          if event == 5 || event == 0 {
+            DispatchQueue.main.async { Link.asking?.shownCode = event == 5 ? text : nil }
           }
           return 1
         }, 0)
@@ -1185,7 +1191,6 @@ final class Link: ObservableObject, @unchecked Sendable {
         let refused = s.refused
         s.refused = false
         let legacy = s.legacy
-        let ended = secret == newCode ? Int(live_pairing_ended(s.handle)) : 0
         // Automatic redials wake nothing: a computer that went to sleep may stay so.
         let woken = takeover && beside == nil && waking == nil && meeting.isEmpty && s.paired && live_wake(s.handle, &s.settings, nil, nil) == 1
         if woken {
@@ -1236,7 +1241,6 @@ final class Link: ObservableObject, @unchecked Sendable {
           self.desired = false
           self.active = false
           self.shownCode = nil
-          self.pairingEnded = ended
           self.status = failure.isEmpty ? Self.unreached : said(failure)
         }
         return
@@ -1354,6 +1358,11 @@ final class Link: ObservableObject, @unchecked Sendable {
         self.consumeModifiers(clearAll: true)
         self.remoteWindows = windows
         self.remoteMac = mac
+        #if FIXTURE && targetEnvironment(simulator)
+        // The made-up desktop runs on this Mac and plays a PC for the test of a keyboard's keys.
+        if CommandLine.arguments.contains("--as-pc") { (self.remoteMac, self.remoteWindows) = (false, true) }
+        #endif
+        self.commandCtrl = Link.commandCtrl(self.selected?.id ?? host)
         self.own = OwnBar.of(
           self.selected?.id ?? host, mac: mac, windows: windows, steam: self.sessionChoice.startIn == "steam")
         self.zoomed = false
@@ -2015,13 +2024,23 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   /// A key of this Mac's keyboard down or up, held on the host (live_mac_key).
   /// False when the host types text instead, so the caller sends that.
-  @discardableResult func macKey(_ code: UInt16, down: Bool, modifiers: UInt16) -> Bool {
+  /// `lone`: Command by itself, which is never Ctrl.
+  @discardableResult func macKey(_ key: UInt16, down: Bool, modifiers: UInt16, lone: Bool = false) -> Bool {
     guard physicalKeys else { return false }
-    if !down && heldHere.remove(code) == nil { return true }
+    // Left Command is left Control there, the right one the right.
+    let control: [UInt16: UInt16] = turnsCommand && !lone ? [55: 59, 54: 62] : [:]
+    let code = heldHere[key] ?? control[key] ?? key
+    let modifiers = lone ? modifiers : there(modifiers: modifiers)
+    if !down && heldHere.removeValue(forKey: key) == nil { return true }
+    // Command and Control held together are one key there: down with the first, up with the last.
+    if heldHere.contains(where: { $0.key != key && $0.value == code }) {
+      if down { heldHere[key] = code }
+      return true
+    }
     #if !os(tvOS)
     if down && forPassword { return true }
     #endif
-    if down { heldHere.insert(code) }
+    if down { heldHere[key] = code }
     #if UI_TEST
     if let sent = Link.sent, physicalKeys {
       var a = Action()
@@ -2082,7 +2101,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   /// Lets go of every key on the row, as when the app leaves the screen.
   func keysUp() {
-    heldHere = []
+    heldHere = [:]
     waiting = [:]
     #if UI_TEST
     if let sent = Link.sent {
@@ -2194,6 +2213,18 @@ final class Keys: UIView, UIKeyInput {
   private func wire(_ f: UIKeyModifierFlags) -> UInt16 {
     (f.contains(.command) ? 1 : 0) | (f.contains(.alternate) ? 2 : 0) | (f.contains(.control) ? 4 : 0) | (f.contains(.shift) ? 8 : 0)
   }
+  /// A key down or up there. Command with another key is Ctrl on a Windows or
+  /// Linux computer (Link.turnsCommand), as on the Mac app.
+  private func hold(_ usage: Int, down: Bool, _ flags: UIKeyModifierFlags) {
+    guard let link else { return }
+    let command = [227: 224, 231: 228][usage]
+    // Held together with Control it is one key there: down with the first, up with the last.
+    if link.turnsCommand, let ctrl = command ?? ([224, 228].contains(usage) ? usage : nil) {
+      let other = ctrl == usage ? ctrl + 3 : ctrl
+      if waiting[other] == true || heldHere.contains(where: { $0.rawValue == other }) { return }
+    }
+    link.hidKey(UInt16(link.turnsCommand ? command ?? usage : usage), down: down, modifiers: link.there(modifiers: wire(flags)))
+  }
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     var rest = Set<UIPress>()
     for p in presses {
@@ -2224,11 +2255,11 @@ final class Keys: UIView, UIKeyInput {
         continue
       }
       for (w, sent) in waiting where !sent {
-        link?.hidKey(UInt16(w), down: true, modifiers: wire(key.modifierFlags))
+        hold(w, down: true, key.modifierFlags)
         waiting[w] = true
       }
       heldHere.insert(key.keyCode)
-      link?.hidKey(UInt16(u), down: true, modifiers: wire(key.modifierFlags))
+      hold(u, down: true, key.modifierFlags)
     }
     if !rest.isEmpty { super.pressesBegan(rest, with: event) }
   }
@@ -2236,12 +2267,12 @@ final class Keys: UIView, UIKeyInput {
     var rest = Set<UIPress>()
     for p in presses {
       if let key = p.key, let sent = waiting.removeValue(forKey: key.keyCode.rawValue) {
-        if sent { link?.hidKey(UInt16(key.keyCode.rawValue), down: false, modifiers: wire(key.modifierFlags)) }
+        if sent { hold(key.keyCode.rawValue, down: false, key.modifierFlags) }
         else { lone(UInt16(key.keyCode.rawValue), at: p.timestamp) }
         continue
       }
       guard let key = p.key, heldHere.remove(key.keyCode) != nil else { rest.insert(p); continue }
-      link?.hidKey(UInt16(key.keyCode.rawValue), down: false, modifiers: wire(key.modifierFlags))
+      hold(key.keyCode.rawValue, down: false, key.modifierFlags)
     }
     if !rest.isEmpty { super.pressesEnded(rest, with: event) }
   }
@@ -2841,7 +2872,7 @@ struct ViewerContent: View {
           if CommandLine.arguments.contains("--ui-keyboard") { keyboard = true }
           if CommandLine.arguments.contains("--ui-windows") { link.remoteWindows = true }
           if CommandLine.arguments.contains("--ui-half-open") { link.posture(true) }
-          if let words = argument("--ui-dictate") { link.dictation.preview(words) }
+          if let words = argument("--ui-dictate") { words.isEmpty ? link.dictation.previewLoading() : link.dictation.preview(words) }
           if CommandLine.arguments.contains("--ui-mic") { link.audio.mic = true }
           // --ui-locked asks|locked|says|prompt|again|signin|setup, with --ui-locked-picture FILE.
           if let what = argument("--ui-locked") {

@@ -29,18 +29,35 @@ struct ShareAddress: Codable, Equatable {
   var via = "", name = "", address = ""
 }
 
+struct BrowserPage: Codable, Equatable {
+  var port: UInt16
+  var url, why, link: String
+
+  var note: String {
+    if !url.isEmpty { return T("Only your own Tailscale account can open it.") }
+    return switch why {
+    case "": ""
+    case "missing": T("This needs Tailscale, which isn’t installed on this Mac.")
+    case "tailscale": T("This needs Tailscale, running and signed in on this Mac.")
+    case "https": T("Turn on HTTPS certificates in Tailscale’s settings first.")
+    case "account": T("This Mac is in Tailscale with a tag, so there is no account to let in.")
+    case "port": T("Another program on this Mac uses port \(port).")
+    default: T("Tailscale didn’t open the page. Laminar keeps trying.")
+    }
+  }
+}
+
 struct ShareStatus: Codable, Equatable {
   var state = "off", name = ""
   var viewer: String?
   var controlling = false
-  var stats = "", code = ""
-  var code_seconds: UInt32 = 0
-  var words = ""
+  var stats = ""
   var allow_pairing = true, audio = true
   var devices: [ShareDevice] = []
   var steps: [ShareStep] = []
   var addresses: [ShareAddress] = []
   var waiting = ""
+  var page: BrowserPage?
   var requests: [AskRequest] = []
   var request_wait: UInt32 = 0
   var news: [LetIn] = []
@@ -52,11 +69,11 @@ struct ShareStatus: Codable, Equatable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     func v<T: Decodable>(_ k: CodingKeys, _ d: T) -> T { (try? c.decodeIfPresent(T.self, forKey: k)) ?? d }
     state = v(.state, ""); name = v(.name, ""); viewer = v(.viewer, nil)
-    controlling = v(.controlling, false); stats = v(.stats, ""); code = v(.code, "")
-    code_seconds = v(.code_seconds, 0); words = v(.words, "")
+    controlling = v(.controlling, false); stats = v(.stats, "")
     allow_pairing = v(.allow_pairing, true); audio = v(.audio, true)
     devices = v(.devices, []); steps = v(.steps, [])
     addresses = v(.addresses, []); waiting = v(.waiting, "")
+    page = v(.page, nil)
     requests = v(.requests, []); request_wait = v(.request_wait, 0); news = v(.news, [])
     dictation = v(.dictation, ShareDictation())
   }
@@ -111,9 +128,10 @@ struct ShareSettings: Codable, Equatable {
   /// Listen on this network (Ethernet and Wi-Fi) too. On for a Mac that shares
   /// for the first time (`first`). Settings that don't mention it mean no.
   var lan = false
+  var page = false
   static let first = ShareSettings(lan: true)
-  init(bind: String = ShareSettings.usual, control: Bool = true, lan: Bool = false) {
-    (self.bind, self.control, self.lan) = (bind, control, lan)
+  init(bind: String = ShareSettings.usual, control: Bool = true, lan: Bool = false, page: Bool = false) {
+    (self.bind, self.control, self.lan, self.page) = (bind, control, lan, page)
   }
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -121,6 +139,7 @@ struct ShareSettings: Codable, Equatable {
     bind = saved.isEmpty ? Self.before : saved
     control = try c.decodeIfPresent(Bool.self, forKey: .control) ?? true
     lan = try c.decodeIfPresent(Bool.self, forKey: .lan) ?? false
+    page = try c.decodeIfPresent(Bool.self, forKey: .page) ?? false
   }
   /// `moved`: this Mac no longer has the address in `bind`, so it isn't kept.
   mutating func choose(lan on: Bool, moved: Bool) {
@@ -132,6 +151,7 @@ struct ShareSettings: Codable, Equatable {
     // Tailscale installed later, or a new address, needs nothing here.
     var a = ["--desktop", "virtual", "--share", "--bind", bind]
     if lan { a.append("--lan") }
+    if page { a += ["--page", "0"] }
     a.append(control ? "--control" : "--view-only")
     return a
   }
@@ -283,7 +303,7 @@ struct ShareSettings: Codable, Equatable {
     client = nil
     if off { held = nil } else if var last = status {
       // Whoever was connected or asked isn't any more.
-      (last.viewer, last.controlling, last.stats, last.code, last.words) = (nil, false, "", "", "")
+      (last.viewer, last.controlling, last.stats) = (nil, false, "")
       (last.requests, last.news) = ([], [])
       held = last
     }
@@ -390,8 +410,17 @@ struct ShareSettings: Codable, Equatable {
   func setLan(_ on: Bool) {
     guard settings.lan != on else { return }
     settings.choose(lan: on, moved: status?.waiting == "address")
-    // `on` is the choice here, `self.on` whether this Mac shares.
-    guard !self.on else { return start() }
+    applySettings()
+  }
+
+  func setPage(_ on: Bool) {
+    guard settings.page != on else { return }
+    settings.page = on
+    applySettings()
+  }
+
+  private func applySettings() {
+    guard !on else { return start() }
     // Kept for the next start. Before the first time there is no file: it would say that this Mac has shared.
     guard everShared, let data = try? JSONEncoder().encode(settings) else { return }
     try? data.write(to: files.settings, options: .atomic)
@@ -608,21 +637,6 @@ struct SharePage: View {
           .id("\(ask.id) \(ask.again)").padding(.vertical, 8)
       }
     }
-    if !status.words.isEmpty {
-      Section {
-        VStack(alignment: .leading, spacing: 8) {
-          Text(T("Does the new device show the same words?"))
-          Text(status.words).font(.title3.weight(.semibold)).foregroundStyle(Color.live)
-          HStack {
-            Button(T("Pair")) { share.send(["cmd": "compare", "approved": true]) }.buttonStyle(.borderedProminent)
-            Button(T("Decline")) { share.send(["cmd": "compare", "approved": false]) }
-          }
-        }.padding(.vertical, 4)
-      }
-    } else if !status.code.isEmpty {
-      // It asked for the 8 digits that this Mac used to show.
-      Section { Label(AskCard.tooOld, systemImage: "exclamationmark.circle").foregroundStyle(.secondary) }
-    }
   }
 
   /// Where viewers can reach this Mac: the first address, and the rest behind More.
@@ -654,6 +668,19 @@ struct SharePage: View {
       Toggle(isOn: Binding(get: { status.allow_pairing }) { share.send(["cmd": "allow_pairing", "on": $0]) }) {
         Text(T("Let new devices pair"))
         if status.allow_pairing { Text(T("A new device needs its code typed here, or a paired phone to let it in.")) }
+      }
+      let page = share.settings.page ? status.page : nil
+      Toggle(isOn: Binding(get: { share.settings.page }) { share.setPage($0) }) {
+        Text(T("Use this Mac from a browser"))
+        if let note = page?.note, !note.isEmpty { Text(note) }
+      }
+      if let page {
+        if !page.url.isEmpty {
+          LabeledContent(T("Address in a browser")) { Copyable(text: page.url) }
+        } else if !page.why.isEmpty, page.link.hasPrefix("https://"),
+                  let link = URL(string: page.link), link.host?.isEmpty == false {
+          Button(T("Open Tailscale’s settings")) { NSWorkspace.shared.open(link) }
+        }
       }
     }
   }
@@ -872,7 +899,7 @@ struct ShareMove {
   static func settings(from arguments: [String]) -> ShareSettings? {
     guard let at = arguments.firstIndex(of: "--bind"), at + 1 < arguments.count else { return nil }
     return ShareSettings(bind: arguments[at + 1], control: !arguments.contains("--view-only"),
-                         lan: arguments.contains("--lan"))
+                         lan: arguments.contains("--lan"), page: arguments.contains("--page"))
   }
 
   /// The running engine's choices, for a Mac that shares without the app.

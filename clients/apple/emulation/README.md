@@ -2,8 +2,7 @@
 
 Run `clients/apple/emulate.sh cell-fit studio` from the checkout on the Mac. Use
 `SEED=2 clients/apple/emulate.sh cell-fit80 studio` for another seed and 80 ms
-base RTT. The same command accepts `lte-tmobile` and `lte-verizon`.
-The harness verifies the pinned trace files and fetches missing ones.
+base RTT.
 Three additional profiles stress the fitted link. Use `cell-uplink` for
 1% uplink loss, `cell-step` for a 25 ms RTT increase after five seconds,
 and `cell-loss` for 2% loss in each direction and a 700 kbps trough.

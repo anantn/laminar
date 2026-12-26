@@ -54,6 +54,6 @@ class GateTests(unittest.TestCase):
         missing["native"]["events"]["scroll"]["time_to_exact_ms"]["text"] = None
         self.assertTrue(regressions(missing, baseline))
         stored = json.loads((Path(__file__).parent / "emulation/baseline.json").read_text())
-        self.assertEqual(len(stored), 9)
+        self.assertEqual(len(stored), 7)
         for reference in stored.values():
             self.assertLessEqual(baseline.keys(), reference.keys())

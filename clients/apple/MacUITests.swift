@@ -19,7 +19,7 @@ private final class OffscreenWindow: NSWindow {
 
 @main @MainActor struct MacUITests {
   static var scheme = ColorScheme.dark
-  static let hostShots: Set = ["ready", "too-old", "popover", "locked", "comparison", "ask", "ask-again", "let-in", "remove-added", "watching", "devices", "remove", "paired"]
+  static let hostShots: Set = ["ready", "ask", "ask-again", "let-in", "remove-added", "watching", "devices", "remove", "paired"]
   // Real screenshots need the window on screen: the sidebar's glass, the key
   // window's accent colour and sheets are composited by the window server.
   // Opt in with LAMINAR_ONSCREEN=1 (shows windows briefly; needs Screen Recording).
@@ -537,7 +537,8 @@ private final class OffscreenWindow: NSWindow {
     surface.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
       windowNumber: window.windowNumber, context: nil, characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8)!)
     surface.flagsChanged(with: flags(55, [], 0))
-    precondition(got.map { $0.0 } == [11, 11, 12, 12] && got.map { $0.1 } == [55, 8, 8, 55], "Command C: \(got)")
+    precondition(got.map { $0.0 } == [11, 11, 12, 12] && got.map { $0.1 } == [59, 8, 8, 59], "Command C is Ctrl C on a PC: \(got)")
+    commandKeys(link, surface, window, got: { got }, clear: { got = [] })
     // Text a key there can't make goes as text: Caps Lock, Option
     // characters and dead keys, another layout. Option alone stays here.
     got = []
@@ -913,6 +914,7 @@ private final class OffscreenWindow: NSWindow {
     UserDefaults.standard.register(defaults: ["hint.controls": true])
     if let dir = ProcessInfo.processInfo.environment["LAMINAR_LOCKED_DIR"] { return try lockedShots(dir) }
     if let feed = ProcessInfo.processInfo.environment["LAMINAR_CURSOR_FEED"] { return cursorFeed(feed) }
+    if ProcessInfo.processInfo.environment["LAMINAR_KEYS"] == "1" { return try streamKeysTest() }
     lockedPlaces()
     lockedKeys()
     // Only when asked for, in the virtual Mac: a sheet can come onto the screen.
@@ -984,6 +986,25 @@ private final class OffscreenWindow: NSWindow {
       Link.sent = nil
       print("Escape ends dictation")
     }
+    do {
+      // Full screen moves the picture to another window. A tick of the clock from
+      // before can still come then, and macOS ends the app if that one draws.
+      let moved = Link()
+      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      let surface = Surface(moved)
+      window.contentView = surface
+      let last = Surface.Upload()
+      last.movie = surface.device!.makeTexture(descriptor: .texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 32, height: 20, mipmapped: false))
+      last.size = SIMD2(32, 20)
+      surface.visible = last
+      surface.redraw = true
+      precondition(surface.clockLink != nil, "no clock in the new window")
+      surface.draw()
+      precondition(surface.redraw, "the picture waits for the new clock")
+      window.contentView = nil
+      print("A late tick after a change of window draws nothing")
+    }
     let menu = HostMenu()
     menu.name = "Workshop"
     let data = Data(#"{"cert":[],"key":[],"pin":"demo","secret":[],"id":42,"name":"MacBook Air","others":[{"pin":"test","secret":[],"id":51,"name":"Duo"}]}"#.utf8)
@@ -993,26 +1014,14 @@ private final class OffscreenWindow: NSWindow {
     precondition(live_remove_viewer(&settings, "000000000000002a") == 1)
     precondition(PairedDevice.list(settings).map(\.name) == ["Duo"])
     try snapshot("ready", HostPopover(menu: menu))
-    precondition(menu.prompt(1, "04827139", 120) == 1 && menu.grouped == "0482 7139")
-    try snapshot("too-old", HostPopover(menu: menu)) // Only with a rendezvous does this Mac show its digits.
-    HostMenu.showsCode = true
-    try snapshot("popover", HostPopover(menu: menu))
-    HostMenu.showsCode = false
-    precondition(menu.prompt(3, "", 30) == 1 && menu.locked && menu.code.isEmpty)
-    try snapshot("locked", HostPopover(menu: menu))
-    precondition(menu.prompt(0, "", 0) == 1 && !menu.locked)
-    var approval: Bool?
-    menu.compare("oak snow train star sea wave", seconds: 30) { approval = $0 }
-    try snapshot("comparison", HostPopover(menu: menu))
+    precondition(menu.prompt(1, "04827139", 120) == 0) // a code of this Mac's own shows nowhere
     menu.allow = false
-    precondition(approval == false && menu.words.isEmpty)
     precondition(!menu.accept(&settings, new: ["0000000000000033"]))
     var audio: Bool?
     menu.shareAudio = { audio = $0 }
     menu.audio = false
     precondition(audio == false)
     menu.audio = true
-    precondition(menu.prompt(1, "04827139", 120) == 0 && menu.code.isEmpty)
     menu.allow = true
     let before = menu.viewers
     var stale = Session.credentials(data)!
@@ -1108,13 +1117,8 @@ private final class OffscreenWindow: NSWindow {
       let nowhere = ShareModel(files: ShareFiles(environment: ["LAMINAR_SHARE_HOME": NSTemporaryDirectory() + "laminar-new-mac"]))
       try snapshot("begin", ComputerList(computers: Computers(saved: [], nearby: [], reachable: [:], local: .notAsked), link: link, 
                                          size: .constant(0), scale: .constant(1), connect: { _, _, _ in }, share: nowhere), size: CGSize(width: 860, height: 580))
-      try snapshot("editor", ComputerEditor(draft: mac, existing: computers.saved, pair: false, forget: {}) { _, _ in })
-      try snapshot("add", ComputerEditor(draft: Computer(id: "", address: ""), existing: computers.saved, pair: false) { _, _ in })
-      try snapshot("pair", PairSheet(computer: computers.rows.last!, link: link, address: {}, submit: { _ in },
-                                     code: "04827", until: Date().addingTimeInterval(95), typing: true))
-      link.status = Link.unreached
-      try snapshot("pair-wrong", PairSheet(computer: computers.rows.last!, link: link, address: {}, submit: { _ in }, typing: true))
-      link.status = ""
+      try snapshot("editor", ComputerEditor(draft: mac, existing: computers.saved, forget: {}) { _ in })
+      try snapshot("add", ComputerEditor(draft: Computer(id: "", address: ""), existing: computers.saved) { _ in })
       // The code this Mac shows, its second try, and a phone that adds computers.
       link.shownCode = "4827"
       try snapshot("pair-shown", PairSheet(computer: computers.rows.last!, link: link, address: {}, submit: { _ in },
@@ -1136,14 +1140,14 @@ private final class OffscreenWindow: NSWindow {
     precondition(!profile.agent.path.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.path + "/Library"))
     let fixture = try JSONDecoder().decode(ShareStatus.self,
       from: Data(contentsOf: URL(fileURLWithPath: "core/live/include/share-status.json")))
-    precondition(fixture.devices.count == 2 && fixture.steps.last?.id == "mic" && fixture.code == "04827139")
+    precondition(fixture.devices.count == 2 && fixture.steps.last?.id == "mic")
+    precondition(fixture.page?.url.isEmpty == false)
     var waiting = fixture
     waiting.viewer = nil
     waiting.state = "ready"
     waiting.devices[0].live = false
     waiting.devices[0].last_seen = UInt64(Date().addingTimeInterval(-300).timeIntervalSince1970)
     waiting.devices[1].last_seen = UInt64(Date().addingTimeInterval(-86400).timeIntervalSince1970)
-    waiting.code = ""
     (waiting.dictation.state, waiting.dictation.have) = ("off", 0)
     var alone = waiting  // nobody can reach this Mac yet
     (alone.addresses, alone.waiting) = ([], "tailscale")
@@ -1157,7 +1161,6 @@ private final class OffscreenWindow: NSWindow {
     kept.settings.choose(lan: true, moved: true)
     precondition(kept.settings.arguments.contains("auto:49761"))
     var streaming = fixture
-    streaming.code = ""
     var asked = waiting
     asked.requests = [AskRequest(id: 3, name: "Sam’s Apple TV", address: "192.168.1.77", via: "network", seconds: 170)]
     asked.news = [LetIn(name: "Steam Deck", by: "Duo")]
@@ -1176,10 +1179,8 @@ private final class OffscreenWindow: NSWindow {
     let tall = ShareModel(files: profile, preview: waiting)
     scheme = .light
     try snapshot("share-all-set", SharePage(share: tall), size: CGSize(width: 640, height: 760))
+    tall.settings.page = true
     try snapshot("share-more", SharePage(share: tall, more: true), size: CGSize(width: 640, height: 940))
-    var early = waiting // it asks for the 8 digits, which the page doesn't show
-    early.code = fixture.code
-    try snapshot("share-too-old", SharePage(share: ShareModel(files: profile, preview: early)), size: CGSize(width: 640, height: 820))
     // Apple renamed the permission to control a Mac twice.
     let named = { (a: Int, b: Int) in ControlAccess.name(OperatingSystemVersion(majorVersion: a, minorVersion: b, patchVersion: 0)) }
     precondition(named(15, 7) == T("Accessibility") && named(26, 6) == T("Accessibility"))
@@ -1335,14 +1336,12 @@ private final class OffscreenWindow: NSWindow {
     chosen.defaults = ConnectionChoice(shown: .init(screen: .separate))
     let again = try JSONDecoder().decode(Computer.self, from: JSONEncoder().encode(chosen))
     precondition(again.defaults.screen == .separate && again.separateScreen == true)
-    precondition(CodeBoxes.digits("0482 71-39x5", length: 8) == "04827139")
     let computer = computers.rows.last!
     link.active = true
     try snapshot("connected", PairSheet(computer: computer, link: link, address: {}, submit: { _ in }))
     link.active = false
     link.status = Link.unreached
-    try snapshot("retry", PairSheet(computer: computer, link: link, address: {}, submit: { _ in },
-                                    code: "04827138", until: Date().addingTimeInterval(72), typing: true))
+    try snapshot("retry", PairSheet(computer: computer, link: link, address: {}, submit: { _ in }))
 
     link.status = ""
     try windowShots(computers, link, mac, pc)
@@ -1419,8 +1418,8 @@ private final class OffscreenWindow: NSWindow {
     // order (PanelItem), on the Mac and the phones alike.
     precondition(Say.own != nil || PanelItem.detail(rtt: PanelItem.sample.rtt, fps: PanelItem.sample.fps, mbps: PanelItem.sample.mbps) == PanelItem.sample.text)
     precondition(Say.own != nil || PanelItem.detail(rtt: 0, fps: 0, mbps: 0) == PanelItem.sample.unknown)
-    precondition(PanelItem.mac(screens: 3) == PanelItem.allCases.filter { $0.on.contains("mac") }, "the Mac's More drifted")
-    precondition(PanelItem.phone(keys: true, zoomed: true, here: true, screens: 3, copies: true, newer: true) == PanelItem.allCases.filter { $0.on.contains("iphone") }, "the phone's More drifted")
+    precondition(PanelItem.mac(screens: 3, toMac: false) == PanelItem.allCases.filter { $0.on.contains("mac") }, "the Mac's More drifted")
+    precondition(PanelItem.phone(keys: true, zoomed: true, here: true, screens: 3, copies: true, newer: true, command: true) == PanelItem.allCases.filter { $0.on.contains("iphone") }, "the phone's More drifted")
     // Full screen chosen while a reconnect was under way survives it:
     // entering full screen resizes, and a resize reconnects.
     do {
@@ -1543,7 +1542,9 @@ private final class OffscreenWindow: NSWindow {
     }
     link.audio.mic = false
     link.audio.previewReady()
-    // The caption with words still being heard; the source is silent and local.
+    // While the host loads the recognizer, then with words still being heard; the source is silent and local.
+    link.dictation.previewLoading()
+    try snapshot("dictation-loading", overlay(), size: size)
     link.dictation.preview("Can you move the meeting to Thursday at 3 PM")
     try snapshot("dictation", overlay(), size: size)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { link.toggleControls.send() }
@@ -1654,6 +1655,7 @@ final class FakeAgent: ShareAgent {
   // Settings from before the choice stay on Tailscale only. A Mac that shares for the first time is on this network too.
   let old = try JSONDecoder().decode(ShareSettings.self, from: Data(#"{"bind":"100.64.0.12:49761","control":true}"#.utf8))
   precondition(!old.lan && !old.arguments.contains("--lan"))
+  precondition(!old.page && !old.arguments.contains("--page"))
   let home = FileManager.default.temporaryDirectory.appendingPathComponent("laminar-first-\(getpid())")
   defer { try? FileManager.default.removeItem(at: home) }
   let first = ShareFiles(environment: ["LAMINAR_SHARE_HOME": home.path])
@@ -1674,6 +1676,17 @@ final class FakeAgent: ShareAgent {
   precondition(try! reading(written) == .first && ShareSettings.first.arguments.contains("auto:8789"))
   precondition(fresh.contains("--lan") && fresh.contains("auto:8789") && fresh.contains("--control"), "\(fresh)")
   precondition(chosen.contains("--lan") && chosen.contains("auto:8789") && chosen.contains("--view-only"), "\(chosen)")
+  let browser = ShareModel(files: first)
+  precondition(!browser.settings.page && !fresh.contains("--page"))
+  browser.setPage(true)
+  precondition(!browser.on && ShareModel(files: first).settings == ShareSettings(lan: true, page: true))
+  browser.setLan(false)
+  let savedPage = ShareModel(files: first).settings
+  precondition(savedPage == ShareSettings(page: true))
+  precondition(savedPage.arguments == ["--desktop", "virtual", "--share", "--bind", "auto:8789", "--page", "0", "--control"])
+  precondition(ShareMove.settings(from: savedPage.arguments) == savedPage)
+  browser.setPage(false)
+  precondition(ShareModel(files: first).settings == ShareSettings())
 
   // A failed load starts the old engine again with its own arguments.
   let failing = FakeAgent()
@@ -1790,4 +1803,83 @@ final class FakeAgent: ShareAgent {
   }
   model.turnOff()
   print("Share move: \(move.log.joined(separator: "; "))")
+}
+
+/// Command with another key is Ctrl on a Windows or Linux computer, in every
+/// order that fingers find, and nothing stays down there.
+@MainActor private func commandKeys(_ link: Link, _ surface: Surface, _ window: NSWindow, got: () -> [(Int32, UInt16)], clear: () -> Void) {
+  let sides: [UInt16: UInt] = [55: 0x8, 54: 0x10, 59: 0x1, 56: 0x2, 58: 0x20]
+  let bits: [UInt16: NSEvent.ModifierFlags] = [55: .command, 54: .command, 59: .control, 56: .shift, 58: .option]
+  var held: [UInt16] = []
+  func flags() -> NSEvent.ModifierFlags { held.reduce(into: []) { $0.formUnion(.init(rawValue: bits[$1]!.rawValue | sides[$1]!)) } }
+  func event(_ t: NSEvent.EventType, _ code: UInt16, _ text: String = "", again: Bool = false) -> NSEvent {
+    NSEvent.keyEvent(with: t, location: .zero, modifierFlags: flags(), timestamp: 0, windowNumber: window.windowNumber,
+      context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: again, keyCode: code)!
+  }
+  func mod(_ code: UInt16, _ down: Bool) {
+    if down { held.append(code) } else { held.removeAll { $0 == code } }
+    surface.flagsChanged(with: event(.flagsChanged, code))
+  }
+  // As the system does: a key's release goes through the application, which tells no view of it with Command down.
+  func key(_ code: UInt16, _ text: String, _ down: Bool, again: Bool = false) {
+    let e = event(down ? .keyDown : .keyUp, code, text, again: again)
+    if down { surface.keyDown(with: e) } else { NSApp.sendEvent(e) }
+  }
+  func check(_ what: String, _ want: [(Int32, UInt16)]) {
+    precondition(got().map { $0.0 } == want.map { $0.0 } && got().map { $0.1 } == want.map { $0.1 }, "\(what): \(got())")
+    precondition(link.heldHere.isEmpty && link.waiting.isEmpty, "\(what): still held \(link.heldHere) \(link.waiting)")
+    clear(); held = []
+  }
+  let V: UInt16 = 9, C: UInt16 = 8, W: UInt16 = 13
+  clear()
+  mod(55, true); key(V, "v", true); key(V, "v", false); mod(55, false)
+  check("Command first, let go last", [(11, 59), (11, V), (12, V), (12, 59)])
+  mod(55, true); key(V, "v", true); mod(55, false); key(V, "v", true, again: true); key(V, "v", false)
+  check("Command let go first: no v is typed", [(11, 59), (11, V), (12, V), (12, 59)])
+  key(V, "v", true); mod(55, true); key(V, "v", true, again: true); key(V, "v", false); mod(55, false)
+  check("V first is v, and goes up under Command", [(11, V), (12, V)])
+  key(V, "v", true); mod(55, true); key(C, "c", true); key(C, "c", false); key(V, "v", false); mod(55, false)
+  check("the next shortcut begins before V is up", [(11, V), (11, 59), (11, C), (12, C), (12, V), (12, 59)])
+  mod(56, true); mod(55, true); key(V, "V", true); key(V, "V", false); mod(55, false); mod(56, false)
+  check("Shift Command V", [(11, 56), (11, 59), (11, V), (12, V), (12, 59), (12, 56)])
+  mod(55, true); mod(58, true); key(V, "v", true); key(V, "v", false); mod(58, false); mod(55, false)
+  let option = got()
+  precondition(Set(option.map { $0.1 }) == [59, 58, V] && option.filter { $0.0 == 11 }.count == 3 && option.filter { $0.0 == 12 }.count == 3, "Option Command V: \(option)")
+  clear()
+  mod(54, true); key(C, "c", true); key(C, "c", false); mod(54, false)
+  check("the right Command is the right Ctrl", [(11, 62), (11, C), (12, C), (12, 62)])
+  mod(59, true); mod(55, true); key(C, "c", true); key(C, "c", false); mod(55, false); mod(59, false)
+  check("Control and Command are one Ctrl", [(11, 59), (11, C), (12, C), (12, 59)])
+  mod(59, true); mod(55, true); key(C, "c", true); key(C, "c", false); mod(59, false); mod(55, false)
+  check("whichever goes up first", [(11, 59), (11, C), (12, C), (12, 59)])
+  mod(59, true); key(C, "c", true); key(C, "c", false); mod(59, false)
+  check("Control stays Ctrl", [(11, 59), (11, C), (12, C), (12, 59)])
+  // The window loses the keyboard with both down: all up there, and what comes later is nothing.
+  mod(55, true); key(V, "v", true)
+  NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+  key(V, "v", false); mod(55, false)
+  check("focus lost in between", [(11, 59), (11, V), (12, V), (12, 0xFFFF)])
+  mod(55, true)
+  NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+  mod(55, false)
+  check("focus lost with Command alone", [(12, 0xFFFF)])
+  // A game has the mouse: W is held on while Command comes and goes, and Command alone is nothing.
+  let take = Surface.takeMouse
+  Surface.takeMouse = { _ in true }
+  surface.locked = true
+  key(W, "w", true); mod(55, true); key(W, "w", true, again: true); mod(55, false); key(W, "w", true, again: true); key(W, "w", false)
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: DoubleTap.window + 0.1))
+  check("in a game", [(11, W), (11, W), (12, W)])
+  surface.locked = false
+  Surface.takeMouse = take
+  // The person's choice: the Windows key, as before. And a Mac gets Command.
+  link.setCommandCtrl(false); clear()
+  mod(55, true); key(V, "v", true); key(V, "v", false); mod(55, false)
+  check("chosen as the Windows key", [(11, 55), (11, V), (12, V), (12, 55)])
+  link.setCommandCtrl(true); link.remoteMac = true; clear()
+  mod(55, true); key(V, "v", true); key(V, "v", false); mod(55, false)
+  check("to a Mac", [(11, 55), (11, V), (12, V), (12, 55)])
+  link.remoteMac = false
+  precondition(link.there(modifiers: 9) == 12 && link.there(modifiers: 5) == 4 && link.there(modifiers: 2) == 2)
+  print("Command with a key is Ctrl on a PC, and nothing stays down")
 }

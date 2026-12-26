@@ -867,6 +867,7 @@ fn stream(
                     String::new()
                 }
                 // While the computer loads the recognizer it keeps the sound.
+                1 => tr!("Getting ready…").into(),
                 _ if text.is_empty() => "Listening…".into(),
                 _ => text,
             };
@@ -1067,10 +1068,10 @@ fn send(e: Event) {
 /// Called on the session's thread while it pairs.
 extern "C" fn compare(event: i32, words: *const c_char, _: u32) -> i32 {
     let session = SESSION.lock().unwrap();
-    if let (Some((_, state)), Some(phase)) = (&*session, [None, None, Some("words"), None, None, Some("code")].get(event as usize).copied().flatten()) {
-        say(state, phase, unsafe { CStr::from_ptr(words) }.to_string_lossy());
+    if event == 5 && let Some((_, state)) = &*session {
+        say(state, "code", unsafe { CStr::from_ptr(words) }.to_string_lossy());
     }
-    i32::from(!matches!(event, 2 | 5) || session.is_some())
+    i32::from(event != 2 && (event != 5 || session.is_some()))
 }
 /// Java's UTF-8 has every half of an emoji as three bytes of its own, while
 /// Android's runtime gives the usual four for both. This reads either.
@@ -1103,8 +1104,7 @@ extern "C" fn android_start(request: *const c_char) {
         viewer::call_me(&r.device);
         let end = session(r, inbox, &state);
         let text = end.err().map_or(String::new(), |e| format!("{e:#}"));
-        // Too old to take a code from here: it shows its own.
-        say(&state, if viewer::shows_its_own(&text) { "own" } else { "ended" }, laminar_live::texts::said(&text));
+        say(&state, "ended", laminar_live::texts::said(&text));
     });
 }
 #[unsafe(no_mangle)]
@@ -1316,17 +1316,12 @@ extern "C" fn android_ask(request: *const c_char) -> *mut c_char {
         r["ids"].as_array_mut().into_iter().flatten().for_each(unsign);
         let address = r["address"].as_str().unwrap_or_default();
         match r["op"].as_str() {
-            // The person's language, for the app and for what the core says
-            //. There is none yet but a made-up one, for pictures.
+            // The person's language, for the app and for what the core says.
             Some("texts") => {
                 return Ok(json!({}));
             }
             // The address to use for what someone typed.
             Some("find") => return Ok(json!({"address": viewer::find(address)})),
-            // Asks the computer to show its code.
-            Some("knock") => {
-                return Ok(json!({"say": viewer::knocked(Viewer::knock(address), address)}));
-            }
             // How each paired computer announces itself: `Nearby` in Kotlin.
             Some("ids") => {
                 let all = load(Path::new(r["dir"].as_str().unwrap_or_default()));

@@ -1,4 +1,4 @@
-// The window that Laminar.dmg opens as: the app, an arrow to Applications, and what to do.
+// The window that the download opens as: the app, an arrow to Applications, and what to do.
 //   swift clients/apple/dmg.swift VOLUME       the mounted volume, still writable, with Laminar.app and Applications on it
 //   swift clients/apple/dmg.swift --picture F  only the background, as a file to look at
 // Finder reads both from the volume: .background/window.tiff, and the places of the icons from .DS_Store. It has no

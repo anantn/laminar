@@ -3,7 +3,7 @@
 #
 #     tools/installer/build.sh APP HOST VIEWER GUARD DRIVERS OUT.exe
 #
-# APP is the folder that `dotnet build -c Release` of clients/windows/app fills, with
+# APP is the folder that `dotnet publish -c Release` of clients/windows/app fills, with
 # "-p:InformationalVersion=laminar-source COMMIT%3B" so that it says its commit. HOST and GUARD come from hosts/windows/build.sh,
 # VIEWER from clients/windows/windows.sh, and DRIVERS holds display/ and pad/ as their
 # author signed them. Needs makensis (brew install makensis). The file isn't signed.
@@ -34,8 +34,7 @@ if [[ ${UPDATES:-} == 1 ]] && from=$(bash "$here/../updates/from.sh"); then
   cp "$winsparkle/x64/Release/WinSparkle.dll" "$work/files/"
   cat "$winsparkle/COPYING" "$winsparkle/COPYING.expat" >"$work/files/WinSparkle-license.txt"
 fi
-bash "$here/../speech.sh" windows "$work/files/speech-0.6.0" # as in core/live/src/recognize.rs
-if [[ -d $work/files/speech-0.6.0 ]]; then "$here/runtime.sh" "$work/files/speech-0.6.0"; fi
+"$here/runtime.sh" "$work/files/runtime" # for the speech recognizer, which the host fetches: core/live/src/recognize.rs
 # Exactly the signed copies we tried. Another version is a decision, not an accident.
 (cd "$work/files/drivers" && shasum -a 256 -c "$here/drivers.sha256" >/dev/null)
 # The guard carries no mark.

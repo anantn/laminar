@@ -5216,8 +5216,8 @@ mod tests {
         }
     }
 
-    /// How long the text of a picture takes that slides as a whole: a game's
-    /// menu, and a map, before and after the screen was exact.
+    /// How long the text of a picture takes that slides as a whole: a game menu
+    /// and a map, before and after the screen was exact.
     #[test]
     #[ignore = "prints times"]
     fn timed_sliding_picture() {

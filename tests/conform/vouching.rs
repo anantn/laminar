@@ -323,6 +323,20 @@ fn a_removed_device_takes_those_it_let_in_along() {
     assert!(list(&only).contains("d3 (added by d2)\n") && list(&only).contains("d2\n"));
 }
 
+/// A computer full of containers still says where a phone can reach it.
+#[test]
+fn a_qr_code_has_room_for_the_addresses_that_count() {
+    let ip = |a: &str| a.parse::<Ipv4Addr>().unwrap();
+    let mut all: Vec<_> = (17..32).map(|n| (false, Ipv4Addr::new(172, n, 0, 1))).collect();
+    all.extend([(false, ip("100.64.0.12")), (false, ip("127.0.0.1")), (false, ip("8.8.8.8")), (true, ip("192.168.1.20")), (false, ip("10.0.3.1"))]);
+    let at = best(all.into_iter());
+    assert_eq!(at[..4], [ip("192.168.1.20"), ip("100.64.0.12"), ip("10.0.3.1"), ip("172.17.0.1")]);
+    assert_eq!(at.len(), ADDRESSES);
+    // The home network can be in that range too.
+    let at = best([(false, ip("10.0.0.2")), (true, ip("172.20.1.5"))].into_iter());
+    assert_eq!(at, [ip("172.20.1.5"), ip("10.0.0.2")]);
+}
+
 /// A phone removed at the host lets nobody in, even if the engine still
 /// waits with the pairings from before.
 #[test]

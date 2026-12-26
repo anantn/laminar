@@ -19,10 +19,10 @@ rest in `app.json`: each computer's nickname and last connected, and the frame r
 Needs the .NET 10 SDK (`winget install Microsoft.DotNet.SDK.10`); no Visual Studio. Build on Windows, from this folder:
 
 ```
-dotnet build -c Release
+dotnet publish -c Release
 ```
 
-The app lands in `bin\Release\net10.0-windows10.0.26100.0\win-x64`, self-contained (.NET and the Windows App SDK ship beside it; users install nothing). `dotnet publish` leaves out the app's .pri and .xbf files, so copy the build output. Then copy `laminar-viewer.exe` (from `clients/windows/windows.sh`) into the
+The app lands in `bin\Release\net10.0-windows10.0.26100.0\win-x64\publish`, self-contained (.NET and the Windows App SDK ship beside it; users install nothing). Publishing leaves out what the app doesn't use of both and compiles the rest ahead, so a class that is only found by its name at run time can be missing there: try a change with the published app. `dotnet build` is quicker and leaves nothing out. Then copy `laminar-viewer.exe` (from `clients/windows/windows.sh`) into the
 same folder. Both must sit together in a private, writable folder.
 
 To share this PC from the app (the This PC page), also copy the host from
@@ -38,10 +38,10 @@ with `--share-fixture=share-status.json` draws the page for screenshots.
 ## The installer
 
 `tools/installer/build.sh APP HOST VIEWER GUARD DRIVERS OUT.exe` packs all of it into one
-file (about 60 MB, not signed), with the two drivers and the speech recognizer. It needs
-`makensis` (`brew install makensis`). The drivers are the copies their author had signed.
-Their hashes are in `tools/installer/drivers.sha256`, and the files themselves aren't in
-the repository. So you can't build it from this source alone: use the folder above, which shares your own screen without the drivers.
+file (about 35 MB, not signed), with the two drivers. The host fetches the speech recognizer
+itself, together with its model, when somebody turns dictation on. It needs
+`makensis` (`brew install makensis`). The drivers are the signed copies.
+`tools/installer/drivers.sh DIR` fetches them, and their hashes are in `tools/installer/drivers.sha256`.
 
 It installs into `%LOCALAPPDATA%\Programs\Laminar` for the person who runs it, without an
 administrator, adds a Start menu entry and opens Laminar. Pairings, settings and logs are in

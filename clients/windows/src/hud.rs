@@ -186,7 +186,9 @@ impl Hud {
             rate: 0.,
             felt: 2,
             quiet_since: 0.,
-            toast_until: 4.,
+            // At each start, long enough to read, until the menu has been
+            // opened once: it is also the way out (the same rule in every app).
+            toast_until: 12.,
             toast: tr!("Press Ctrl twice for the menu").into(),
             copying: None,
             stop: None,
@@ -338,6 +340,7 @@ impl Hud {
             return;
         }
         (self.pad, self.pressed_at, self.opened_at, self.t_now) = (pad, now, now, now);
+        super::shell::opened_menu();
         self.toast_until = self.toast_until.min(now); // It told how to open this.
         self.spots = self.menu(ring::MOST_WHOLE);
         let (x, y) = at.unwrap_or((w / 2., h / 2.));
@@ -1145,8 +1148,7 @@ impl Hud {
         let (font, small) = (Font::Ui(size), Font::Ui(size.saturating_sub(2)));
         let pw = (sh.d * 7.4).round();
         let rule = (inset / 2.).round();
-        // The header on every viewer: the computer, its numbers under it.
-        // The name has the whole line.
+        // The header on every viewer: the computer, its numbers under it. The name has the whole line.
         let head = (rh * 1.5).round();
         let tiny = Font::Ui(size.saturating_sub(3));
         let step = (p.measure("Ag", tiny)?.1).round();

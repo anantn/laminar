@@ -1,7 +1,7 @@
 use super::*;
 
 /// Viewer to host on plain packets: Leave, repeated until confirmed.
-const LEAVE: &[u8] = b"LMV1";
+pub(super) const LEAVE: &[u8] = b"LMV1";
 /// Host to viewer: Leave heard.
 const LEFT: &[u8] = b"LML1";
 const MS: u64 = 1_000_000;
@@ -507,7 +507,7 @@ impl Live {
                 if full {
                     eprintln!("{}", pair::FULL);
                 } else {
-                    self.gate.refresh(Instant::now(), code, crate::gate::Opener::Host)?;
+                    self.gate.open(Instant::now(), code)?;
                 }
             }
         }
@@ -594,9 +594,6 @@ impl Live {
                     full = self.gate.alone || pair::Vault::full(&now)?;
                     saved = now;
                 }
-                if self.gate.asks.desk.wants_code() && !full && route.is_none() {
-                    self.gate.open_here(now);
-                }
                 if let Some((ask, code)) = self.gate.typed(now) {
                     let stream = ask.stream;
                     asked = Some((ask.asked, code));
@@ -610,14 +607,19 @@ impl Live {
                     // P + SPAKE (34), V, T, L or G + viewer id + SPAKE (42), or
                     // the original viewer's bare SPAKE (33). A knock is "?".
                     // R is a device that shows a code: SPAKE and its name.
+                    // P, and A where nobody is paired, want a code of this
+                    // host's own. Only a test has one; the rest are closed
+                    // here, and the wait goes on.
                     let mut first = [0; crate::ask::HEAD + crate::ask::NAME];
                     let (s, since, kind, from) = &self.listener.pending[i];
                     let (kind, from, waited) = (*kind, *from, now - *since);
                     let seen = s.peek(&mut first);
                     let there = seen.as_ref().map_or(0, |n| *n);
+                    let open = !code.is_empty() || self.gate.expires.is_some();
                     let need = |tag: u8| match tag {
                         _ if self.gate.alone && !matches!(tag, b'V' | b'T') => None,
                         b'?' => Some(1),
+                        b'P' | b'A' if !open && (tag == b'P' || saved.is_empty()) => None,
                         b'P' => Some(34),
                         b'V' | b'T' | b'L' | b'G' => Some(42),
                         b'A' => Some(33),
@@ -632,7 +634,7 @@ impl Live {
                             let (mut s, _, _, _) = self.listener.pending.remove(i);
                             let _ = s.read(&mut [0]);
                             if !full {
-                                self.gate.refresh(Instant::now(), code, kind)?;
+                                self.gate.refresh(Instant::now(), code)?;
                             }
                             let _ = s.set_nonblocking(false);
                             let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
@@ -704,16 +706,23 @@ impl Live {
         let source = tcp.peer_addr()?.ip();
         // A host with --lan may have accepted on a LAN address, not --bind.
         let reached = if self.host { tcp.local_addr()?.ip() } else { address.ip() };
-        let pairing = asked.is_some() || self.host && (saved.is_empty() || pair::request(&tcp)? == b'P');
+        let pairing = asked.is_some()
+            || self.host
+                && match pair::request(&tcp)? {
+                    b'P' => true,
+                    b'A' => saved.is_empty(),
+                    // One that was paired hears that it no longer is.
+                    _ => false,
+                };
         if pairing && asked.is_none() {
             if full {
                 use std::io::Write;
                 let _ = (&tcp).write(&[b'#'; 33]);
                 return Err(anyhow!(pair::FULL));
             }
-            let by = crate::gate::Opener::of(source, tcp.local_addr()?.ip());
-            self.gate.refresh(Instant::now(), code, by)?;
-            ensure!(self.gate.allowed(source, by, Instant::now()), "pairing backoff");
+            self.gate.refresh(Instant::now(), code)?;
+            ensure!(self.gate.allowed(source, Instant::now()), "pairing backoff");
+            ensure!(!self.gate.code.is_empty(), "no code open");
         }
         // A folder holding `logs-off` keeps that app's logs off, for hosts
         // without a settings screen.
@@ -762,16 +771,10 @@ impl Live {
                 Ok(_) => self.gate.typed_right(),
                 Err(_) => self.gate.typed_wrong(),
             }
-        } else if pairing && let Err(e) = &result {
+        } else if pairing && result.is_err() {
             self.gate.failed(source, Instant::now());
-            if e.downcast_ref::<pair::WrongCode>().is_some() {
-                self.gate.wrong_code(crate::gate::Opener::of(source, reached));
-            }
         }
         let (link, remote) = result?;
-        if pairing {
-            self.gate.paired();
-        }
         if self.host {
             self.gate.clear();
             self.session = link.local_session;
@@ -1652,7 +1655,7 @@ impl Live {
         // Pairings made while busy: a wrong code counts as at the door; a
         // right one is stored (the host app saves it, live_new_pairing) and
         // doesn't touch this session. The new device takes over by dialling.
-        for (result, source, kind, code) in self.timing.dials.take_paired() {
+        for (result, source, _, code) in self.timing.dials.take_paired() {
             // The code it used must still be open: not closed, used by
             // another device or locked while this check ran. One typed here
             // was this device's alone.
@@ -1666,7 +1669,6 @@ impl Live {
                     if typed {
                         self.gate.typed_right();
                     }
-                    self.gate.paired();
                     self.gate.clear();
                     // The next open adds it to the host's Settings; until
                     // then live_pairings keeps it, and it may take over.
@@ -1708,11 +1710,8 @@ impl Live {
                     self.gate.typed_wrong();
                     eprintln!("pairing with a typed code: {e:#}");
                 }
-                Err(e) => {
+                Err(_) => {
                     self.gate.failed(source, Instant::now());
-                    if e.downcast_ref::<pair::WrongCode>().is_some() {
-                        self.gate.wrong_code(kind);
-                    }
                 }
             }
         }
@@ -1739,18 +1738,14 @@ impl Live {
                     Some(p) => p.clone(),
                     None => self.link.as_ref().map(|l| l.saved.clone()).unwrap_or_default(),
                 };
-                // A code opened during a session: at the host (live_show_code)
-                // or by a knock, as when idle. Only while one is open does a
-                // pairing reach the exchange.
+                // A test's code opened during a session (live_show_code). Only
+                // while one is open does a pairing ('P') reach the exchange.
                 let now = Instant::now();
                 // Read only when a device asks: this runs every step.
                 let full = || pair::Vault::full(&vault).unwrap_or(true);
                 self.gate.expire(now);
-                if std::mem::take(&mut self.gate.requested) {
-                    self.gate.asks.desk.show_code();
-                }
-                if self.gate.asks.desk.wants_code() && !full() {
-                    self.gate.open_here(now);
+                if std::mem::take(&mut self.gate.requested) && !full() && let Err(e) = self.gate.open(now, "") {
+                    eprintln!("pairing code: {e:#}");
                 }
                 // A recovering session hears automatic dials too; only its own
                 // viewer's replaces it (above).
@@ -2437,7 +2432,7 @@ impl Dials {
     ) -> Vec<(Result<pair::BusyPaired>, std::net::IpAddr, crate::gate::Opener, String)> {
         std::mem::take(&mut self.paired)
     }
-    /// A knock ('?') is answered as when idle, and may open a code. Only
+    /// A knock ('?') is answered as when idle. Only
     /// while a code is open is a pairing ('P') taken during a session,
     /// within the gate's guess limits for that address and network.
     /// `full`: the host's viewer list is full, so no code opens.
@@ -2536,11 +2531,8 @@ impl Dials {
                 }
                 Some((b'?', _)) => {
                     use std::io::{Read, Write};
-                    let (mut s, _, kind, _) = self.waiting.swap_remove(i);
+                    let mut s = self.waiting.swap_remove(i).0;
                     let _ = s.read(&mut [0]);
-                    if !full() && let Err(e) = gate.refresh(now, "", kind) {
-                        eprintln!("pairing code: {e:#}");
-                    }
                     let _ = s.set_nonblocking(false);
                     let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
                     let _ = s.write(if full() {
@@ -2555,7 +2547,7 @@ impl Dials {
                     let (s, _, kind, peer) = self.waiting.swap_remove(i);
                     // One pairing check at a time, as when idle: the guess
                     // limits only know about finished ones.
-                    if self.pairing || !self.room(peer) || !gate.allowed(peer, kind, now) {
+                    if self.pairing || !self.room(peer) || !gate.allowed(peer, now) {
                         self.refused(1);
                         refuse(s);
                         continue;

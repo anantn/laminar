@@ -268,9 +268,9 @@ struct TVHome: View {
     .background(Color.abyss.ignoresSafeArea())
     .overlay { page }
     .sheet(item: $editing) { computer in
-      ComputerEditor(draft: computer, existing: computers.saved, pair: false,
+      ComputerEditor(draft: computer, existing: computers.saved,
         forget: computer.id.isEmpty ? nil : { editing = nil; removal = computer }
-      ) { result, _ in
+      ) { result in
         computers.save(result)
         editing = nil
         // A new address goes straight to its code.
@@ -284,9 +284,6 @@ struct TVHome: View {
       Button(T("Forget"), role: .destructive) { link.forget(computer.id) { computers.forget(computer) } }
     } message: { computer in
       Text(T("You’ll have to pair again to connect."))
-    }
-    .onReceive(NotificationCenter.default.publisher(for: .init("PairingWords"))) {
-      link.comparison = $0.object as? String ?? ""
     }
     .onDisappear { computers.stop() }
     #if FIXTURE
@@ -340,127 +337,8 @@ struct TVHome: View {
     if mode == "add" { editing = Computer(id: "", address: "") }
     if mode == "edit" { editing = computers.saved.first { $0.id == "studio" } }
     if mode == "forget" { removal = computers.saved.first { $0.id == "studio" } }
-    if let address = argument("--tv-unreachable") { pairing = Computer(id: address, address: address) }
   }
   #endif
-}
-
-struct TVPair: View {
-  let computer: Computer
-  @ObservedObject var link: Link
-  let submit: (String) -> Void
-  let close: () -> Void
-  @State private var code = ""
-  @State private var notice = ""
-  @State private var until: Date?
-  @FocusState private var focus: String?
-  private static let length = 8
-  private var busy: Bool { link.status == T("Connecting…") }
-  private var failed: Bool { !busy && !link.status.isEmpty }
-
-  private func type(_ digit: String) {
-    guard !busy, !link.active else { return }
-    if failed { link.status = "" }
-    guard code.count < Self.length else { return }
-    code += digit
-    if code.count == Self.length { submit(code) }
-  }
-  private var boxes: some View {
-    HStack(spacing: 14) {
-      ForEach(0..<Self.length, id: \.self) { i in
-        let chars = Array(code)
-        Text(i < chars.count ? String(chars[i]) : "")
-          .font(.system(size: 52, weight: .medium, design: .monospaced))
-          .frame(width: 84, height: 108)
-          .background(Color.raised, in: RoundedRectangle(cornerRadius: 16))
-          .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(
-            failed ? Color.coral : i == chars.count && !busy ? Color.mist : Color.line, lineWidth: i == chars.count ? 3 : 2))
-        if i == Self.length / 2 - 1 { Spacer().frame(width: 22) }
-      }
-    }
-  }
-  private var keypad: some View {
-    let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "clear", "0", "delete"]
-    return LazyVGrid(columns: Array(repeating: GridItem(.fixed(150), spacing: 26), count: 3), spacing: 26) {
-      ForEach(keys, id: \.self) { key in
-        Button {
-          switch key {
-          case "clear": code = ""; if failed { link.status = "" }
-          case "delete": if !code.isEmpty { code.removeLast() }
-          default: type(key)
-          }
-        } label: {
-          switch key {
-          case "clear": Text(T("Clear")).font(.system(size: 29, weight: .medium))
-          case "delete": Image(systemName: "delete.left").font(.system(size: 34))
-          default: Text(key).font(.system(size: 44, weight: .medium, design: .monospaced))
-          }
-        }
-        .buttonStyle(TVKeyStyle()).focused($focus, equals: key)
-      }
-    }.disabled(busy || link.active)
-  }
-  var body: some View {
-    HStack(alignment: .center, spacing: 120) {
-      VStack(alignment: .leading, spacing: 30) {
-        FlowMark(state: link.active ? .streaming : busy ? .connecting : failed ? .ready : .ready, height: 72)
-        Text(link.active ? T("Connected to \(computer.title)") : T("Pair with \(computer.title)"))
-          .font(.system(size: 57, weight: .bold)).lineLimit(2)
-        Text(T("Type the code shown in Laminar on \(computer.title)."))
-          .font(.system(size: 29)).foregroundStyle(Color.haze).fixedSize(horizontal: false, vertical: true)
-        boxes.padding(.vertical, 20)
-        Group {
-          if busy { Text(T("Connecting…")).foregroundStyle(Color.haze) }
-          else if failed {
-            Text(link.status == Link.unreached
-              ? T("That code didn’t work. Check it, or get a new one on \(computer.title).") : link.status)
-              .foregroundStyle(Color.coral)
-          } else if let until { Expiry(until: until).font(.system(size: 23)) }
-          else {
-            Text(notice.isEmpty ? " " : notice)
-              .foregroundStyle(notice == T("Requesting a code…") ? Color.haze : Color.coral)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        }.font(.system(size: 25))
-      }.frame(maxWidth: 900, alignment: .leading)
-      keypad
-    }
-    .padding(90)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .foregroundStyle(Color.mist)
-    .background(Color.abyss.ignoresSafeArea())
-    .onAppear { Task { focus = "5" } }
-    .onChange(of: failed) { if failed { code = "" } }
-    .onExitCommand { if !busy { link.status = ""; close() } }
-    .task {
-      #if FIXTURE
-      if argument("--tv-unreachable") != nil {
-        notice = "Requesting a code…"
-        notice = await computer.requestCode()
-        return
-      }
-      if argument("--tv-preview") != nil {
-        until = Date().addingTimeInterval(120)
-        if argument("--tv-preview") == "typed" { code = "4821" }
-        return
-      }
-      if CommandLine.arguments.contains("--pair-screen"), computer.address == "127.0.0.1:49785",
-         let pin = argument("--code") {
-        notice = await computer.requestCode()
-        if notice.isEmpty { until = Date().addingTimeInterval(120) }
-        // Type the code one key at a time, as the remote would.
-        for digit in pin {
-          do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-          type(String(digit))
-        }
-        return
-      }
-      #endif
-      notice = T("Requesting a code…")
-      notice = await computer.requestCode()
-      if notice.isEmpty { until = Date().addingTimeInterval(120) }
-    }
-  }
 }
 
 // The stream fills the screen. Play/Pause on the Siri Remote, or View and Menu

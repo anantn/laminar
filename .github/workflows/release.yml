@@ -1,11 +1,12 @@
 # The downloads that GitHub can make, all from one commit. A tag like v0.11 puts them on a draft, which
 # is no release until a maintainer publishes it. Started by hand it only keeps them with the run, where anybody
 # with a GitHub account can fetch them. Only maintainers may make such tags: a rule in the repository's settings.
-# No secrets here on purpose. The Mac and Android apps need the project's own keys, so a maintainer
-# builds those two on the computer that has the keys and adds them to the draft
-# (Laminar.dmg, Laminar.apk), and to SHA256SUMS. There they also sign what installed copies update from:
+# No secrets here on purpose. The Mac app needs the project's own keys, so a maintainer builds it
+# on the computer that has the keys and adds it to the draft (Laminar-0.12.dmg), and to SHA256SUMS.
+# The Android app goes to Google Play instead. The maintainer also signs what installed copies update from:
 # appcast.xml, Laminar.flatpakref and flatpak-source.tar (docs/updates.md).
-# The files keep their names from release to release, because the website links to them.
+# Each file has the version in its name. Only appcast.xml, Laminar.flatpakref and flatpak-source.tar keep theirs, because
+# installed copies and flatpak.yml ask for them.
 name: Release
 on:
   push:
@@ -64,9 +65,9 @@ jobs:
           bash hosts/linux/build.sh
           bash hosts/linux/wayland/build.sh
           UPDATES=1 LAMINAR_SPEECH=$PWD/speech bash hosts/linux/package/deb.sh
-          mv out/linux/*.deb out/laminar-host_amd64.deb
+          mkdir out/up && mv out/linux/*.deb "out/up/laminar-host_$(bash tools/version.sh)_amd64.deb"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: download-linux-host, path: out/laminar-host_amd64.deb, if-no-files-found: error }
+        with: { name: download-linux-host, path: out/up/, if-no-files-found: error }
 
   # The viewer for the Steam Deck and other Linux computers.
   flatpak:
@@ -80,6 +81,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 # Flatpak looks at the icon in a sandbox of its own.
           bash clients/deck/build.sh
           bash clients/deck/flatpak/flatpak.sh
+          mv out/deck/Laminar.flatpak "out/deck/Laminar-$(bash tools/version.sh).flatpak"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: download-flatpak, path: "out/deck/*flatpak*", if-no-files-found: error }
 
@@ -91,9 +93,9 @@ jobs:
       - *checkout
       - working-directory: clients/windows/app
         run: |
-          dotnet build -c Release -p:IncludeSourceRevisionInInformationalVersion=false \
+          dotnet publish -c Release -p:IncludeSourceRevisionInInformationalVersion=false \
             "-p:InformationalVersion=laminar-source $(git rev-parse HEAD)%3B"
-          mv bin/Release/net*/win-x64 "$GITHUB_WORKSPACE/win-app"
+          mv bin/Release/net*/win-x64/publish "$GITHUB_WORKSPACE/win-app"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: windows-app, path: win-app, if-no-files-found: error }
 
@@ -107,20 +109,16 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: windows-app, path: out/win-app }
       - run: bash tests/perf/tools.sh windows-host
-      # The two drivers as their author signed them, in a published release of this repository called
-      # windows-drivers: drivers.zip with the folders display and pad. build.sh checks their hashes.
-      - env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
+      - run: |
           sudo apt-get install -qy --no-install-recommends nsis
           sudo locale-gen en_US.UTF-8
-          mkdir speech drivers && curl --retry 5 -fLsS "$SPEECH/transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz" --output-dir speech -O
-          gh release download windows-drivers --pattern drivers.zip && unzip -q drivers.zip -d drivers
+          bash tools/installer/drivers.sh drivers
           bash hosts/windows/build.sh
           bash clients/windows/windows.sh
-          UPDATES=1 LAMINAR_SPEECH=$PWD/speech bash tools/installer/build.sh out/win-app out/win/laminar.exe out/runs/desk2/laminar-viewer.exe \
-            out/win/laminar-guard.exe drivers out/Laminar-Setup.exe
+          UPDATES=1 bash tools/installer/build.sh out/win-app out/win/laminar.exe out/runs/desk2/laminar-viewer.exe \
+            out/win/laminar-guard.exe drivers "out/up/Laminar-$(bash tools/version.sh)-Setup.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: download-windows, path: out/Laminar-Setup.exe, if-no-files-found: error }
+        with: { name: download-windows, path: out/up/, if-no-files-found: error }
 
   draft:
     needs: [linux-host, flatpak, windows]

@@ -427,8 +427,8 @@ mod pairing_tests {
         let pressed: Vec<AtomicU64> = (0..KEYS).map(|_| AtomicU64::new(0)).collect();
         let place: Vec<AtomicU64> = (0..KEYS).map(|_| AtomicU64::new(u64::MAX)).collect();
         let done = AtomicBool::new(false);
-        static CODED: AtomicU32 = AtomicU32::new(0);
-        struct Slow;
+        let pictures = std::sync::Arc::new(AtomicU32::new(0));
+        struct Slow(std::sync::Arc<AtomicU32>);
         impl laminar_laminar::SurfaceEncoder for Slow {
             fn encode(
                 &mut self,
@@ -440,7 +440,7 @@ mod pairing_tests {
                 _: usize,
             ) -> laminar_laminar::api::Result<(Vec<u8>, u8)> {
                 thread::sleep(Duration::from_millis(30));
-                CODED.fetch_add(1, SeqCst);
+                self.0.fetch_add(1, SeqCst);
                 Ok((Vec::new(), 0))
             }
         }
@@ -577,7 +577,7 @@ mod pairing_tests {
             host.listener.set(listener);
             host.connect(&addr, "", "", "", &mut hs)?;
             if size.is_none() {
-                host.tx.surface_encoder(Box::new(Slow), false);
+                host.tx.surface_encoder(Box::new(Slow(pictures.clone())), false);
             }
             // Noise for the test encoder; for a real one a picture that codes
             // like a busy screen, not like noise, which no link carries.
@@ -625,7 +625,7 @@ mod pairing_tests {
                 "on the host, arrival to injection p50 {:.1} p95 {:.1} max {:.1} ms",
                 wms(w.len() / 2), wms(w.len() * 95 / 100), wms(w.len().saturating_sub(1))
             );
-            let coded = if size.is_some() { host.tx.generation() } else { CODED.load(SeqCst) };
+            let coded = if size.is_some() { host.tx.generation() } else { pictures.load(SeqCst) };
             eprintln!(
                 "keys {} (in during an encode {}), press to injection p50 {:.1} p95 {:.1} max {:.1} ms; \
                  {coded} pictures, {:.1} a second",
@@ -1305,7 +1305,7 @@ mod pairing_tests {
     /// Open a code on the host, as at its own screen, once.
     fn open_code(h: &mut Live, t: Duration) {
         if t > Duration::from_millis(300) && h.gate.expires.is_none() && h.gate.code.is_empty() {
-            h.gate.refresh(Instant::now(), CODE, crate::gate::Opener::Host).unwrap();
+            h.gate.refresh(Instant::now(), CODE).unwrap();
         }
     }
 
@@ -1443,7 +1443,7 @@ mod pairing_tests {
             let host = scope.spawn(|| {
                 busy_host(listener, &addr, &mut hs, hold, false, |h, t| {
                     open_code(h, t);
-                    wrong.lock().unwrap().0 = h.gate.ledger.count(crate::gate::Opener::Local).wrong;
+                    wrong.lock().unwrap().0 = h.gate.guesses().0;
                 })
             });
             let first =
@@ -1609,43 +1609,6 @@ mod pairing_tests {
             live_close(&mut host);
             let _ = viewer.join().unwrap();
             Ok(())
-        })
-    }
-
-    // `--pair-code` over the share socket: a host that waits opens its own code.
-    #[test]
-    fn a_waiting_host_opens_its_own_code_when_asked() -> Result<()> {
-        within(Duration::from_secs(20), || {
-            static SHOWN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-            extern "C" fn prompt(event: i32, text: *const std::ffi::c_char, _: u32) -> i32 {
-                if event == 1 {
-                    *SHOWN.lock().unwrap() = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into();
-                }
-                1
-            }
-            let (listener, addr, mut hs, mut vs) = pair_viewers(1)?;
-            let mut a = vs.remove(0);
-            let mut host = Live::new(true);
-            host.gate.ui.prompt = Some(prompt);
-            host.listener.set(listener);
-            let desk = host.gate.asks.desk.clone();
-            thread::scope(|scope| -> Result<()> {
-                let viewer = scope.spawn(|| {
-                    thread::sleep(Duration::from_millis(300));
-                    assert_eq!(*SHOWN.lock().unwrap(), "", "nobody asked yet");
-                    desk.show_code();
-                    let start = Instant::now();
-                    while SHOWN.lock().unwrap().len() != 8 && start.elapsed() < Duration::from_secs(5) {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    viewer_session(&addr, &mut a, false, Duration::from_millis(300))
-                });
-                host.connect(&addr, "", "", "", &mut hs)?;
-                assert_eq!(SHOWN.lock().unwrap().len(), 8);
-                live_close(&mut host);
-                let _ = viewer.join().unwrap();
-                Ok(())
-            })
         })
     }
 
@@ -1871,6 +1834,10 @@ mod pairing_tests {
             let host = scope.spawn(move || -> Result<i32> {
                 let mut host = Live::new(true);
                 host.gate.ui.automatic = true;
+                extern "C" fn prompt(_: i32, _: *const std::ffi::c_char, _: u32) -> i32 {
+                    1
+                }
+                host.gate.ui.prompt = Some(prompt);
                 host.listener.set(listener);
                 host.connect(addr, CODE, "", "", hs)?;
                 let settled = unsafe { live_settle_pairings(&host, hs, list.get().context("nothing removed")?) };
@@ -1908,7 +1875,7 @@ mod pairing_tests {
             let settled = host.join().unwrap();
             assert_eq!(before?, b'#');
             assert_eq!(after?, b'+');
-            assert_ne!(asked?, crate::ask::FULL);
+            assert_eq!(asked?, crate::ask::SHOWN);
             paired?;
             assert_eq!(settled?, 1);
             Ok(())
@@ -4393,6 +4360,17 @@ fn a_controller_waits_behind_the_end_of_a_session_only() {
 }
 
 #[test]
+fn nothing_goes_in_behind_a_goodbye_in_a_packet() {
+    let mut host = Live::new(true);
+    host.game.enabled = true;
+    let (pad, moved) = ([game::TAG, &[0; 32]].concat(), [motion::TAG, &[0; 32]].concat());
+    host.hold_packet(b"any other", 0);
+    assert!(host.goes_in(&pad) && host.goes_in(&moved));
+    host.hold_packet(session::LEAVE, 0);
+    assert!(!host.goes_in(&pad) && !host.goes_in(&moved));
+}
+
+#[test]
 fn cursor_shape_requires_valid_hotspot_and_exact_buffer_length() -> Result<()> {
     let mut viewer = Live::new(false);
     let shape =
@@ -4537,7 +4515,7 @@ fn closing_a_logging_host_never_waits() {
 }
 #[test]
 fn pairing_failures_in_plain_words() {
-    use crate::viewer::{knocked, unpaired};
+    use crate::viewer::unpaired;
     let says = |cause: &str, words: &str| {
         let said = unpaired(cause, "10.0.0.2:49761", "Office");
         assert!(said.contains(words), "{cause}: {said}");
@@ -4545,19 +4523,7 @@ fn pairing_failures_in_plain_words() {
     says("incompatible viewer or host", "another version");
     says("failed to lookup address information", "10.0.0.2");
     says("No such host is known. (os error 11001)", "10.0.0.2");
-    says("pair rejected: pairing EOF", "code didn’t work");
-    assert!(knocked(3, "").starts_with("No code is showing"));
-    assert!(knocked(4, "").contains("didn’t answer"));
-    // The C entry the Apple viewers use says the same, whole or not at all.
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let addr = std::ffi::CString::new(free.to_string()).unwrap();
-    let mut out = [0 as std::ffi::c_char; 512];
-    let n = unsafe { crate::ffi::live_knock_words(addr.as_ptr(), out.as_mut_ptr(), out.len()) };
-    let said = unsafe { std::ffi::CStr::from_ptr(out.as_ptr()) }.to_str().unwrap();
-    assert!(n == said.len() && said.starts_with("Can’t reach 127.0.0.1"), "{said}");
-    let mut small = [7 as std::ffi::c_char; 8];
-    assert_eq!(unsafe { crate::ffi::live_knock_words(addr.as_ptr(), small.as_mut_ptr(), 8) }, n);
-    assert_eq!(small[0], 7);
+    says("pair rejected: pairing EOF", "Couldn’t pair with Office");
 }
 
 /// Real-time outages: how a viewer and host get through them.

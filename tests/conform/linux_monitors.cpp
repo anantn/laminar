@@ -56,6 +56,8 @@ int main(int argc, char **) {
   auto mode = [](const char *text) { auto m = Monitors::mode(text); return m.output + " " + m.mode + " " + m.rate + " " + std::to_string(m.shown); };
   expect("two that show something", mode("Screen 0: current 3200 x 1080\nDP-0 disconnected (normal)\nDP-2 connected 1280x1024+0+0\n   1920x1080     60.00 +\n   1280x1024     85.02    75.02*   60.02  \nDP-4 connected primary 1920x1080+1280+0\n   1920x1080     59.95*+\n"), "DP-2 1280x1024 75.02 2");
   expect("a mode listed twice", mode("DP-0 connected\n   1920x1080     143.98*+  60.00\n   1920x1080     143.98*\n"), "DP-0 1920x1080 143.98 1");
+  expect("a mode with a blank in its name", mode("DP-0 connected\n   my mode     143.98*+  60.00\n"), "DP-0   1");
+  expect("a mode with a quote in its name", mode("DP-0 connected\n   it's     143.98*+  60.00\n"), "DP-0   1");
   expect("a screen without an output", mode("Screen 0: minimum 8 x 8, current 640 x 480\n"), "   0");
 
   Display *d = XOpenDisplay(nullptr);

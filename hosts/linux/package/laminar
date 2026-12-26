@@ -90,7 +90,11 @@ case ${1:-} in
     newer ;;
   on) on ;;
   off) systemctl --user disable --now laminar.service ;;
-  status) systemctl --user --no-pager status laminar.service; said=$?; newer; exit $said ;;
+  status) systemctl --user --no-pager status laminar.service; said=$?
+    case $(readlink "/proc/$(systemctl --user show -p MainPID --value laminar.service)/exe") in
+      *" (deleted)") echo "It still runs the version from before the update. Run laminar to change now; it ends a session." ;;
+    esac
+    newer; exit $said ;;
   viewers) wait=0 share --list-viewers ;;
   remove)
     [ -n "$2" ] || { usage; exit 1; }

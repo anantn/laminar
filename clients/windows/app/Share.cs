@@ -69,6 +69,25 @@ public sealed class ShareAddress
     [JsonPropertyName("address")] public string Address { get; set; } = "";
 }
 
+public sealed class BrowserPage
+{
+    [JsonPropertyName("port")] public ushort Port { get; set; }
+    [JsonPropertyName("url")] public string Url { get; set; } = "";
+    [JsonPropertyName("why")] public string Why { get; set; } = "";
+    [JsonPropertyName("link")] public string Link { get; set; } = "";
+
+    public string Note => Url.Length > 0 ? T("Only your own Tailscale account can open it.") : Why switch
+    {
+        "" => "",
+        "missing" => T("This needs Tailscale, which isn’t installed on this PC."),
+        "tailscale" => T("This needs Tailscale, running and signed in on this PC."),
+        "https" => T("Turn on HTTPS certificates in Tailscale’s settings first."),
+        "account" => T("This PC is in Tailscale with a tag, so there is no account to let in."),
+        "port" => F($"Another program on this PC uses port {Port}."),
+        _ => T("Tailscale didn’t open the page. Laminar keeps trying."),
+    };
+}
+
 public sealed class ShareStatus
 {
     [JsonPropertyName("state")] public string State { get; set; } = "";
@@ -76,15 +95,13 @@ public sealed class ShareStatus
     [JsonPropertyName("viewer")] public string? Viewer { get; set; }
     [JsonPropertyName("controlling")] public bool Controlling { get; set; }
     [JsonPropertyName("stats")] public string Stats { get; set; } = "";
-    [JsonPropertyName("code")] public string Code { get; set; } = "";
-    [JsonPropertyName("code_seconds")] public uint CodeSeconds { get; set; }
-    [JsonPropertyName("words")] public string Words { get; set; } = "";
     [JsonPropertyName("allow_pairing")] public bool AllowPairing { get; set; } = true;
     [JsonPropertyName("audio")] public bool Audio { get; set; } = true;
     [JsonPropertyName("devices")] public List<ShareDevice> Devices { get; set; } = [];
     [JsonPropertyName("steps")] public List<ShareStep> Steps { get; set; } = [];
     [JsonPropertyName("addresses")] public List<ShareAddress> Addresses { get; set; } = [];
     [JsonPropertyName("waiting")] public string Waiting { get; set; } = "";
+    [JsonPropertyName("page")] public BrowserPage? Page { get; set; }
     [JsonPropertyName("requests")] public List<ShareRequest> Requests { get; set; } = [];
     [JsonPropertyName("request_wait")] public uint RequestWait { get; set; }
     [JsonPropertyName("news")] public List<ShareNews> News { get; set; } = [];
@@ -333,6 +350,12 @@ public sealed class Share : IDisposable
     {
         await OpenFirewall(settings);
         await Restart(settings);
+    }
+
+    public Task SetPage(bool on)
+    {
+        Settings.Page = on;
+        return Restart(Settings);
     }
 
     async Task Restart(ShareSettings settings)

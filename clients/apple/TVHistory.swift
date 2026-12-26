@@ -1,6 +1,6 @@
 import SwiftUI
 
-// On Apple TV: the list and one session, moved through
+// Sessions on Apple TV. The list and one session, moved through
 // with the remote or a controller: on the charts, left and right move the card
 // and a press looks closer. Menu goes back a step at a time.
 

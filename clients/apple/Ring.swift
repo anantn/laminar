@@ -402,25 +402,30 @@ struct RingGlass<S: Shape>: ViewModifier {
   }
 }
 
-/// At both edges, where a thumb would be: an arrow that slides in, for as long
-/// as the steps ask for a pull.
+/// At the edges, where a thumb would be: an arrow that slides in, for as long as
+/// the steps ask for a pull. The two take turns, left then right, since either
+/// one opens the menu (never both at once).
 struct PullSigns: View {
   let screen: CGRect
   @Environment(\.accessibilityReduceMotion) private var still
   var body: some View {
-    ForEach([true, false], id: \.self) { left in
-      PhaseAnimator(still ? [1] : [0, 1, 2]) { phase in
-        Image(systemName: left ? "chevron.compact.right" : "chevron.compact.left")
-          .font(.system(size: 40, weight: .semibold)).foregroundStyle(Color.flow)
-          .frame(width: 34, height: 96)
-          .background(.black.opacity(0.55), in: Capsule())
-          .overlay { Capsule().strokeBorder(Color.flow.opacity(0.6), lineWidth: 1) }
-          .opacity(phase == 1 ? 1 : 0)
-          .offset(x: (left ? 1 : -1) * CGFloat(phase) * 26)
-      } animation: { phase in phase == 0 ? .linear(duration: 0.01) : .easeInOut(duration: 0.7) }
-        .position(x: left ? screen.minX + 6 : screen.maxX - 6, y: screen.midY)
-    }
+    PhaseAnimator(still ? [1] : [0, 1, 2, 3, 4, 5]) { phase in
+      ZStack {
+        sign(left: true, phase: still ? 1 : phase < 3 ? phase : 0)
+        sign(left: false, phase: still ? 1 : phase >= 3 ? phase - 3 : 0)
+      }
+    } animation: { phase in phase % 3 == 0 ? .linear(duration: 0.01) : .easeInOut(duration: 0.7) }
     .allowsHitTesting(false).accessibilityHidden(true)
+  }
+  private func sign(left: Bool, phase: Int) -> some View {
+    Image(systemName: left ? "chevron.compact.right" : "chevron.compact.left")
+      .font(.system(size: 40, weight: .semibold)).foregroundStyle(Color.flow)
+      .frame(width: 34, height: 96)
+      .background(.black.opacity(0.55), in: Capsule())
+      .overlay { Capsule().strokeBorder(Color.flow.opacity(0.6), lineWidth: 1) }
+      .opacity(phase == 1 ? 1 : 0)
+      .offset(x: (left ? 1 : -1) * CGFloat(phase) * 26)
+      .position(x: left ? screen.minX + 6 : screen.maxX - 6, y: screen.midY)
   }
 }
 

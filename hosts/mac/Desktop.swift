@@ -1,21 +1,33 @@
 import AppKit
 import ApplicationServices
 
+// When a host ends, macOS can start it again for its menu bar icon, without
+// arguments. That one would keep the port and the socket from the host that the
+// app's agent starts. Without the agent, a host may run with no arguments.
+func skipHostLaunch(_ flags: [String], home: URL, exists: (String) -> Bool) -> Bool {
+  guard flags.count == 1 else { return false }
+  // LaunchAgent.labels in clients/apple/Share.swift.
+  return [
+    "Library/LaunchAgents/in.kix.laminar.share.plist",
+    "Library/LaunchAgents/com.dreambard.laminar.share.plist",
+  ].contains { exists(home.appending(path: $0).path) }
+}
+
 /// On unless `--view-only`, as on every host. A host that only this Mac can
 /// reach is a test, and a test never controls the real desktop by default.
 func desktopControlRequested(_ flags: [String], desktop: Bool, local: Bool) -> Bool {
   desktop && !flags.contains("--view-only") && (!local || flags.contains("--control"))
 }
 
-/// A host that only this Mac itself can reach: its own test pairings, and
-/// LAMINAR_LOOPBACK_TEST may approve one by itself. `address` alone doesn't
-/// say so: a host that follows its addresses starts on 127.0.0.1 too.
+/// A host that only this Mac itself can reach: its own test pairings.
+/// `address` alone doesn't say so: a host that follows its addresses starts
+/// on 127.0.0.1 too.
 func loopbackOnly(_ address: String, follows: Bool, flags: [String]) -> Bool {
   !follows && address.hasPrefix("127.")
 }
 
 /// Says that this Mac's encoder serves a session, so our own checks take turns
-/// on it . It counts while the file is
+/// on it. It counts while the file is
 /// locked, which ends with the process, and was touched in the last 10 seconds,
 /// which ends if the session's thread hangs. Without it only our checks are
 /// ruder, so a failure here never holds a session up.

@@ -109,6 +109,7 @@ fn knock_and_busy() -> Result<()> {
     }
     let mut host = Live::new(true);
     live_pairing(&mut host, Some(prompt), 0);
+    live_show_code(&mut host);
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?.to_string();
     host.listener.set(listener);
@@ -151,6 +152,63 @@ fn knock_and_busy() -> Result<()> {
         assert!(host.ready());
         Ok(())
     })
+}
+
+/// A host as people have it, with no code of its own. Nothing that asks for one
+/// begins an exchange or ends the wait, nobody sees a code, and a device that
+/// was paired before hears that it no longer is, also where the list is empty.
+#[test]
+fn a_host_has_no_code_of_its_own() -> Result<()> {
+    use std::io::{Read, Write};
+    static SHOWN: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+    extern "C" fn prompt(event: i32, _: *const c_char, _: u32) -> i32 {
+        SHOWN.lock().unwrap().push(event);
+        1
+    }
+    for paired in [false, true] {
+        let (mut hs, mut known, mut other) = (settings(320, 240), settings(320, 240), settings(320, 240));
+        dial(&mut Live::new(true), &mut settings(320, 240), &mut other, CODE)?;
+        if paired {
+            dial(&mut Live::new(true), &mut hs, &mut known, CODE)?;
+        }
+        let mut host = Live::new(true);
+        live_pairing(&mut host, Some(prompt), 1);
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?.to_string();
+        host.listener.set(listener);
+        thread::scope(|scope| -> Result<()> {
+            let asks = scope.spawn(|| {
+                let raw = |first: &[u8]| {
+                    let mut s = TcpStream::connect(&addr).unwrap();
+                    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    s.write_all(first).unwrap();
+                    let mut said = vec![];
+                    let _ = s.read_to_end(&mut said);
+                    said
+                };
+                assert_eq!(raw(b"?"), b"-", "it is there, and shows none");
+                // Made with an empty password, as a host without a code would have it.
+                let (_, half) = laminar_code::begin(b"", false, b"laminar/1/client", b"laminar/1/host");
+                assert_eq!(raw(&[b"P", &half[..]].concat()), b"");
+                // The original viewer. Where somebody is paired it hears that it isn't.
+                assert_eq!(raw(&half), if paired { &[b'~'; 33][..] } else { b"" });
+            });
+            if paired {
+                // That answer ends this wait, as for any device it doesn't know.
+                assert!(host.connect(&addr, "", "", "", &mut hs).is_err());
+            }
+            let forgotten = scope.spawn(|| {
+                asks.join().unwrap();
+                Live::new(false).connect(&addr, "", "", "", &mut other).unwrap_err().to_string()
+            });
+            assert!(host.connect(&addr, "", "", "", &mut hs).is_err());
+            assert_eq!(forgotten.join().unwrap(), pair::FORGOTTEN);
+            Ok(())
+        })?;
+        assert!(host.gate.code.is_empty() && host.gate.expires.is_none());
+        assert!(SHOWN.lock().unwrap().iter().all(|e| *e == 0), "{:?}", SHOWN.lock().unwrap());
+    }
+    Ok(())
 }
 
 #[test]

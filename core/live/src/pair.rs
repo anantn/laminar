@@ -617,7 +617,7 @@ pub(crate) fn ask_in(stream: &mut TcpStream, code: &str, name: &str, stops: u64)
 /// Changes when the person at the new device gives up (live_stop_asking).
 pub static STOPS: AtomicU64 = AtomicU64::new(0);
 /// The host can't take a code from this device: it shows one of its own.
-pub const ASK_OLD: &str = crate::listed!("This computer needs a newer Laminar for that. Use the code it shows instead.");
+pub const ASK_OLD: &str = crate::listed!("This computer needs a newer Laminar for that.");
 pub const ASK_OFF: &str = crate::listed!("This computer isn’t taking new devices now. Turn on Let new devices pair in Laminar there.");
 pub const ASK_UNSAVED: &str = crate::listed!("This computer couldn’t save the new device.");
 pub const ASK_LATE: &str = crate::listed!("Nobody typed the code on the computer in time.");
@@ -625,7 +625,7 @@ pub const ASK_DECLINED: &str = crate::listed!("Someone at the computer said no."
 pub const ASK_STOPPED: &str = crate::listed!("Pairing stopped.");
 /// After [ASK_TRIES] codes that failed, one after the other.
 pub const ASK_WRONG: &str = crate::listed!("The codes didn’t match. If they were typed right, something on this network may be in between.");
-/// How asking can end without a pairing, as live_pairing_ended counts them.
+/// How asking can end without a pairing.
 pub(crate) const ASK_ENDS: [&str; 6] = [ASK_OLD, ASK_OFF, ASK_LATE, ASK_DECLINED, ASK_STOPPED, ASK_WRONG];
 /// Codes a device tries before it gives up. Each meets one answer only.
 pub const ASK_TRIES: u32 = 3;

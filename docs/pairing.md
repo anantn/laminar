@@ -1,10 +1,10 @@
 # Easier pairing
 
-Two ways to let a new device in (`core/live/src/ask.rs` and `vouch.rs`): a 4-digit code shown on the new device and typed on the computer, and a QR code on the new device that a paired phone scans and allows. Saved pairings stay as they are. An older way, 8 digits shown on the computer, is no longer offered. A viewer still asks for them by itself with a host from before this, and a host still shows them when such a viewer asks: see [the protocol](protocol.md) for how guesses are limited there.
+Two ways to let a new device in (`core/live/src/ask.rs` and `vouch.rs`): a 4-digit code shown on the new device and typed on the computer, and a QR code on the new device that a paired phone scans and allows. Saved pairings stay as they are. The way before these, 8 digits shown on the computer and typed on the device, went with 0.12. A pairing made with them stays good.
 
 ## 1. Code on the new device
 
-1. The person picks a computer. The device makes a random 4-digit code, shows it, and dials with `R`, its 33-byte SPAKE2 message made from that code, and its name in clear. The card shows none of that name, only a kind of device from a fixed list, since a stranger could write a code into it. An idle or busy host answers `+` (a card is up), `-` (pairing is off or paused) or `#` (list full). An older host closes or says `!`, and the device then asks for the old 8-digit code.
+1. The person picks a computer. The device makes a random 4-digit code, shows it, and dials with `R`, its 33-byte SPAKE2 message made from that code, and its name in clear. The card shows none of that name, only a kind of device from a fixed list, since a stranger could write a code into it. An idle or busy host answers `+` (a card is up), `-` (pairing is off or paused) or `#` (list full). A host from before 0.10 closes or says `!`, and the device says that the computer needs a newer Laminar.
 2. The computer shows "An Apple TV wants to connect. Type the code it shows", with four digits to fill in. The same from its menu bar, the Laminar window, or `--pair 1234` given to the host program (over SSH, or in a session) where nobody sits. "Pair over SSH" beside the code lists that command for a Mac, Windows and Linux with the code already in it. Its words are in `clients/icons/icons.json` ("ssh") for every app. The commands name the program where an install puts it. For a host you built yourself, give its own path: `--pair 1234` is the same. The card never takes the keyboard: it needs a click into the field, and Return or the button to send. The code is on the new device's screen only, never on the computer's.
 3. Only then does the host make its own SPAKE2 message, from the typed digits, and answer. The rest is the exchange that every connection starts with: sealed hellos that carry both fingerprints, then the pairing is stored. An idle host goes straight on to the picture; a busy one stores the pairing and the device dials again.
 
@@ -59,4 +59,4 @@ A paired phone gains nothing it couldn't do by opening the computer and typing t
 | Android | yes | - | yes | - |
 | Web page | yes | no, a page can't listen | no, it can't sign | - |
 
-A new viewer falls back to the 8 digits by itself with a host from before this, and an old viewer uses them with a new host.
+A test host can still open a code of its own (`live_show_code`): the Linux hosts with both `--pair` and `--pair-auto`, a Mac trial build with `--trial-pipe`. The exchange for it is `P` in [the protocol](protocol.md). No installed host opens one, and then it answers no `P`.

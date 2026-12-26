@@ -1,6 +1,5 @@
 // Past and running sessions with one computer, from this browser's own log.
-// Every verdict comes from the
-// shared code. The words here are the Mac's (clients/apple/History.swift).
+// Every verdict comes from the shared code. The words here are the Mac's (clients/apple/History.swift).
 import { A, N, T, decimals, language } from './say.js';
 
 const $ = (id) => document.getElementById(id);

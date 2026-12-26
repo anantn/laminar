@@ -132,7 +132,6 @@ import Combine
     case "audio": if menu.audioAvailable { menu.audio = on }
     case "remove": if let id = c["id"] as? String { menu.remove(id, c["only"] as? Bool ?? false) }
     case "disconnect": menu.end()
-    case "compare": menu.decide(c["approved"] as? Bool ?? false)
     case "install" where c["id"] as? String == "mic":
       // macOS asks for an administrator password; sound stops for a moment.
       DispatchQueue.global().async {
@@ -178,16 +177,11 @@ import Combine
     }
     var status: [String: Any] = [
       "state": state, "name": menu.name, "controlling": menu.watching != nil && control,
-      "stats": menu.stats, "words": menu.words, "allow_pairing": menu.allow,
+      "stats": menu.stats, "allow_pairing": menu.allow,
       "audio": menu.audio, "devices": devices, "steps": steps,
     ]
     status["dictation"] = dictation()
     if let viewer = menu.watching?.name { status["viewer"] = viewer }
-    let left = menu.until.timeIntervalSinceNow
-    if !menu.code.isEmpty && left > 0 {
-      status["code"] = menu.code
-      status["code_seconds"] = UInt32(left.rounded(.up))
-    }
     return status
   }
 

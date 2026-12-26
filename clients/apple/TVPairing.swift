@@ -195,16 +195,14 @@ struct TVPhone: View {
   }
 }
 
-/// Pairing with one computer: the TV shows a code, unless the computer is too
-/// old for that or the person wants to type its code here.
+/// Pairing with one computer: the TV shows a code to type there.
 struct TVPairing: View {
   let computer: Computer
   let computers: Computers
   @ObservedObject var link: Link
-  /// Connects with this code; newCode makes the TV show one.
+  /// Connects with newCode, which makes the TV show one.
   let connect: (String) -> Void
   let close: () -> Void
-  @State private var typing = false
   @State private var asking = TVAsking()
   @State private var codes = 0
   /// A phone can let this TV in instead, on every computer it can reach.
@@ -228,17 +226,23 @@ struct TVPairing: View {
   }
   var body: some View {
     Group {
-      // Meeting through a rendezvous keeps its own way, with words to compare.
       if let added = invite.added {
         TVScan(asking: TVAsking(), added: added, again: {}, close: close)
-      } else if typing || !computer.rendezvous.isEmpty {
-        TVPair(computer: computer, link: link, submit: connect, close: close)
       } else {
         TVAsk(name: computer.title, asking: shown, connected: link.active, again: ask,
               close: { stop(); close() })
       }
     }
-    .onAppear { if computer.rendezvous.isEmpty { ask() } }
+    .onAppear {
+      #if FIXTURE
+      // The trial host has a code of its own (emulate.sh).
+      if CommandLine.arguments.contains("--pair-screen"), computer.address == "127.0.0.1:49785", let pin = argument("--code") {
+        connect(pin)
+        return
+      }
+      #endif
+      ask()
+    }
     .onDisappear { invite.stop() }
     // The phone was quicker than the code: that computer no longer needs one.
     .onChange(of: invite.added) { if invite.added != nil { stop() } }
@@ -249,15 +253,9 @@ struct TVPairing: View {
       asking = TVAsking(code: code, until: Date().addingTimeInterval(180), wrong: codes > 1)
     }
     .onChange(of: link.status) {
-      guard !typing, !link.active, !link.status.isEmpty, link.status != T("Connecting…") else { return }
-      if link.pairingEnded == 1 {
-        invite.stop()
-        link.status = ""
-        typing = true
-      } else {
-        invite.stop()
-        asking = TVAsking(problem: link.status)
-      }
+      guard !link.active, !link.status.isEmpty, link.status != T("Connecting…") else { return }
+      invite.stop()
+      asking = TVAsking(problem: link.status)
     }
   }
 }

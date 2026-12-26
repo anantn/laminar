@@ -2,7 +2,7 @@
 // First: npm install --prefix out/node playwright; bash clients/web/build.sh; and
 // cargo build --locked --release -p laminar-web -p laminar-live --example desk --bin laminar-web
 // They need Chrome. LOG=1 prints more, SHOW=1 opens a window.
-// OLD_CODE=1 pairs with the host's code, WRONG_CODE=1 types a wrong one first.
+// WRONG_CODE=1 types a wrong code first.
 // FIREFOX=PATH uses that Firefox. Another browser may ask macOS for the local
 // network, so PATH must be a script that keeps it on loopback (AGENTS.md).
 // WEBKIT=1 uses this Mac's own WebKit, Safari's engine, which needs no permission.
@@ -124,30 +124,22 @@ export const opened = async (page, ms) => {
 // `picture`: where to keep one of the page with its code.
 export const pair = async (page, ms, picture) => {
   await page.getByRole('button', { name: 'Desk' }).click();
-  if (process.env.OLD_CODE) {
-    // As for a host that is too old for the page's code.
-    await page.locator('#digits:not(:empty)').waitFor();
-    await page.evaluate(() => laminar.session.end({ own: true }));
-    await page.locator('#code').fill('2468 1357');
-    await page.getByRole('button', { name: 'Pair' }).click();
-  } else {
-    // The page shows a code, and somebody types it at the host.
-    const digits = page.locator('#digits');
-    const type = async (code) => {
-      await writeFile(join(out, 'typing'), code);
-      await rename(join(out, 'typing'), join(out, 'type'));
-    };
-    await wait('a code', async () => /^\d{4}$/.test(await digits.textContent()));
-    if (process.env.WRONG_CODE) {
-      const code = await digits.textContent();
-      await pause(500);
-      await type(code === '0000' ? '0001' : '0000');
-      await wait('a new code', async () => await digits.textContent() !== code);
-    }
+  // The page shows a code, and somebody types it at the host.
+  const digits = page.locator('#digits');
+  const type = async (code) => {
+    await writeFile(join(out, 'typing'), code);
+    await rename(join(out, 'typing'), join(out, 'type'));
+  };
+  await wait('a code', async () => /^\d{4}$/.test(await digits.textContent()));
+  if (process.env.WRONG_CODE) {
+    const code = await digits.textContent();
     await pause(500);
-    if (picture) await page.screenshot({ path: picture });
-    await type(await digits.textContent());
+    await type(code === '0000' ? '0001' : '0000');
+    await wait('a new code', async () => await digits.textContent() !== code);
   }
+  await pause(500);
+  if (picture) await page.screenshot({ path: picture });
+  await type(await digits.textContent());
   const at = Date.now();
   await opened(page, ms);
   return at;

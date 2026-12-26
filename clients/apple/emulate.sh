@@ -61,7 +61,6 @@ if [[ $EMULATE == 1 && ${SCORE:-1} == 1 ]]; then
   if [[ ! -x target/score-env/bin/python ]]; then uv venv --python 3.13 target/score-env; fi
   uv pip install --python target/score-env/bin/python numpy==2.5.5 opencv-python-headless==5.1.0.95 av==19.1.0
 fi
-case "$profile" in lte-*) python3 tests/harness/cellular.py;; esac
 viewer=target/live/iphonesimulator/Laminar.app
 if [[ $scenario == tvos ]]; then viewer=target/emulation/Laminar.app; fi
 [[ $(plutil -extract LaminarEmulation raw "$viewer/Info.plist") == "$EMULATE" ]] || {

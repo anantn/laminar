@@ -1432,8 +1432,9 @@ fn scrolled_text_is_sent_as_the_last_moved() {
         let mut kept = Kept { on: true, ..Default::default() };
         let mut viewer = Patches::default();
         let mut canvas = Canvas::new(g.w, g.h);
+        let first = page(0);
         for i in 0..g.len() {
-            canvas.apply(i, &g.read(&page(0), i), 1 + i as u32 % 2);
+            canvas.apply(i, &g.read(&first, i), 1 + i as u32 % 2);
         }
         let host = known.then_some((&canvas, 2));
         let mut sizes = Vec::new();
@@ -1579,8 +1580,9 @@ fn a_picture_does_not_wait_for_its_text() {
     };
     let (mut kept, mut crew) = (Kept { on: true, ..Default::default() }, Crew::default());
     let mut canvas = Canvas::new(g.w, g.h);
+    let first = page(0);
     for i in 0..g.len() {
-        canvas.apply(i, &g.read(&page(0), i), 1);
+        canvas.apply(i, &g.read(&first, i), 1);
     }
     let mut viewer = Patches::default();
     // The first is on the canvas, the second in the one before.
@@ -1630,8 +1632,9 @@ fn moved_text_is_written_over_what_was_there() {
     };
     let (mut kept, mut crew) = (Kept { on: true, ..Default::default() }, Crew::default());
     let mut canvas = Canvas::new(g.w, g.h);
+    let first = page(0);
     for i in 0..g.len() {
-        canvas.apply(i, &g.read(&page(0), i), 1);
+        canvas.apply(i, &g.read(&first, i), 1);
     }
     let mut viewers = [Patches::default(), Patches::default()];
     let mut moved = 0;
@@ -1694,8 +1697,9 @@ fn timed_text_at_the_viewer() {
             };
             let (mut kept, mut crew) = (Kept { on: true, ..Default::default() }, Crew::default());
             let mut canvas = Canvas::new(g.w, g.h);
+            let first = page(0);
             for i in 0..g.len() {
-                canvas.apply(i, &g.read(&page(0), i), 1);
+                canvas.apply(i, &g.read(&first, i), 1);
             }
             let mut viewer = Patches::default();
             let (mut times, mut bytes, mut pieces, mut spent) = (Vec::new(), 0, 0, 0.);
@@ -1759,8 +1763,9 @@ fn the_edge_of_a_photo_is_not_text() {
     };
     let (mut kept, mut crew) = (Kept { on: true, ..Default::default() }, Crew::default());
     let mut canvas = Canvas::new(g.w, g.h);
+    let first = page(0);
     for i in 0..g.len() {
-        canvas.apply(i, &g.read(&page(0), i), 1);
+        canvas.apply(i, &g.read(&first, i), 1);
     }
     let (mut lines, mut exact) = (0, 0);
     for down in (37..900).step_by(37) {

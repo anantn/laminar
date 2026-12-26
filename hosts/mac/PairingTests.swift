@@ -19,7 +19,7 @@ private final class Card: @unchecked Sendable {
   }
 }
 
-/// A host on a port of its own that pairs like Host.swift: never automatic.
+/// A host on a port of its own that takes one code of its own, as test hosts do.
 private final class TestHost: @unchecked Sendable {
   let address: String
   private let live = live_new(1)!
@@ -36,6 +36,7 @@ private final class TestHost: @unchecked Sendable {
     address = "127.0.0.1:\(port)"
     _ = live_desktop_scale(live, scale)
     live_pairing(live, { event, text, seconds in Card.shared.add(event, String(cString: text!), seconds) }, 0)
+    live_show_code(live)
     Thread.detachNewThread { [self] in
       var s = PairingTests.settings()
       while !over { 
@@ -61,12 +62,11 @@ private final class TestHost: @unchecked Sendable {
     live_close(viewer)
     return paired
   }
-  /// The code this Mac shows after a knock.
+  /// The code this host opened.
   func code() -> String {
-    _ = live_knock(address)
     let until = Date() + 5
     while Card.shared.count(1) == 0 {
-      precondition(Date() < until, "no code after a knock")
+      precondition(Date() < until, "no code")
       usleep(10_000)
     }
     return Card.shared.last(1)!.text
@@ -80,10 +80,6 @@ private final class TestHost: @unchecked Sendable {
     return s
   }
   static func main() {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    setenv("LAMINAR_PAIRING_LEDGER", folder.appendingPathComponent("guesses.json").path, 1)
-    defer { try? FileManager.default.removeItem(at: folder) }
-
     // The code alone pairs: no six words on a direct connection.
     let port = 49000 + Int(getpid()) % 500
     let plain = TestHost(port: port)
@@ -119,9 +115,6 @@ private final class TestHost: @unchecked Sendable {
     }
     precondition(Card.shared.last(3)!.seconds == 30)
     precondition(Card.shared.count(1) == 1, "a new code while locked")
-    let saved = try! JSONSerialization.jsonObject(
-      with: Data(contentsOf: folder.appendingPathComponent("guesses.json"))) as! [String: Any]
-    precondition((saved["local"] as! [String: Any])["wrong"] as! Int == 5)
     print("Pairing: the code alone is enough, and wrong codes wait and lock")
     exit(0)
   }

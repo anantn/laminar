@@ -1,7 +1,7 @@
 # Home Wi-Fi LAN: 100 Mb/s, ~4 ms RTT, 2% random loss each way, and a
 # power-saving client radio that holds the reverse path (feedback) for up
-# to ~100 ms at a time. A collapse we saw: a quiet screen on this kind
-# of link dragged the estimate from tens of Mb/s to about 1 Mb/s.
+# to ~100 ms at a time. On a quiet screen this can drag the estimate
+# from tens of Mb/s to about 1 Mb/s.
 inject_p0 = false
 strict_priority = false
 

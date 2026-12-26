@@ -4,9 +4,6 @@
   "viewer": "Steam Deck",
   "controlling": true,
   "stats": "1280×800 · 60 fps · 11 ms",
-  "code": "04827139",
-  "code_seconds": 120,
-  "words": "",
   "allow_pairing": true,
   "audio": true,
   "devices": [

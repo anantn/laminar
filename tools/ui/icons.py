@@ -145,7 +145,6 @@ def swift():
              "/// One shared bar icon, drawn as a vector in a 20 x 20 box scaled to fit;",
              "/// tinted by foregroundStyle like a symbol.",
              "struct BarIcon: View {", "  let name: String", "",
-             "  static func image(_ name: String) -> BarIcon { BarIcon(name: name) }", "",
              "  var body: some View {",
              "    Canvas { context, size in",
              "      let k = min(size.width, size.height) / 20",
@@ -161,8 +160,6 @@ def swift():
              "    }",
              "    .accessibilityHidden(true)",
              "  }",
-             "  // Kept so callers written for the image still read the same.",
-             "  func resizable() -> BarIcon { self }", "",
              "  /// The icon's parts: a path and its stroke width, 0 for a filled part.",
              "  static func parts(_ name: String) -> [(Path, CGFloat)] {",
              "    switch name {"]
@@ -177,7 +174,7 @@ def swift():
             lines.append("        (Path { p in")
             lines += [f"          {l}" for l in body_lines]
             lines.append(f"        }}, {f(width)}),")
-            # A filled shape with a stroke too (mic.fill's capsule).
+            # A filled shape with a stroke too (the cursor).
             if el.attrib.get("fill") == "currentColor" and el.attrib.get("stroke") != "none":
                 lines.append("        (Path { p in")
                 lines += [f"          {l}" for l in body_lines]

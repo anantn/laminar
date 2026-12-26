@@ -1,0 +1,45 @@
+# Connecting
+
+On this page, the host is the computer whose screen is shared, and the viewer is the device you use it from. Check the sections below if your first connection didn't work, or if you want to connect from outside your home or from a browser.
+
+## If the viewer can't find the host
+
+Viewers on Mac, iPhone, iPad, Apple TV, and Android search the network for hosts. On Windows, Linux, and Steam Deck viewers, type the host's address.
+
+On a Mac or Windows host, the address is shown on the page where you turned on sharing. On a Linux host, `ip -4 -brief address` lists it. The port is 8789 and doesn't need to be typed.
+
+On a Mac or Windows host, "Share on" must be set to "Tailscale and local networks," which is the default. Windows treats a new network as Public, and Laminar doesn't share on public networks on its own. Mark your home network as Private in Windows settings, or turn on "Public networks too" under "This PC."
+
+A Linux host with a firewall needs TCP port 8789 open to your network. For example, run this command with your own network's address:
+
+```sh
+sudo ufw allow from 192.168.1.0/24 to any port 8789 proto tcp
+```
+
+To be found by name, a Linux host also needs UDP port 5353 open.
+
+## If pairing works but no picture appears
+
+The picture travels directly between the host and the viewer over UDP on changing ports. Guest Wi-Fi networks often block the host and the viewer from reaching each other this way. Use a network that lets them talk to each other.
+
+## Away from home
+
+Install [Tailscale](https://tailscale.com) on both the host and the viewer, sign in to the same account, and use the host's Tailscale name or address in the viewer. After installing Tailscale on a Linux host, run `laminar` again.
+
+## In a browser
+
+A host can serve a web page that acts as a viewer. The host and the viewer both need [Tailscale](https://tailscale.com), signed in to the same account, because browsers only decode video on a secure page. If Tailscale has never made a secure address for you, turn on [HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) first. The page has been tested mostly in Chrome.
+
+With a Windows host, the viewer needs hardware that decodes HEVC or AV1. If the browser can't use any, as with Chrome on some Linux computers, the page says that it can't show the picture.
+
+**Mac and Windows hosts:** choose *This Mac* or *This PC* in Laminar and turn on *Use this Mac from a browser* or *Use this PC from a browser*. Then open the address shown below it on the viewer.
+
+**Linux hosts with X11:** allow Laminar to use Tailscale once, then stop normal sharing and start it with the page:
+
+```sh
+sudo tailscale set --operator=$USER
+laminar off
+laminar share --page 0
+```
+
+Leave the terminal open. On the viewer, open `https://my-host.example.ts.net:8790` with your host's own Tailscale name in place of `my-host.example`.

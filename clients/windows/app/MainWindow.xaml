@@ -223,30 +223,6 @@
                   <TextBlock x:Name="AskFrom" Style="{StaticResource CardNote}" HorizontalAlignment="Center" />
                 </StackPanel>
               </Border>
-              <Border x:Name="WordsCard" Style="{StaticResource Card}">
-                <StackPanel Spacing="8">
-                  <TextBlock Text="{local:Tr Text='Does the new device show the same words?'}" />
-                  <TextBlock x:Name="WordsText" FontSize="20" FontWeight="SemiBold"
-                             Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                  <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button Content="{local:Tr Text='Pair'}" Style="{StaticResource AccentButtonStyle}" Click="OnWordsMatch" />
-                    <Button Content="{local:Tr Text='Decline'}" Click="OnWordsRefuse" />
-                  </StackPanel>
-                </StackPanel>
-              </Border>
-              <!-- It asked for the 8 digits that this PC used to show. -->
-              <Border x:Name="OldCard" Style="{StaticResource Group}">
-                  <Border Style="{StaticResource GroupRow}">
-                    <Grid ColumnSpacing="16">
-                      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                      <FontIcon Glyph="&#xE946;" FontSize="20" VerticalAlignment="Center" />
-                      <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="{local:Tr Text='A device with an older Laminar wants to pair'}" TextWrapping="Wrap" />
-                        <TextBlock Style="{StaticResource CardNote}" Text="{local:Tr Text='Update Laminar there, then try again.'}" />
-                      </StackPanel>
-                    </Grid>
-                  </Border>
-              </Border>
 
               <!-- What sharing can't do without, until it is there -->
               <Border x:Name="NeedGroup" Style="{StaticResource Group}"><StackPanel x:Name="NeedList" /></Border>
@@ -305,6 +281,26 @@
                       </StackPanel>
                       <ToggleSwitch x:Name="AllowSwitch" Grid.Column="2" Style="{StaticResource RowSwitch}" Toggled="OnAllowToggled"
                                     AutomationProperties.Name="{local:Tr Text='Let new devices pair'}" />
+                    </Grid>
+                  </Border>
+                  <Border Style="{StaticResource GroupRow}">
+                    <Grid ColumnSpacing="16">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                      <FontIcon Glyph="&#xE8A7;" FontSize="20" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="{local:Tr Text='Use this PC from a browser'}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="PageNote" Style="{StaticResource CardNote}" />
+                        <HyperlinkButton x:Name="PageLink" Content="{local:Tr Text='Open Tailscale’s settings'}" Padding="0,2" />
+                      </StackPanel>
+                      <ToggleSwitch x:Name="PageSwitch" Grid.Column="2" Style="{StaticResource RowSwitch}" Toggled="OnPageToggled"
+                                    AutomationProperties.Name="{local:Tr Text='Use this PC from a browser'}" />
+                    </Grid>
+                  </Border>
+                  <Border x:Name="PageRow" Style="{StaticResource GroupRow}">
+                    <Grid ColumnSpacing="16" Margin="36,0,0,0">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                      <TextBlock Text="{local:Tr Text='Address in a browser'}" VerticalAlignment="Center" />
+                      <ContentPresenter x:Name="PageAddress" Grid.Column="1" Margin="0,0,-8,0" HorizontalAlignment="Right" VerticalAlignment="Center" />
                     </Grid>
                   </Border>
                 </StackPanel>

@@ -605,10 +605,13 @@ impl Session {
         let codec = notes().filter(|f| f.kind == "codec").find_map(|f| f.format());
         let last = |kind: &str| notes().find(|f| f.kind == kind && f.host() == host).map(|f| f.facts(codec.as_deref()));
         let mut rows: Vec<_> = ["hardware", "codec"].into_iter().filter_map(last).flatten().collect();
-        // Said, not left out: hosts before 2026-12-25 told only the first viewer
-        // after their start, and the oldest nobody.
+        // Said, not left out. Every host tells each viewer in the first second,
+        // but those before 2026-12-25 told only the first viewer after their
+        // start, and the oldest nobody. So in a longer session it was an older one.
         if host && rows.is_empty() {
-            rows.push((tr!("Computer"), tr!("Not recorded for this session").into()));
+            let older = self.end.saturating_sub(self.start) >= 10;
+            let why = if older { tr!("Not recorded. It ran an older version of Laminar.") } else { tr!("Not recorded for this session") };
+            rows.push((tr!("Computer"), why.into()));
         }
         rows
     }
@@ -1555,24 +1558,27 @@ mod tests {
 
     #[test]
     fn a_mac_session_names_its_codec_and_says_when_the_host_told_nothing() {
-        // As a Mac viewer writes them (2026-12-23, laptop): its codec line names no codec.
-        let page = |lines: &[&str]| {
+        // As a Mac viewer writes them: its codec line names no codec.
+        let long = |lines: &[&str], seconds: u32| {
             let dir = tempfile::tempdir().unwrap();
             let l = Log::new(dir.path(), 0);
             for line in lines {
                 l.write(&(line.replace(",T,", &format!(",{},", T + 1)) + "\n"));
             }
             let mut l = l;
-            l.play(0, 5, 1, 1);
+            l.play(0, seconds, 1, 1);
             let s = History::open(dir.path(), PEER).sessions()[0].clone();
             let text = |host| -> Vec<_> { s.ran_on(host).iter().map(|(k, v)| format!("{k}: {v}")).collect() };
             (text(false), text(true))
         };
+        let page = |lines: &[&str]| long(lines, 5);
         let viewer = "hardware,T,display=3456x2168,side=viewer,os=macos,cores=18,model=Mac17_6,product=MacBook_Pro_(16-inch;_M5_Max),cpu=Apple_M5_Max";
         let decoder = "codec,T,side=viewer,decoder=videotoolbox,hardware=1,av1=1";
         let (here, there) = page(&[viewer, decoder]);
         assert_eq!(here, ["Computer: MacBook Pro (16-inch, M5 Max)", "System: macOS", "Processor: Apple M5 Max, 18 cores", "Display: 3456x2168", "Decoded: In hardware"]);
         assert_eq!(there, ["Computer: Not recorded for this session"]);
+        // A newer host would have said so by now.
+        assert_eq!(long(&[viewer, decoder], 60).1, ["Computer: Not recorded. It ran an older version of Laminar."]);
         let host = "hardware,T,side=host,os=macos,cores=16,model=Mac16_9,cpu=Apple_M3_Ultra";
         let (here, there) = page(&[viewer, decoder, host, "codec,T,side=host,name=hevc,encoder=VideoToolbox"]);
         assert_eq!(here.last().unwrap(), "Decoded: HEVC, in hardware");

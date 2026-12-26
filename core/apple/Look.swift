@@ -224,69 +224,13 @@ enum Resolution {
   }
 }
 
-#if os(iOS) || (os(macOS) && VIEWER)
-// Pairing code in boxes (4·4). Submits as soon as the last digit is in.
-struct CodeBoxes: View {
-  @Binding var code: String
-  let length: Int
-  var failed = false
-  @Environment(\.accessibilityReduceMotion) private var still
-  let submit: (String) -> Void
-  @FocusState private var focused: Bool
-  static func digits(_ input: String, length: Int) -> String {
-    String(input.filter { $0.isASCII && $0.isNumber }.prefix(length))
-  }
-  var body: some View {
-    ZStack {
-      TextField(T("Pairing code"), text: Binding(get: { code }, set: { input in
-        let next = Self.digits(input, length: length)
-        guard next != code else { return }
-        code = next
-        if next.count == length { submit(next) }
-      }))
-        #if os(iOS)
-        .keyboardType(.numberPad).textContentType(.oneTimeCode)
-        #else
-        .textFieldStyle(.plain)
-        #endif
-        .focused($focused).opacity(0.01)
-      HStack(spacing: 6) {
-        ForEach(0..<length, id: \.self) { i in
-          let chars = Array(code)
-          Text(i < chars.count ? String(chars[i]) : "")
-            .font(.system(size: 24, weight: .medium, design: .monospaced)).foregroundStyle(.primary)
-            .frame(maxWidth: 36).frame(height: 46)
-            .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10)
-              .strokeBorder(failed ? AnyShapeStyle(Color.lostText) : i == chars.count && focused
-                ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.separator), lineWidth: i == chars.count && focused ? 2 : 1))
-          if i == length / 2 - 1 { Spacer().frame(width: 8) }
-        }
-      }.allowsHitTesting(false).accessibilityHidden(true)
-    }.onAppear { focused = true }
-    .onChange(of: failed, initial: true) { if failed { code = ""; focused = true } }
-    .keyframeAnimator(initialValue: CGFloat.zero, trigger: failed) { [still] boxes, x in
-      boxes.offset(x: still || !failed ? 0 : x)
-    } keyframes: { _ in
-      LinearKeyframe(-7, duration: 0.06)
-      LinearKeyframe(7, duration: 0.12)
-      LinearKeyframe(0, duration: 0.06)
-    }
-    #if os(iOS)
-    .sensoryFeedback(.error, trigger: failed) { _, new in new }
-    #endif
-  }
-}
-#endif
-
 struct Expiry: View {
   let until: Date
-  var short = false
   var body: some View {
     TimelineView(.periodic(from: .now, by: 1)) { tick in
       let seconds = max(0, Int(ceil(until.timeIntervalSince(tick.date))))
       let left = String(format: "%d:%02d", seconds / 60, seconds % 60)
-      Text(seconds == 0 ? T("Code expired") : short ? T("Expires in \(left)") : T("Code expires in \(left)"))
+      Text(seconds == 0 ? T("Code expired") : T("Code expires in \(left)"))
         .font(.note.monospacedDigit()).foregroundStyle(.secondary)
     }
   }
@@ -317,8 +261,6 @@ struct AskCard: View {
   let type: (String) -> Void
   let decline: () -> Void
   @State var code = ""
-  /// About a device that asks for the 8 digits a computer used to show.
-  static let tooOld = T("A device with an older Laminar wants to pair. Update Laminar there, then try again.")
   private var ready: Bool { code.count == 4 && wait == 0 }
   private func send() {
     guard ready else { return }

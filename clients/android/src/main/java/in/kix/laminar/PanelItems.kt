@@ -7,6 +7,7 @@ enum class PanelItem(val title: String, val then: String?, val on: Set<String>) 
     fullScreen("Full screen", "Exit full screen", setOf("mac", "windows", "linux", "web")),
     lockMouse("Lock mouse", "Release mouse", setOf("mac", "windows", "linux", "web")),
     ctrlCommand("Ctrl as Command", "Ctrl as Control", setOf("windows", "linux", "web")),
+    commandCtrl("Command as Ctrl", "Command as Windows key", setOf("mac", "iphone")),
     keyboard("Show keyboard", "Hide keyboard", setOf("iphone", "android")),
     keys("Show keys", "Hide keys", setOf("iphone", "android")),
     fit("Fit", null, setOf("iphone", "android")),

@@ -46,18 +46,6 @@ pub fn advice(address: &str) -> &'static str {
         crate::tr!("Check that it’s awake, that Laminar there shares on this network, and that the address is right. If it shares over Tailscale only, use its Tailscale address on a device with Tailscale.")
     }
 }
-/// What to say about an answer to `Viewer::knock`: nothing if the code shows
-/// now. `requestCode` in clients/apple/Computers.swift says the same.
-pub fn knocked(answer: i32, address: &str) -> String {
-    match answer {
-        0 => crate::tr!("End this session to pair another device.").into(),
-        1 => String::new(),
-        2 => crate::texts::said(pair::FULL),
-        3 => crate::tr!("No code is showing. Open one in Laminar on that computer, or try again in 30 seconds.").into(),
-        4 => crate::tr!("That computer is on, but Laminar didn’t answer. Try again, or open a code there.").into(),
-        _ => unanswered(address),
-    }
-}
 /// The port of a host that wasn't given one, on every kind of computer.
 /// cbindgen:ignore
 pub const PORT: u16 = 8789;
@@ -136,7 +124,7 @@ pub fn lost_text(host: &str) -> String {
         host = host
     )
 }
-/// Why pairing with a typed code failed.
+/// Why pairing failed.
 pub fn unpaired(cause: &str, address: &str, name: &str) -> String {
     // A cause can carry what was being done before it.
     let known = [pair::FULL, pair::BUSY, pair::UNAVAILABLE].into_iter().chain(pair::ASK_ENDS);
@@ -147,15 +135,9 @@ pub fn unpaired(cause: &str, address: &str, name: &str) -> String {
         return crate::tr!("{name} runs another version of Laminar. Update both, then pair again.", name = name);
     }
     unreachable(cause, address)
-        .unwrap_or_else(|| crate::tr!("That code didn’t work. Check it, or get a new one on {name}.", name = name))
+        .unwrap_or_else(|| crate::tr!("Couldn’t pair with {name}. Try again.", name = name))
 }
 
-/// Pairing by [crate::NEW_CODE] ended because the computer is too old for it:
-/// ask for the code it shows itself (`Viewer::knock`).
-pub fn shows_its_own(cause: &str) -> bool {
-    // As the connect gave it, or as `unpaired` said it.
-    cause.ends_with(pair::ASK_OLD) || cause == crate::texts::said(pair::ASK_OLD)
-}
 /// The person gave up on a connect that shows a code. Any thread.
 #[cfg(not(target_family = "wasm"))]
 pub fn stop_asking() {
@@ -299,8 +281,8 @@ impl Drop for Viewer {
     }
 }
 impl Viewer {
-    /// Ask the host to show a pairing code. 1 shown, 2 full, 3 no code, 4 it
-    /// is there but didn't say, else unknown.
+    /// Whether Laminar answers there, as live_knock; 4: something does, but
+    /// didn't say.
     pub fn knock(addr: &str) -> i32 {
         let answer = std::ffi::CString::new(addr).map_or(-1, |a| unsafe { live_knock(a.as_ptr()) });
         if answer < 0 && Self::reachable(addr) == 1 { 4 } else { answer }

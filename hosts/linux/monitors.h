@@ -83,7 +83,7 @@ struct Monitors {
   static Mode mode(const std::string &current) {
     Mode all;
     std::istringstream in(current);
-    std::string output, last; // the last one counted: some list a mode twice
+    std::string output, named, last; // the last one counted: some list a mode twice
     for (std::string line; std::getline(in, line);) {
       std::istringstream words(line);
       std::string first, word;
@@ -91,8 +91,13 @@ struct Monitors {
       if (!line.starts_with(' ')) output = first;
       else while (words >> word)
         if (auto star = word.find('*'); star != word.npos && output != last)
-          if (last = output; !all.shown++) all.output = output, all.mode = first, all.rate = word.substr(0, star);
+          if (last = output; !all.shown++) all.output = output, all.mode = first, all.rate = word.substr(0, star), named = line;
     }
+    // A person can call a mode anything. One with a blank or a quote is given back by its size only.
+    std::istringstream words(named);
+    std::string rate;
+    words >> output >> rate;
+    if (!isdigit(rate[0]) || all.mode.find('\'') != output.npos) all.mode = all.rate = "";
     return all;
   }
   static Mode mode() { return mode(run("timeout 2 xrandr --current 2>/dev/null")); }

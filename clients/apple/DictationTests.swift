@@ -42,7 +42,7 @@ enum Step {
 struct Recognizer {
   let live: OpaquePointer
   var script: [String]
-  private var take: UInt32 = 0, loud = 0, quiet = 0
+  private var take: UInt32 = 0, loud = 0, quiet = 0, listens = 0.0
   private var pcm = [Float](repeating: 0, count: 320)
   init(_ live: OpaquePointer, _ script: [String]) { (self.live, self.script) = (live, script) }
   private mutating func settle() {
@@ -50,9 +50,17 @@ struct Recognizer {
     (loud, quiet) = (0, 0)
   }
   mutating func run() {
+    if listens > 0 {
+      guard seconds() >= listens else { return }
+      listens = 0
+      _ = live_words(live, take, 0, "")
+    }
     while true {
       switch live_speech(live, &take, &pcm) {
-      case 1: (loud, quiet) = (0, 0); _ = live_words(live, take, 0, "")
+      case 1:
+        (loud, quiet) = (0, 0)
+        if loads > 0 { listens = seconds() + loads; return }
+        _ = live_words(live, take, 0, "")
       case 2:
         if level(pcm) > 0.01 { loud += 1; quiet = 0 } else { quiet += 1 }
         if quiet == 25 { settle() } else if loud > 10, quiet == 0, loud % 10 == 0, let next = script.first {
@@ -66,6 +74,8 @@ struct Recognizer {
   }
 }
 let library = ProcessInfo.processInfo.environment["SPEECH_LIBRARY"]
+/// How long the stand-in loads before it listens.
+nonisolated(unsafe) var loads = 0.0
 // One lock for every trial's host, so only one trial may use it.
 nonisolated(unsafe) var locked = false
 
@@ -369,9 +379,12 @@ func errors(_ got: String, _ want: String) -> Double {
   // End Session closes the microphone. The next session starts without it.
   static func ending() async throws {
     let t = Trial("end the session while dictating")
+    loads = 1
+    defer { loads = 0 }
     try await t.open([one])
     t.dictation.start()
-    t.check(try await t.within(5) { t.dictation.listening }, "it listens")
+    t.check(try await t.within(0.8) { t.dictation.listening && t.dictation.loading }, "it says that the computer loads it")
+    t.check(try await t.within(5) { t.dictation.listening && !t.dictation.loading }, "it listens")
     t.audio.stop()
     t.check(!t.audio.hush && !t.dictation.on, "the microphone closes with it")
     try await t.close()

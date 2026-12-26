@@ -103,6 +103,19 @@ import SwiftUI
     await wait(1.5); expect("Command-W closed it", window == nil); expect("and the bars are back", bars == [])
     finish()
   }
+  /// Command twice, then F: the window changes and the menu closes, both ways.
+  static func key() async {
+    connect(); await check("a window", full: false); link.controlling = true; await wait(0.3)
+    for (way, full) in [("in", true), ("out", false), ("in again", true), ("out again", false)] {
+      link.toggleControls.send(); await wait(0.8); let open = link.controlsOpen
+      link.surface?.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: window!.windowNumber, context: nil, characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3)!)
+      await check("F, \(way)", full: full)
+      expect("the menu was open (\(open)) and is closed (\(!link.controlsOpen))", open && !link.controlsOpen); await shot("key-\(way)")
+      if link.controlsOpen { link.toggleControls.send(); await wait(0.5) }
+    }
+    finish()
+  }
   static func finish() -> Never { say(failed == 0 ? "ALL PASSED" : "\(failed) FAILED"); exit(failed == 0 ? 0 : 1) }
 
   static func run() async {
@@ -112,6 +125,7 @@ import SwiftUI
       connect(); await check("the app started anew", full: true); finish()
     case "displays": await displays()
     case "changes": await changes()
+    case "key": saved.fullScreen = nil; await key()
     case "quit", "term":
       saved.fullScreen = true; connect(); await check("before quitting", full: true)
       if failed > 0 { finish() }

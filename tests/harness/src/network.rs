@@ -131,9 +131,6 @@ impl Link {
     pub fn process_hash(&self) -> String {
         self.weather.digest.finalize().to_hex().to_string()
     }
-    pub fn losing(&self) -> bool {
-        self.weather.bad
-    }
     pub fn active(&self, t: u64) -> bool {
         self.cfg.burst.is_none_or(|b| {
             (t + self.weather.phase) % (b.period_ms * MS) < b.period_ms * MS * b.duty / 100

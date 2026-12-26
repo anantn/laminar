@@ -283,14 +283,15 @@ struct Drawn: ViewModifier {
 /// viewer has (PanelItem, from clients/icons/icons.json "panel"): those it can
 /// do now.
 extension PanelItem {
-  static func mac(screens: Int) -> [PanelItem] {
-    allCases.filter { $0.on.contains("mac") && ($0 != .screen || screens > 1) }
+  static func mac(screens: Int, toMac: Bool) -> [PanelItem] {
+    allCases.filter { $0.on.contains("mac") && ($0 != .screen || screens > 1) && ($0 != .commandCtrl || !toMac) }
   }
-  static func phone(keys: Bool, zoomed: Bool, here: Bool, screens: Int, copies: Bool, newer: Bool) -> [PanelItem] {
+  static func phone(keys: Bool, zoomed: Bool, here: Bool, screens: Int, copies: Bool, newer: Bool, command: Bool = false) -> [PanelItem] {
     allCases.filter { item in
       guard item.on.contains("iphone") else { return false }
       switch item {
       case .keys: return keys
+      case .commandCtrl: return command
       case .fit: return zoomed
       case .bringHere: return here
       case .screen: return screens > 1
@@ -550,7 +551,7 @@ struct ViewerControls: View {
       }.padding(.horizontal, shape.round).padding(.vertical, q / 2).frame(maxWidth: .infinity, minHeight: rh, alignment: .leading)
       line()
       ForEach(spare, id: \.self) { s in moreRow(face(s.rawValue).title, s.key) { open = false; act(s.rawValue) } }
-      ForEach(rows(PanelItem.mac(screens: link.screens.count)), id: \.self) { item in macRow(item, rh: rh, q: q) }
+      ForEach(rows(PanelItem.mac(screens: link.screens.count, toMac: link.remoteMac)), id: \.self) { item in macRow(item, rh: rh, q: q) }
       line()
       HStack(spacing: 14) {
         ForEach(PanelItem.footer.filter { $0.0 != "D" || link.dictation.ready }, id: \.0) { k, l in // English
@@ -574,6 +575,11 @@ struct ViewerControls: View {
       moreRow(link.surface?.locks == true ? item.then ?? item.title : item.title, item.key) {
         open = false
         link.surface?.lockToggle()
+      }
+    case .commandCtrl:
+      moreRow(link.commandCtrl ? item.then ?? item.title : item.title, item.key) {
+        open = false
+        link.setCommandCtrl(!link.commandCtrl)
       }
     case .bandwidth:
       HStack {
@@ -655,6 +661,8 @@ struct ViewerControls: View {
     }
     if link.strip > 0 { at.y = max(at.y, top + shape.d * 3.75) }
     withAnimation(.easeOut(duration: 0.12)) { menu.open(at: at, in: screen.size, scale: shape.d / 40) }
+    UserDefaults.standard.set(true, forKey: "hint.controls")
+    if toast == T("Press ⌘ twice for the menu") { toast = nil }
     #if UI_TEST
     let asked = ProcessInfo.processInfo.environment
     if asked["LAMINAR_UI_MORE"] != nil { act(OwnBar.stays); menu.close() }
@@ -676,7 +684,14 @@ struct ViewerControls: View {
     return min(44, max(34, ((room.bottom - room.top - fixed) / max(1, count)).rounded(.down)))
   }
   private var phoneRows: [PanelItem] {
-    rows(PanelItem.phone(keys: !link.halfOpen, zoomed: link.zoomed, here: link.phoneSession && link.controlling, screens: link.screens.count, copies: link.takesCopies, newer: newer))
+    rows(PanelItem.phone(keys: !link.halfOpen, zoomed: link.zoomed, here: link.phoneSession && link.controlling, screens: link.screens.count, copies: link.takesCopies, newer: newer, command: Self.keys && !link.remoteMac))
+  }
+  /// A keyboard is attached. A simulator never says so.
+  private static var keys: Bool {
+    #if FIXTURE
+    if CommandLine.arguments.contains("--ui-keys") { return true }
+    #endif
+    return GCKeyboard.coalesced != nil
   }
   /// Where not all rows fit (iPhone sideways), End stays in sight under the others.
   private var moreScroll: some View {
@@ -734,6 +749,8 @@ struct ViewerControls: View {
       Button { expanded.toggle(); open = false } label: { panelRow(row ? item.then ?? item.title : item.title) }.disabled(keyboard)
     case .fit:
       Button { link.surface?.touchInput.cancel(); link.surface?.toggleFit(); open = false } label: { panelRow(item.title) }
+    case .commandCtrl:
+      Button { link.setCommandCtrl(!link.commandCtrl); open = false } label: { panelRow(link.commandCtrl ? item.then ?? item.title : item.title) }
     case .bringHere:
       Button {
         var action = Action()
@@ -1008,7 +1025,7 @@ struct ViewerControls: View {
             #if FIXTURE && targetEnvironment(simulator)
             if argument("--ui-toast") != nil { return }  // It stays for its picture.
             #endif
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: .seconds(toast == T("Press ⌘ twice for the menu") ? 12 : 2.5))
             if !Task.isCancelled { self.toast = nil }
           }
       }
@@ -1082,10 +1099,9 @@ struct ViewerControls: View {
         #if os(iOS)
         lesson.begin()
         #else
-        if !UserDefaults.standard.bool(forKey: "hint.controls") {
-          UserDefaults.standard.set(true, forKey: "hint.controls")
-          toast = T("Press ⌘ twice for the menu")
-        }
+        // At each start, long enough to read, until the menu has been opened
+        // once: it is also the way out (the same rule in every app).
+        if !UserDefaults.standard.bool(forKey: "hint.controls") { toast = T("Press ⌘ twice for the menu") }
         #endif
       }
       #if os(macOS)

@@ -10,7 +10,7 @@ use laminar_locked::{
     hand::PERSON,
     line::{Key, MOST, frame, unframe},
     person::{Kind, Person, SIGNATURE},
-    say::{Key as Press, Text, typable},
+    say::{Text, typable},
     view::{Act, Show, View},
 };
 use serde::{Deserialize, Serialize};
@@ -436,12 +436,6 @@ pub unsafe extern "C" fn live_locked_type(l: &Locked, text: *const c_char, enter
         return -1;
     }
     act(l, Act::Type(Text(text.into()), enter != 0))
-}
-/// 1 Enter, 2 Tab, 3 Shift+Tab, 4 Escape, 5 Backspace, 6 Delete, 7 left, 8
-/// right, 9 up, 10 down, 11 Home, 12 End.
-#[unsafe(no_mangle)]
-pub extern "C" fn live_locked_press(l: &Locked, key: u8) -> i32 {
-    Press::read(key).map_or(0, |key| act(l, Act::Press(key)))
 }
 /// In the picture's pixels.
 #[unsafe(no_mangle)]

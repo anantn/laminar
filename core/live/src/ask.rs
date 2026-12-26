@@ -91,8 +91,6 @@ struct Open {
     /// Devices let in by a paired one, until someone here says they saw it.
     news: Vec<News>,
     seen: bool,
-    /// When someone here wanted the computer's own code (`--pair-code`).
-    own: Option<Instant>,
     /// Counts changes, for whoever shows the list.
     version: u64,
 }
@@ -149,15 +147,6 @@ impl Desk {
         let mut open = self.open();
         (open.news, open.seen) = (vec![], true);
         open.version += 1;
-    }
-    /// Show the computer's own code, for a device that can't show one.
-    pub fn show_code(&self) {
-        self.open().own = Some(Instant::now());
-    }
-    /// Asked while nothing listened (sharing was off), it opens none later:
-    /// the command has given up by then.
-    pub fn wants_code(&self) -> bool {
-        self.open().own.take().is_some_and(|t| t.elapsed() < Duration::from_secs(5))
     }
     /// Not now: the device is told, and its card goes.
     pub fn decline(&self, id: u32) {
@@ -383,18 +372,3 @@ impl Gate {
 #[cfg(all(test, not(target_family = "wasm")))]
 #[path = "../../../tests/conform/asking.rs"]
 mod conform;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_code_asked_for_while_nothing_listened_does_not_open_later() {
-        let desk = Desk::default();
-        assert!(!desk.wants_code());
-        desk.show_code();
-        assert!(desk.wants_code() && !desk.wants_code());
-        desk.open().own = Instant::now().checked_sub(Duration::from_secs(6));
-        assert!(!desk.wants_code());
-    }
-}

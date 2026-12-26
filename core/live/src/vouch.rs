@@ -541,20 +541,30 @@ pub const WAITING: i32 = 0;
 pub const LOOKING: i32 = 1;
 pub const DONE: i32 = 2;
 pub const OVER: i32 = 3;
+/// The addresses that go into the QR code. The phone tries them all at once, so
+/// only which ones fit counts: this device's network cards, Tailscale, then the
+/// rest. A computer with containers has many of those, mostly in 172.16/12.
+fn best(all: impl Iterator<Item = (bool, Ipv4Addr)>) -> Vec<Ipv4Addr> {
+    let rank = |card: bool, a: Ipv4Addr| match a.octets() {
+        _ if card => 0,
+        [100, ..] => 1,
+        [172, ..] => 3,
+        _ => 2,
+    };
+    let mut at: Vec<_> =
+        all.filter(|(_, a)| allowed((*a).into()) && !a.is_loopback()).map(|(card, a)| (rank(card, a), a)).collect();
+    at.sort();
+    at.dedup_by_key(|(_, a)| *a);
+    at.truncate(ADDRESSES);
+    at.into_iter().map(|(_, a)| a).collect()
+}
 impl Invite {
     pub fn new(name: &str) -> Result<Self> {
-        let mut at: Vec<Ipv4Addr> = if_addrs::get_if_addrs()?
-            .iter()
-            .filter_map(|i| match i.ip() {
-                IpAddr::V4(a) if allowed(a.into()) && !a.is_loopback() => Some(a),
-                _ => None,
-            })
-            .collect();
-        // The phone is likely on the same network.
-        at.sort_by_key(|a| (a.octets()[0] == 100, *a));
-        at.dedup();
-        at.truncate(ADDRESSES);
-        Self::at(name, at)
+        let all = if_addrs::get_if_addrs()?.into_iter().filter_map(|i| match i.ip() {
+            IpAddr::V4(a) => Some((crate::listen::physical(&i.name, i.index), a)),
+            _ => None,
+        });
+        Self::at(name, best(all))
     }
     fn at(name: &str, at: Vec<Ipv4Addr>) -> Result<Self> {
         ensure!(!at.is_empty(), crate::listed!("This device has no network."));

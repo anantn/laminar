@@ -1,3 +1,7 @@
 post_install() {
   echo "Run laminar in a terminal on the desktop you want to share."
 }
+
+post_upgrade() {
+  echo "If this computer is shared, the version from before may still be running. \"laminar status\" says so, and \"laminar\" changes to the new one now. That ends a session."
+}

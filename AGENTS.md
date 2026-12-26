@@ -10,7 +10,7 @@ Laminar streams one computer's screen to another device and sends input back. On
 | `core/live` | a session: pairing, connection, pacing, input, sound, clipboard, logs. Its C interface is `core/live/include/Live.h`, which every host and app calls |
 | `core/net`, `core/audio`, `core/code`, `core/locked` | encryption and transport, Opus, joining by a short code, unlocking a Windows PC |
 | `core/apple` | Swift that the Mac host and the Apple apps share |
-| `core/rendezvous` | a host's ID, and an unfinished meeting point for two networks that nothing uses yet |
+| `core/rendezvous` | host IDs and signalling for the NAT traversal tests |
 | `hosts/{mac,windows,linux}` | capture, encoding, input and sound of each host: Swift, C++, C++ |
 | `clients/apple` | the Mac, iPhone, iPad and Apple TV apps (SwiftUI) |
 | `clients/windows` | the viewer for Windows, Linux and Steam Deck (Rust, SDL 3), and in `app` the Windows app around it (C#, WinUI) |
@@ -20,7 +20,7 @@ Laminar streams one computer's screen to another device and sends input back. On
 
 ## Build and test
 
-The [README](README.md#build-it) has a command for each program, and [its tests](README.md#test-your-change). Start with the smallest that covers your change. A new `test_*.py` runs by itself in `tools/python-tests.sh`.
+[Building Laminar](docs/build.md) has a command for each program, and [the tests](docs/build.md#test-your-change). Start with the smallest that covers your change. A new `test_*.py` runs by itself in `tools/python-tests.sh`.
 
 - `cargo test --locked --release -p laminar-live --lib conform::` runs whole sessions between two ends in a few seconds.
 - `cargo test --locked --release --workspace --exclude laminar-desktop` tests the core without SDL. It needs the programs `ffmpeg` and `ffprobe`.
@@ -51,4 +51,4 @@ Don't call a change done because it compiles. Say what you ran, on which system,
 
 ## Style
 
-Little code, few files, no layers for later. Comments and texts in plain English, saying why, not what. Follow the file you are in. One topic a commit, with a first line that says what is different for the person using it.
+Little code, few files, no layers for later. Comments and texts in plain English, saying why, not what. Follow the file you are in. One topic a commit, with a first line that says what is different for the person using it. `main` reads as a list of milestones: a pull request goes in as one commit, and small repairs go into the commit of the version they belong to.

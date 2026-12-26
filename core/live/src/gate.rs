@@ -1,12 +1,10 @@
-//! One gate per host, surviving failed TCP connections. Only a local UI
-//! sees the code. The listener checks time even when nobody connects.
+//! One gate per host, surviving failed TCP connections. A new device shows
+//! four digits that someone types here (ask.rs); the ledger makes wrong ones
+//! wait, kept on disk across addresses and restarts.
 //!
-//! A knock from the network may open a code, so a stranger on the same
-//! Wi-Fi could keep guessing. The ledger stops that: wrong codes back off
-//! by doubling and stop for the day after [DAILY], kept on disk across
-//! addresses and restarts, counted apart for Tailscale so a stranger can't
-//! use up its share. Knocks open at most [KNOCKS] codes without a pairing.
-//! A code opened at the host itself (menu, page, --pair) always works.
+//! The computer's own eight digits are the way before that. No person sees
+//! them any more and nothing from the network opens them: only a test host
+//! has them, from the program that starts it.
 use anyhow::{Context, Result, ensure};
 use rand::Rng;
 use std::{
@@ -19,10 +17,6 @@ use std::{
 const TTL: Duration = Duration::from_secs(120);
 const LOCK: Duration = Duration::from_secs(30);
 const LIMIT: u32 = 5;
-/// Wrong codes a day from each of the local network and Tailscale.
-pub(crate) const DAILY: u32 = 20;
-/// Codes knocks from the local network may open without a pairing.
-pub(crate) const KNOCKS: u32 = 3;
 /// Wrong codes typed at the host before the next has to wait.
 pub(crate) const FREE: u32 = 3;
 /// The longest wait between wrong codes.
@@ -80,8 +74,6 @@ pub struct Gate {
     failures: HashMap<IpAddr, (u32, Instant)>,
     attempts: u32,
     locked: Option<Instant>,
-    /// The live code was opened at the host, not by a knock.
-    at_host: bool,
     pub ledger: Ledger,
     /// Devices that show a code of their own and wait for it to be typed.
     pub asks: crate::ask::Asks,
@@ -93,7 +85,6 @@ pub struct Gate {
 /// Who opened a code, or where a guess came from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Opener {
-    Host,
     Local,
     Tailnet,
 }
@@ -109,7 +100,7 @@ impl Opener {
     }
 }
 
-/// Wrong codes for one kind of network, for one day.
+/// Wrong codes of one day.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Count {
     pub wrong: u32,
@@ -122,10 +113,9 @@ struct Saved {
     /// Unix day. Only a later day starts the counts again, so setting the
     /// clock back resets nothing.
     day: u64,
+    /// Always zero: 0.10 and 0.11 can't read the file without these three.
     local: Count,
     tailnet: Count,
-    /// Codes opened by local-network knocks since the last pairing or the
-    /// last code opened at the host.
     knocks: u32,
     /// Wrong codes typed at this host for devices that showed one (ask.rs),
     /// whichever device they were for. A pairing starts it again.
@@ -151,11 +141,11 @@ enum Store {
     /// Tests: kept in memory only.
     Memory,
     File(std::path::PathBuf),
-    /// Unreadable or unsaveable: local-network pairing needs a host code.
+    /// Unreadable or unsaveable: wrong codes count until the host ends.
     Broken,
 }
 
-/// Wrong codes and knocks, saved before the connection that made them closes.
+/// Wrong codes, saved before the connection that made them closes.
 #[derive(Default, Debug)]
 pub struct Ledger {
     store: Store,
@@ -196,7 +186,10 @@ impl Ledger {
         let Store::File(path) = &self.store else { return };
         match std::fs::read(path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(saved) => self.saved = saved,
+                Ok(saved) => {
+                    let none = Count::default();
+                    self.saved = Saved { local: none, tailnet: none, knocks: 0, ..saved };
+                }
                 Err(_) => self.store = Store::Broken,
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -214,9 +207,7 @@ impl Ledger {
             std::fs::rename(&tmp, path)
         };
         if write().is_err() {
-            eprintln!(
-                "Pairing: couldn't save wrong-code counts; local-network pairing needs a code opened here."
-            );
+            eprintln!("Pairing: couldn't save wrong-code counts.");
             self.store = Store::Broken;
         }
     }
@@ -228,42 +219,8 @@ impl Ledger {
         if day > self.saved.day {
             // Who was let in stays until somebody has seen it.
             let news = std::mem::take(&mut self.saved.news);
-            self.saved = Saved { day, knocks: self.saved.knocks, news, ..Saved::default() };
+            self.saved = Saved { day, news, ..Saved::default() };
         }
-    }
-    pub fn broken(&self) -> bool {
-        matches!(self.store, Store::Broken)
-    }
-    pub fn count(&self, from: Opener) -> Count {
-        if from == Opener::Tailnet { self.saved.tailnet } else { self.saved.local }
-    }
-    /// May a guess from here be taken now, against a code opened by a knock?
-    fn open(&mut self, from: Opener, now: u64) -> bool {
-        self.today(now);
-        if from == Opener::Local && self.broken() {
-            return false;
-        }
-        let c = self.count(from);
-        // A clock set back must not stretch a wait past the longest one.
-        c.wrong < DAILY && now >= c.next.min(now + LONGEST)
-    }
-    fn wrong(&mut self, from: Opener, now: u64) {
-        self.today(now);
-        let c =
-            if from == Opener::Tailnet { &mut self.saved.tailnet } else { &mut self.saved.local };
-        c.wrong += 1;
-        c.next = now + (1u64 << (c.wrong - 1).min(12)).min(LONGEST);
-        self.save();
-    }
-    /// A local-network knock wants a code. False after [KNOCKS] without a pairing.
-    fn knock(&mut self, now: u64) -> bool {
-        self.today(now);
-        if self.broken() || self.saved.knocks >= KNOCKS {
-            return false;
-        }
-        self.saved.knocks += 1;
-        self.save();
-        !self.broken()
     }
     pub fn news(&mut self) -> Vec<News> {
         self.today(crate::pair::unix_time());
@@ -311,14 +268,6 @@ impl Ledger {
             self.save();
         }
     }
-    /// A pairing, or a code opened at the host: knocks may open codes again.
-    fn reset_knocks(&mut self) {
-        self.today(crate::pair::unix_time());
-        if self.saved.knocks != 0 {
-            self.saved.knocks = 0;
-            self.save();
-        }
-    }
 }
 impl Gate {
     pub fn deadline(&self) -> Option<Instant> {
@@ -340,25 +289,19 @@ impl Gate {
     pub(crate) fn guesses(&self) -> (u32, usize) {
         (self.attempts, self.failures.len())
     }
-    pub fn refresh(&mut self, now: Instant, test_code: &str, by: Opener) -> Result<()> {
-        let by = if test_code.is_empty() { by } else { Opener::Host };
-        if by == Opener::Host {
-            self.ledger.reset_knocks();
-        }
+    /// The code this host's own program gave it, if it did, opened again.
+    pub fn refresh(&mut self, now: Instant, test_code: &str) -> Result<()> {
+        if test_code.is_empty() { Ok(()) } else { self.open(now, test_code) }
+    }
+    /// Opens `test_code`, or one made here and told to the program.
+    pub fn open(&mut self, now: Instant, test_code: &str) -> Result<()> {
         if self.locked.is_some_and(|until| now < until) {
             return Ok(());
         }
         self.locked = None;
         if self.expires.is_some_and(|t| now < t) {
-            self.at_host |= by == Opener::Host;
             return Ok(());
         }
-        // Knocks don't reopen a card again and again: after [KNOCKS] codes
-        // with no pairing, only the host opens one.
-        if by == Opener::Local && !self.ledger.knock(crate::pair::unix_time()) {
-            return Ok(());
-        }
-        self.at_host = by == Opener::Host;
         self.attempts = 0;
         self.failures.clear();
         if test_code.is_empty() {
@@ -373,26 +316,10 @@ impl Gate {
         self.expires = Some(now + TTL);
         Ok(())
     }
-    /// Someone at this computer asked for its code.
-    pub fn open_here(&mut self, now: Instant) {
-        if let Err(e) = self.refresh(now, "", Opener::Host) {
-            eprintln!("pairing code: {e:#}");
-        }
-    }
-    pub fn allowed(&mut self, source: IpAddr, from: Opener, now: Instant) -> bool {
+    pub fn allowed(&self, source: IpAddr, now: Instant) -> bool {
         self.expires.is_some_and(|t| now < t)
             && self.locked.is_none()
             && self.failures.get(&source).is_none_or(|(_, until)| now >= *until)
-            && (self.at_host || self.ledger.open(from, crate::pair::unix_time()))
-    }
-    /// The viewer's offer didn't open: one wrong code, saved before the
-    /// connection closes. A code opened at the host still counts it.
-    pub fn wrong_code(&mut self, from: Opener) {
-        self.ledger.wrong(from, crate::pair::unix_time());
-    }
-    /// A device paired: knocks may open codes again. The day's count stays.
-    pub fn paired(&mut self) {
-        self.ledger.reset_knocks();
     }
     pub fn failed(&mut self, source: IpAddr, now: Instant) {
         let (n, until) = self.failures.entry(source).or_insert((0, now));
@@ -431,7 +358,7 @@ mod tests {
         let mut gate = Gate::default();
         gate.ui = Ui { prompt: Some(code_only), automatic: true };
         assert!(gate.ui.compare(true, "words", None).is_err());
-        gate.refresh(Instant::now(), "", Opener::Host)?;
+        gate.open(Instant::now(), "")?;
         assert_eq!(gate.code.len(), 8);
         assert!(gate.code.bytes().all(|c| c.is_ascii_digit()));
         gate.ui.compare(true, "words", gate.expires)?;
@@ -448,30 +375,30 @@ mod tests {
         let mut t = Instant::now();
         let a = "127.0.0.1".parse()?;
         let b = "127.0.0.2".parse()?;
-        g.refresh(t, "", Opener::Host)?;
-        assert!(!g.allowed(a, Opener::Host, t + TTL));
+        g.open(t, "")?;
+        assert!(!g.allowed(a, t + TTL));
         g.expire(t + TTL);
         assert!(g.code.is_empty() && g.deadline().is_none());
         t += TTL;
-        g.refresh(t, "", Opener::Host)?;
+        g.open(t, "")?;
         assert_eq!(g.expires, Some(t + TTL));
         let first = g.code.clone();
         for delay in [1, 2, 4, 8] {
-            assert!(g.allowed(a, Opener::Host, t));
+            assert!(g.allowed(a, t));
             g.failed(a, t);
             t += Duration::from_secs(delay);
             assert!(
-                !g.allowed(a, Opener::Host, t - Duration::from_millis(1))
-                    && g.allowed(b, Opener::Host, t)
+                !g.allowed(a, t - Duration::from_millis(1))
+                    && g.allowed(b, t)
             );
-            g.refresh(t, "", Opener::Host)?;
+            g.open(t, "")?;
             assert_eq!(first, g.code);
         }
         g.failed(b, t);
-        g.refresh(t + LOCK - Duration::from_millis(1), "", Opener::Host)?;
-        assert!(g.code.is_empty() && !g.allowed(a, Opener::Host, t));
-        g.refresh(t + LOCK, "", Opener::Host)?;
-        assert!(g.allowed(a, Opener::Host, t + LOCK) && g.code.len() == 8);
+        g.open(t + LOCK - Duration::from_millis(1), "")?;
+        assert!(g.code.is_empty() && !g.allowed(a, t));
+        g.open(t + LOCK, "")?;
+        assert!(g.allowed(a, t + LOCK) && g.code.len() == 8);
         Ok(())
     }
 
@@ -479,39 +406,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("laminar-gate-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("pairing-guesses.json")
-    }
-
-    #[test]
-    fn wrong_codes_double_and_stop_for_the_day_kept_across_restarts() {
-        let path = temp("daily");
-        let day = 20_000 * 86_400;
-        let mut l = Ledger::at(path.clone());
-        let mut now = day + 100;
-        let mut waits = vec![];
-        for _ in 0..DAILY {
-            assert!(l.open(Opener::Local, now));
-            l.wrong(Opener::Local, now);
-            let next = l.count(Opener::Local).next;
-            assert!(!l.open(Opener::Local, next - 1));
-            waits.push(next - now);
-            now = next;
-        }
-        assert_eq!(&waits[..4], &[1, 2, 4, 8]);
-        assert_eq!(*waits.last().unwrap(), LONGEST);
-        // Capped, and a restart (a new ledger read from disk) keeps it.
-        assert!(!l.open(Opener::Local, now + 10));
-        let mut again = Ledger::at(path.clone());
-        assert_eq!(again.count(Opener::Local).wrong, DAILY);
-        assert!(!again.open(Opener::Local, now + 10));
-        // Tailscale has its own count; a stranger can't use it up.
-        assert!(again.open(Opener::Tailnet, now));
-        // Setting the clock back resets nothing, and can't wait past the longest.
-        assert!(!again.open(Opener::Local, day - 86_400));
-        assert_eq!(again.count(Opener::Local).wrong, DAILY);
-        // The next day starts again.
-        assert!(again.open(Opener::Local, now + 86_400 * 2));
-        assert_eq!(again.count(Opener::Local).wrong, 0);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
@@ -545,85 +439,39 @@ mod tests {
         // A file from before this has no count yet.
         std::fs::write(&path, br#"{"day":20000,"local":{"wrong":0,"next":0},"tailnet":{"wrong":0,"next":0},"knocks":0}"#).unwrap();
         let mut old = Ledger::at(path.clone());
-        assert!(!old.broken() && old.mistyped(now) == 0);
+        assert!(matches!(old.store, Store::File(_)) && old.mistyped(now) == 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
-    fn an_unreadable_count_needs_a_code_opened_at_the_host() -> Result<()> {
-        let path = temp("broken");
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        std::fs::write(&path, b"not json")?;
-        let mut g = Gate { ledger: Ledger::at(path.clone()), ..Gate::default() };
-        g.ui.prompt = Some(display);
-        let a = "192.168.1.20".parse()?;
-        let now = Instant::now();
-        assert!(g.ledger.broken());
-        g.refresh(now, "", Opener::Local)?;
-        assert!(g.code.is_empty(), "a knock opens no code");
-        g.refresh(now, "", Opener::Host)?;
-        assert!(g.code.len() == 8 && g.allowed(a, Opener::Local, now));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-        Ok(())
-    }
-
-    #[test]
-    fn knocks_open_three_codes_then_only_the_host_does() -> Result<()> {
-        let path = temp("knocks");
-        let mut g = Gate { ledger: Ledger::at(path.clone()), ..Gate::default() };
-        g.ui.prompt = Some(display);
-        let a = "192.168.1.20".parse()?;
-        let mut t = Instant::now();
-        for _ in 0..KNOCKS {
-            g.refresh(t, "", Opener::Local)?;
-            assert_eq!(g.code.len(), 8);
-            // Knocking again while it's open neither counts nor reopens it.
-            g.refresh(t, "", Opener::Local)?;
-            g.expire(t + TTL);
-            t += TTL;
-        }
-        g.refresh(t, "", Opener::Local)?;
-        assert!(g.code.is_empty() && !g.allowed(a, Opener::Local, t));
-        // Kept across a restart.
-        g.ledger = Ledger::at(path.clone());
-        g.refresh(t, "", Opener::Local)?;
-        assert!(g.code.is_empty());
-        // Tailscale knocks aren't limited.
-        g.refresh(t, "", Opener::Tailnet)?;
-        assert_eq!(g.code.len(), 8);
-        g.expire(t + TTL);
-        t += TTL;
-        // A code opened at the host, or a pairing, lets knocks open codes again.
-        g.refresh(t, "", Opener::Host)?;
-        g.expire(t + TTL);
-        t += TTL;
-        g.refresh(t, "", Opener::Local)?;
-        assert_eq!(g.code.len(), 8);
-        g.paired();
-        assert_eq!(Ledger::at(path.clone()).saved.knocks, 0);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-        Ok(())
-    }
-
-    #[test]
-    fn a_code_opened_at_the_host_works_past_the_cap() -> Result<()> {
-        let mut g = Gate::default();
-        g.ui.prompt = Some(display);
-        let a = "192.168.1.20".parse()?;
-        let now = Instant::now();
-        g.refresh(now, "", Opener::Local)?;
-        for _ in 0..DAILY {
-            g.wrong_code(Opener::Local);
-        }
-        assert!(!g.allowed(a, Opener::Local, now), "knock-opened code, cap reached");
-        assert!(g.allowed(a, Opener::Tailnet, now), "Tailscale counts apart");
-        g.refresh(now, "", Opener::Host)?;
-        assert!(g.allowed(a, Opener::Local, now), "the host opened it");
-        g.paired();
-        assert_eq!(g.ledger.count(Opener::Local).wrong, DAILY, "pairing keeps the day's count");
+    fn who_dials_over_tailscale() -> Result<()> {
         assert_eq!(Opener::of("100.64.70.2".parse()?, "100.64.80.2".parse()?), Opener::Tailnet);
         assert_eq!(Opener::of("100.64.70.2".parse()?, "192.168.1.5".parse()?), Opener::Local);
         assert_eq!(Opener::of("192.168.1.9".parse()?, "100.64.80.2".parse()?), Opener::Local);
+        Ok(())
+    }
+
+    /// 0.10 and 0.11 share this file and take one without their counts for broken.
+    #[test]
+    fn the_file_stays_readable_for_older_versions() {
+        let path = temp("older");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, br#"{"day":20000,"local":{"wrong":20,"next":9},"tailnet":{"wrong":1,"next":9},"knocks":3,"typed":{"wrong":4,"next":7}}"#).unwrap();
+        let mut l = Ledger::at(path.clone());
+        assert_eq!(l.mistyped(20_000 * 86_400), 20, "what was typed still counts");
+        let now: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let none = serde_json::json!({"wrong": 0, "next": 0});
+        assert_eq!((&now["local"], &now["tailnet"], &now["knocks"]), (&none, &none, &serde_json::json!(0)));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn only_the_program_opens_a_code() -> Result<()> {
+        let mut g = Gate::default();
+        g.ui.prompt = Some(display);
+        let now = Instant::now();
+        g.refresh(now, "")?;
+        assert!(g.code.is_empty() && g.expires.is_none() && !g.allowed("127.0.0.1".parse()?, now));
         Ok(())
     }
 }

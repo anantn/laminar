@@ -29,6 +29,7 @@ struct Portal {
     if (bus && !session.empty()) sd_bus_call_method(bus, name, session.c_str(), "org.freedesktop.portal.Session", "Close", nullptr, nullptr, "");
     sd_bus_flush_close_unref(bus);
   }
+  static inline std::atomic<bool> asks{false}; // it gave no leave for the next time
   static std::string kept() { return std::string(getenv("HOME")) + "/.laminar/wayland-permission"; }
   uint32_t property(const char *of, const char *what) {
     uint32_t v = 0;
@@ -114,9 +115,10 @@ struct Portal {
     if (!started || !node) return false;
     if (allowed != (allowed | 3)) fprintf(stderr, "The desktop lets Laminar show the screen, but not use %s\n", allowed & 1 ? "the mouse" : allowed & 2 ? "the keyboard" : "mouse and keyboard");
     // It is good for one time, and each time gives the next.
+    asks = true;
     mkdir((std::string(getenv("HOME")) + "/.laminar").c_str(), 0700);
     if (int fd = ::open(kept().c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); fd >= 0) {
-      if (write(fd, token.data(), token.size()) < 0) fprintf(stderr, "The desktop will ask again next time: %s can't be written\n", kept().c_str());
+      if (asks = token.empty() || write(fd, token.data(), token.size()) != ssize_t(token.size()); asks && !token.empty()) fprintf(stderr, "The desktop will ask again next time: %s can't be written\n", kept().c_str());
       close(fd);
     }
     return true;

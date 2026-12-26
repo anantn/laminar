@@ -341,17 +341,19 @@ class Lesson(private val done: () -> Unit, taught: Boolean) {
         }
     }
 }
-/** At both edges, where a thumb would be: an arrow that slides in, for as long as
- *  the steps ask for a pull. PullSigns in clients/apple/Ring.swift. */
+/** At the edges, where a thumb would be: an arrow that slides in, for as long as
+ *  the steps ask for a pull. The two take turns, left then right, since either one
+ *  opens the menu. PullSigns in clients/apple/Ring.swift. */
 @Composable
 fun PullSigns(full: Size, y: Float) {
-    val moving by rememberInfiniteTransition().animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing)))
-    // They stand still on a phone that is set to show no motion.
-    val at = if (ValueAnimator.areAnimatorsEnabled()) moving else 0.5f
+    val moving by rememberInfiniteTransition().animateFloat(0f, 2f, infiniteRepeatable(tween(2800, easing = LinearEasing)))
+    // They stand still, both, on a phone that is set to show no motion.
+    val still = !ValueAnimator.areAnimatorsEnabled()
     for (left in listOf(true, false)) Box(
         Modifier.absoluteOffset((if (left) -11f else full.width - 23).dp, (y - 48).dp).size(34.dp, 96.dp).graphicsLayer {
-            translationX = (if (left) 1 else -1) * at * 52.dp.toPx()
-            alpha = 1 - abs(2 * at - 1)
+            val at = if (still) 0.5f else if (left) moving else moving - 1
+            translationX = (if (left) 1 else -1) * at.coerceIn(0f, 1f) * 52.dp.toPx()
+            alpha = if (at < 0 || at > 1) 0f else 1 - abs(2 * at - 1)
         }.background(Color.Black.copy(alpha = 0.55f), CircleShape).border(1.dp, flow.copy(alpha = 0.6f), CircleShape),
         Alignment.Center,
     ) {

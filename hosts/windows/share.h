@@ -1,8 +1,7 @@
 #pragma once
 // The host's end of the share link (core/live/src/share.rs): with --share, the
 // Laminar app's This PC page reads sharing state from a named pipe only this
-// user can open, and sends commands back. Pairing codes and word comparisons
-// then show in the app instead of the console.
+// user can open, and sends commands back. The code of a new device is typed there.
 #include <windows.h>
 #include <atomic>
 #include <condition_variable>
@@ -49,11 +48,9 @@ struct State {
   std::mutex m;
   std::condition_variable changed;
   ShareServer *server = nullptr;
-  std::string name, state = "ready", viewer, stats, code, words, devices = "[]";
-  ULONGLONG codeUntil = 0;
+  std::string name, state = "ready", viewer, stats, devices = "[]";
   bool allow = true, controlling = false;
   std::atomic<bool> audio{false}; // viewers hear this PC: the app's switch, also during a session
-  int compared = -1;                  // -1 waiting, 0 refused, 1 approved
   std::map<std::string, bool> removals; // true: those it let in stay
   // Nobody is connected, so this thread takes them off the list on file at
   // once. During a session its loop does.
@@ -142,14 +139,10 @@ struct State {
     std::string json;
     {
       std::lock_guard l(m);
-      auto now = GetTickCount64();
-      bool showing = !code.empty() && codeUntil > now;
       json = "{\"state\":" + quote(state) + ",\"name\":" + quote(name) +
              (viewer.empty() ? "" : ",\"viewer\":" + quote(viewer)) +
              ",\"controlling\":" + (controlling ? "true" : "false") + ",\"stats\":" + quote(stats) +
-             ",\"code\":" + quote(showing ? code : "") +
-             ",\"code_seconds\":" + std::to_string(showing ? (codeUntil - now + 999) / 1000 : 0) +
-             ",\"words\":" + quote(words) + ",\"allow_pairing\":" + (allow ? "true" : "false") +
+             ",\"allow_pairing\":" + (allow ? "true" : "false") +
              ",\"audio\":" + (audio ? "true" : "false") + ",\"devices\":" + devices +
              // What sharing needs here, in order.
              ",\"steps\":[" +
@@ -223,10 +216,7 @@ struct State {
     bool now = false;
     {
       std::lock_guard l(m);
-      if (cmd == "allow_pairing") {
-        allow = field(c, "on") == "true";
-        if (!allow) code.clear(), compared = 0;
-      } else if (cmd == "compare") compared = field(c, "approved") == "true";
+      if (cmd == "allow_pairing") allow = field(c, "on") == "true";
       else if (cmd == "remove") removals[field(c, "id")] = field(c, "only") == "true", now = waiting;
       else if (cmd == "disconnect") disconnect = true;
       else if (cmd == "audio") audio = field(c, "on") == "true";
@@ -249,38 +239,12 @@ struct State {
     publish();
   }
 
-  // Pairing events from live_pairing, shown in the app.
-  int32_t pairing(int32_t event, const char *text, uint32_t seconds) {
-    std::unique_lock l(m);
-    if (event == 0) {
-      code.clear();
-      words.clear();
-      l.unlock();
-      publish();
-      return 1;
-    }
-    if (!allow) return 0;
-    if (event == 1 || event == 3) {
-      code = event == 1 ? text : "";
-      codeUntil = GetTickCount64() + seconds * 1000ull;
-      l.unlock();
-      publish();
-      return 1;
-    }
-    if (event == 2) {
-      words = text;
-      compared = -1;
-      l.unlock();
-      publish();
-      l.lock();
-      changed.wait_for(l, std::chrono::seconds(seconds), [&] { return compared >= 0; });
-      bool ok = compared == 1;
-      words.clear();
-      l.unlock();
-      publish();
-      return ok;
-    }
-    return 1;
+  // Events from live_pairing. The core puts the devices that wait into the
+  // status itself (live_share_follow). 1 to 3 are about a code of this PC's
+  // own, which only test hosts have.
+  int32_t pairing(int32_t event) {
+    publish();
+    return !event || (event >= 5 && allowed());
   }
 };
 

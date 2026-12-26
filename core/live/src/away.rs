@@ -170,8 +170,12 @@ impl Live {
     pub(super) fn goes_in(&self, b: &[u8]) -> bool {
         let pad = self.game.enabled && b.starts_with(game::TAG) || self.game.full && b.starts_with(game::FULL);
         use Message as M;
-        let ends = |h: &Held| matches!(h, Held::Message(M::Leave | M::Away | M::Reconfigure));
-        self.host && (pad && !self.away.held.iter().any(ends) || !self.away.holding && b.starts_with(motion::TAG))
+        // A viewer that leaves says so in packets too, and one of them may come first.
+        let ends = |h: &Held| match h {
+            Held::Message(m) => matches!(m, M::Leave | M::Away | M::Reconfigure),
+            Held::Packet(b, _) => b.starts_with(session::LEAVE),
+        };
+        self.host && (pad || !self.away.holding && b.starts_with(motion::TAG)) && !self.away.held.iter().any(ends)
     }
     pub(super) fn hold_packet(&mut self, b: &[u8], now: u64) {
         self.away.held.push_back(Held::Packet(b.to_vec(), now));

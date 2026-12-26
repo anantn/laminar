@@ -13,12 +13,6 @@
 namespace capture {
 using namespace ABI::Windows::Graphics;
 using namespace ABI::Windows::Graphics::Capture;
-// A file beside the host's own program, whatever its working folder.
-inline std::wstring besideProgram(const wchar_t *name) {
-  wchar_t path[MAX_PATH];
-  std::wstring dir(path, GetModuleFileNameW(nullptr, path, MAX_PATH));
-  return dir.substr(0, dir.find_last_of(L'\\') + 1) + name;
-}
 template <class T> ComPtr<T> factory(const wchar_t *name) {
   HSTRING_HEADER header;
   HSTRING id;

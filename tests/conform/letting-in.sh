@@ -1,7 +1,8 @@
 #!/bin/bash
-# New devices and a whole Linux host on a private X11 display: a wrong code and
-# a right one typed with --pair, a device that a paired phone lets in, and what
-# removing that phone takes along. Loopback only, about 20 s. Needs Xvfb.
+# New devices and a whole Linux host on a private X11 display: a device that a
+# paired phone lets in (the phone uses the code that --pair --pair-auto opens for
+# tests), a wrong code and a right one typed with --pair, and what removing that
+# phone takes along. Loopback only, about 20 s. Needs Xvfb.
 #   letting-in.sh LAMINAR NEWCOMER PHONE   (the host, two examples of laminar-live)
 set -euo pipefail
 host=$(realpath "$1") new=$(realpath "$2") phone=$(realpath "$3")
@@ -21,23 +22,11 @@ exec {n}<>display
 Xvfb -displayfd "$n" -screen 0 640x480x24 -nolisten tcp 2>xvfb.log & pids+=($!)
 for _ in {1..50}; do [[ -s display ]] && break; sleep .1; done
 d=:$(cat display)
-"$host" "$d" $at --pair-auto --no-audio >host.log 2>&1 & pids+=($!)
+"$host" "$d" $at --pair --pair-auto --no-audio >host.log 2>&1 & pids+=($!)
 until_line host.log 'listening on' >/dev/null
 fails "$new" again $at /dev/null
 
-echo "1. A code typed on the computer"
-"$new" code $at tv >tv.log 2>&1 & tv=$!
-first=$(until_line tv.log '^code' | cut -d' ' -f2)
-until_line host.log 'Test TV shows a 4-digit code' >/dev/null
-wrong=0000; [ "$first" != 0000 ] || wrong=0001
-"$host" --pair $wrong || true
-for _ in {1..100}; do second=$(until_line tv.log '^code' | cut -d' ' -f2); [ "$(grep -c ^code tv.log)" = 2 ] && break; sleep .1; done
-[ "$(grep -c ^code tv.log)" = 2 ]
-"$host" --pair "$second"
-wait $tv
-"$new" again $at tv
-echo "2. A device that a paired phone lets in"
-"$new" knock $at
+echo "1. A device that a paired phone lets in"
 eight=$(until_line host.log '^Pair [0-9]{8}$' | cut -d' ' -f2)
 "$new" qr given >qr.log 2>&1 & qr=$!
 text=$(until_line qr.log '^qr ' | cut -d' ' -f2-)
@@ -47,9 +36,23 @@ until_line qr.log 'Test phone added 1'
 "$new" again $at given
 "$host" "$d" $at --list-viewers | tee viewers
 grep -q 'Test TV (added by Test phone)' viewers
+echo "2. A code typed on the computer"
+"$new" code $at tv >tv.log 2>&1 & tv=$!
+first=$(until_line tv.log '^code' | cut -d' ' -f2)
+until_line host.log 'shows a 4-digit code' >/dev/null
+wrong=0000; [ "$first" != 0000 ] || wrong=0001
+"$host" --pair $wrong || true
+for _ in {1..100}; do second=$(until_line tv.log '^code' | cut -d' ' -f2); [ "$(grep -c ^code tv.log)" = 2 ] && break; sleep .1; done
+[ "$(grep -c ^code tv.log)" = 2 ]
+"$host" --pair "$second"
+wait $tv
+"$new" again $at tv
 echo "3. Removing the phone removes that device, not the other"
 "$host" "$d" $at --remove-viewer "$(grep 'Test phone$' viewers | cut -c1-16)"
 sleep 1.5
+# The host may look at its list only when that device dials, and then refuses the session.
+"$new" again $at given >>fails.log 2>&1 || true
+sleep 1
 fails "$new" again $at given
 "$new" again $at tv
 echo ok

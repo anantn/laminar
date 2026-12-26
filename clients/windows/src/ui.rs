@@ -32,7 +32,6 @@ pub enum State {
     Adapting,
     Reconnecting,
     Lost,
-    #[allow(dead_code)] // no wake or reachability probe yet
     Asleep,
     #[allow(dead_code)]
     Unreachable,
@@ -822,20 +821,12 @@ fn raster(s: &str, f: Font, k: f32) -> Option<(Vec<u8>, u32, u32)> {
 /// tools/ui/icons.py from clients/icons/icons.json.
 fn icon_source(name: &str) -> &'static [u8] {
     match name {
-        "mic" => include_bytes!("../../icons/mic.a8"),
-        "mic.fill" => include_bytes!("../../icons/mic.fill.a8"),
-        "mic.slash" => include_bytes!("../../icons/mic.slash.a8"),
-        "waveform" => include_bytes!("../../icons/waveform.a8"),
         "dictate" => include_bytes!("../../icons/dictate.a8"),
-        "keyboard" => include_bytes!("../../icons/keyboard.a8"),
         "windows" => include_bytes!("../../icons/windows.a8"),
         "return" => include_bytes!("../../icons/return.a8"),
         "escape" => include_bytes!("../../icons/escape.a8"),
         "fullScreen" => include_bytes!("../../icons/fullScreen.a8"),
         "lockMouse" => include_bytes!("../../icons/lockMouse.a8"),
-        "keyboard.down" => include_bytes!("../../icons/keyboard.down.a8"),
-        "ellipsis" => include_bytes!("../../icons/ellipsis.a8"),
-        "flag" => include_bytes!("../../icons/flag.a8"),
         "sc.command" => include_bytes!("../../icons/sc.command.a8"),
         "sc.search" => include_bytes!("../../icons/sc.search.a8"),
         "sc.sparkle" => include_bytes!("../../icons/sc.sparkle.a8"),
@@ -852,7 +843,6 @@ fn icon_source(name: &str) -> &'static [u8] {
         "sc.undo" => include_bytes!("../../icons/sc.undo.a8"),
         "sc.copy" => include_bytes!("../../icons/sc.copy.a8"),
         "sc.key" => include_bytes!("../../icons/sc.key.a8"),
-        "plus" => include_bytes!("../../icons/plus.a8"),
         "shield" => include_bytes!("../../icons/shield.a8"),
         "arrow.up" => include_bytes!("../../icons/arrow.up.a8"),
         "display" => include_bytes!("../../icons/display.a8"),

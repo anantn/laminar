@@ -189,10 +189,6 @@ extern "C" fn web_new(
         hevc,
     }))
 }
-#[unsafe(no_mangle)]
-unsafe extern "C" fn web_free(w: *mut Web) {
-    unsafe { drop(Box::from_raw(w)) }
-}
 /// Room for the next call's input.
 #[unsafe(no_mangle)]
 extern "C" fn web_input_buffer(w: &mut Web, n: usize) -> *mut u8 {
@@ -252,16 +248,10 @@ extern "C" fn web_port(w: &mut Web) -> i32 {
     })
 }
 /// After a first message with a four-digit code: `said` is the host's first
-/// byte. 1 if it asks for the code now, else a reason, and then
-/// web_shows_its_own says if it is too old to and shows a code itself.
+/// byte. 1 if it asks for the code now, else a reason.
 #[unsafe(no_mangle)]
 extern "C" fn web_asked(w: &mut Web, said: u32) -> i32 {
     w.run(|_| pair::Dial::asked(said as u8).map(|()| 1))
-}
-/// The last error was that the host is too old for the page's own code.
-#[unsafe(no_mangle)]
-extern "C" fn web_shows_its_own(w: &Web) -> bool {
-    w.output == pair::ASK_OLD.as_bytes()
 }
 /// Input: the host's 33 bytes, then the page's SDP offer. Returns the offer
 /// record.

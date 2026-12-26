@@ -34,12 +34,6 @@ pub struct Status {
     pub controlling: bool,
     /// "1440p · 60 fps · 3.1 Mb/s" while streaming.
     pub stats: String,
-    /// The pairing code a viewer must type, while one is showing.
-    pub code: String,
-    /// Seconds the code stays valid, counted from when this line was sent.
-    pub code_seconds: u32,
-    /// Words to compare on both screens, when a viewer is pairing that way.
-    pub words: String,
     /// New devices that show a code and wait for it to be typed here
     /// (`type_code`), oldest first. Added by the core, not by the host.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -159,8 +153,6 @@ pub struct Step {
 pub enum Command {
     AllowPairing { on: bool },
     Audio { on: bool },
-    /// Show a fresh pairing code.
-    ShowCode,
     /// The four digits a new device shows. `id` is its request's, or 0 for the
     /// only one waiting.
     TypeCode { #[serde(default)] id: u32, code: String },
@@ -285,7 +277,6 @@ where
         match command {
             Command::TypeCode { id, code } => _ = desk.type_code(*id, code),
             Command::Decline { id } => desk.decline(*id),
-            Command::ShowCode => desk.show_code(),
             Command::Seen => desk.seen(),
             _ => return false,
         }
@@ -921,58 +912,6 @@ impl Drop for Client {
     }
 }
 
-/// Ask the running engine for a fresh pairing code, for a computer without a
-/// screen (`laminar-host --pair-code`, over SSH). The code and its seconds
-/// left. Only this user's engine answers (the socket's and pipe's own checks).
-#[cfg(any(unix, windows))]
-pub fn pair_code(path: &Path, wait: Duration) -> Result<(String, u32)> {
-    use std::io::Write as _;
-    #[cfg(unix)]
-    let (mut tx, rx) = {
-        let s = unix::dial(path)?;
-        s.set_read_timeout(Some(wait))?;
-        (s.try_clone()?, s)
-    };
-    #[cfg(windows)]
-    let (mut tx, rx) = {
-        let f = std::fs::OpenOptions::new().read(true).write(true).open(path)
-            .context("sharing isn't on")?;
-        (f.try_clone()?, f)
-    };
-    let mut line = serde_json::to_string(&Command::ShowCode)?;
-    line.push('\n');
-    tx.write_all(line.as_bytes())?;
-    let (done, result) = std::sync::mpsc::channel();
-    let last = Arc::new(Mutex::new(None::<Status>));
-    let seen = last.clone();
-    std::thread::spawn(move || {
-        for line in BufReader::new(rx).lines() {
-            let Ok(line) = line else { break };
-            if let Ok(s) = serde_json::from_str::<Status>(&line) {
-                if s.code.len() == 8 {
-                    let _ = done.send((s.code, s.code_seconds));
-                    return;
-                }
-                *seen.lock().unwrap() = Some(s);
-            }
-        }
-    });
-    result.recv_timeout(wait).map_err(|_| anyhow::anyhow!(no_code(last.lock().unwrap().as_ref())))
-}
-
-/// Why no code came, from the engine's last status.
-#[cfg(any(unix, windows))]
-fn no_code(last: Option<&Status>) -> String {
-    match last {
-        None => "no code: sharing didn't answer".into(),
-        Some(s) if !s.allow_pairing => "no code: Let new devices pair is off in Laminar".into(),
-        Some(s) if s.devices.len() >= 8 => format!("no code: {}", crate::pair::FULL),
-        Some(_) => "no code: it may be locked for a while after wrong codes. Or pick this computer \
-                    on the new device, and type the four digits it shows with --pair"
-            .into(),
-    }
-}
-
 /// Type the code a new device shows, for a computer without a screen
 /// (`laminar-host --pair 1234`, over SSH). `id`: which device, when several
 /// ask. The name of the one that is paired now.
@@ -1142,29 +1081,6 @@ pub unsafe extern "C" fn live_share_send(c: &mut ShareClient, command: *const c_
     })
 }
 
-/// The running engine's fresh pairing code into `out` (9 bytes or more),
-/// and its seconds left. 1 on success; otherwise the reason is printed.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn live_share_pair_code(out: *mut c_char, size: usize, seconds: *mut u32) -> i32 {
-    match default_path().and_then(|p| pair_code(&p, std::time::Duration::from_secs(5))) {
-        Ok((code, left)) if size > code.len() && !out.is_null() => {
-            unsafe {
-                std::ptr::copy_nonoverlapping(code.as_ptr().cast(), out, code.len());
-                *out.add(code.len()) = 0;
-                if !seconds.is_null() {
-                    *seconds = left;
-                }
-            }
-            1
-        }
-        Ok(_) => 0,
-        Err(e) => {
-            eprintln!("{e:#}");
-            0
-        }
-    }
-}
-
 /// Types `code` for the new device that shows it (`--pair CODE [NUMBER]`;
 /// number 0: the only one that asks) and prints how it went. 1 once it is
 /// paired. Up to a few seconds.
@@ -1218,8 +1134,6 @@ mod tests {
             viewer: Some("Steam Deck".into()),
             controlling: true,
             stats: "1280×800 · 60 fps · 11 ms".into(),
-            code: "04827139".into(),
-            code_seconds: 120,
             allow_pairing: true,
             audio: true,
             devices: vec![
@@ -1335,40 +1249,6 @@ mod tests {
         }
         drop(app);
         wait(0);
-    }
-
-    #[test]
-    fn pair_code_asks_the_engine_for_a_fresh_code() {
-        let path = temp("code");
-        let published = Arc::new(Mutex::new(None::<Server>));
-        let mut ready = sample();
-        ready.code = String::new();
-        let p = published.clone();
-        let server = Server::open(&path, move |c| {
-            // Stands in for the host's wait, which opens a code when asked.
-            if c == Command::ShowCode
-                && let Some(s) = p.lock().unwrap().as_ref()
-            {
-                s.publish(&sample()).unwrap();
-            }
-        })
-        .unwrap();
-        server.publish(&ready).unwrap();
-        *published.lock().unwrap() = Some(server);
-        let (code, left) = pair_code(&path, Duration::from_secs(2)).unwrap();
-        assert_eq!((code.as_str(), left), ("04827139", 120));
-        // Pairing off: no code comes, and it says why.
-        let off = temp("off");
-        let quiet = Server::open(&off, |_| {}).unwrap();
-        quiet.publish(&Status { allow_pairing: false, ..ready.clone() }).unwrap();
-        let e = pair_code(&off, Duration::from_millis(300)).unwrap_err();
-        assert!(format!("{e:#}").contains("Let new devices pair is off"), "{e:#}");
-        // On, but none opens (the lock): the other way is named.
-        let locked = temp("locked");
-        let shut = Server::open(&locked, |_| {}).unwrap();
-        shut.publish(&ready).unwrap();
-        let e = pair_code(&locked, Duration::from_millis(300)).unwrap_err();
-        assert!(format!("{e:#}").contains("--pair"), "{e:#}");
     }
 
     #[test]

@@ -406,14 +406,6 @@ pub(super) unsafe extern "C" fn live_desk_type(d: &crate::ask::Desk, id: u32, co
 pub(super) extern "C" fn live_desk_decline(d: &crate::ask::Desk, id: u32) {
     d.decline(id);
 }
-/// How the last typed code went: its request in `id`, and 1 if it was right,
-/// 0 if not. -1 before the first.
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn live_desk_tried(d: &crate::ask::Desk, id: &mut u32) -> i32 {
-    let Some((of, right)) = d.tried() else { return -1 };
-    *id = of;
-    right.into()
-}
 /// The devices that a paired one let in, `[{"name":"…","by":"…","at":unix}]`,
 /// until live_desk_seen. As live_desk_list.
 #[unsafe(no_mangle)]
@@ -551,22 +543,14 @@ pub(super) unsafe extern "C" fn live_vouch_close(v: *mut Vouch) {
         drop(unsafe { Box::from_raw(v) });
     }
 }
-/// Viewer: why pairing with the code "new" failed, after live_open did.
-/// 1: the computer is too old for it and shows a code of its own. 2: it takes
-/// no new devices now. 3: nobody typed the code in time. 4: someone there said
-/// no. 5: stopped by live_stop_asking. 6: the codes were wrong each time.
-/// 0: anything else. live_path has a sentence for each.
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn live_pairing_ended(l: &Live) -> i32 {
-    pair::ASK_ENDS.iter().position(|why| *why == l.path).map_or(0, |i| i as i32 + 1)
-}
 /// Viewer: the person gave up on a connect that shows a code (live_open with
 /// the code "new"). Any thread. The host's card goes too.
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_stop_asking() {
     pair::STOPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
-/// Request one local pairing window on the next host listen.
+/// Test hosts only: one code of this host's own on the next listen, as prompt
+/// event 1. What people pair with is the code on the new device (ask.rs).
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_show_code(l: &mut Live) {
     l.gate.requested = l.host;
@@ -708,27 +692,9 @@ pub(super) extern "C" fn live_pairings(l: &mut Live, s: &Settings) -> i32 {
     })
 }
 #[cfg(not(target_family = "wasm"))]
-/// Asks `address` for a code, as `live_knock`, and writes what to tell the
-/// person (`viewer::knocked`, the words every viewer uses). Returns its bytes
-/// without the closing 0, and 0 when the code shows now. Writes nothing
-/// unless all of it fits in `room` bytes.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn live_knock_words(
-    address: *const c_char,
-    out: *mut c_char,
-    room: usize,
-) -> usize {
-    let address = unsafe { CStr::from_ptr(address) }.to_str().unwrap_or("");
-    let text = crate::viewer::knocked(crate::viewer::Viewer::knock(address), address);
-    if !out.is_null() && text.len() < room {
-        unsafe {
-            out.copy_from_nonoverlapping(text.as_ptr().cast(), text.len());
-            out.add(text.len()).write(0);
-        }
-    }
-    text.len()
-}
-/// Explicit pairing UI only. A reachability probe never asks for a code.
+/// Whether Laminar answers there, for the choice among several open ports:
+/// 1 a test host's code is open, 2 its list is full, 3 yes, 0 one from before
+/// 0.10 in a session. A host of 0.10 or 0.11 may show its old code for it.
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn live_knock(address: *const c_char) -> i32 {
     use std::io::{Read, Write};
@@ -986,7 +952,7 @@ pub(super) extern "C" fn live_path(l: &Live) -> *const c_char {
         pair::RESTARTING => c"Laminar is restarting on the computer.", // English
         pair::ASKING => c"Windows is asking for permission on the computer. Someone there needs to answer it.", // English
         pair::FULL => c"This computer has as many paired devices as it allows. Remove one in Laminar there first.", // English
-        pair::ASK_OLD => c"This computer needs a newer Laminar for that. Use the code it shows instead.", // English
+        pair::ASK_OLD => c"This computer needs a newer Laminar for that.", // English
         pair::ASK_OFF => c"This computer isn’t taking new devices now. Turn on Let new devices pair in Laminar there.", // English
         pair::FORGOTTEN => c"This computer doesn’t know this device any more. Pair again to connect.", // English
         pair::ASK_UNSAVED => c"This computer couldn’t save the new device.", // English
@@ -1406,7 +1372,7 @@ pub(super) extern "C" fn live_physical_keys(l: &Live) -> bool {
 }
 /// Viewer: a key of a Mac's own keyboard (its virtual key code, modifiers
 /// included) goes down or up, held on the host for as long as it is held
-/// here; another down while held is the key repeating (Space and Escape were 0 ms taps that games never saw). 1 when sent, 0
+/// here; another down while held is the key repeating. 1 when sent, 0
 /// when the host can't take physical keys (the caller types text instead)
 /// or the key has no usage, so nothing was sent.
 #[unsafe(no_mangle)]
@@ -1815,18 +1781,6 @@ pub struct HistorySession {
     /// One of our own tests, not the owner's session.
     pub trial: bool,
 }
-/// One connection of a session.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct HistoryConnection {
-    pub id: u64,
-    pub start: u32,
-    pub end: u32,
-    pub width: u32,
-    pub height: u32,
-    pub why: history::Why,
-    pub live: bool,
-}
 /// The texts of the person's language, once, before the first screen, as JSON
 /// from tools/texts.py. False if it can't be read, and then they are English.
 #[unsafe(no_mangle)]
@@ -1878,26 +1832,6 @@ pub(super) extern "C" fn live_history_session(
         live: s.live(),
         empty: s.empty(),
         trial: s.connections.iter().all(|c| c.trial),
-    };
-    true
-}
-/// Connection `n` of session `i`. False past the last.
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn live_history_connection(
-    h: &history::History,
-    i: usize,
-    n: usize,
-    out: &mut HistoryConnection,
-) -> bool {
-    let Some(c) = h.sessions().get(i).and_then(|s| s.connections.get(n)) else { return false };
-    *out = HistoryConnection {
-        id: c.id,
-        start: c.start,
-        end: c.end,
-        width: c.size.0,
-        height: c.size.1,
-        why: c.why,
-        live: c.live,
     };
     true
 }

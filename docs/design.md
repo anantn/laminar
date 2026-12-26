@@ -76,7 +76,7 @@ Input goes the other way (`core/live/src/input.rs`, `motion.rs`):
 ## Connecting and pairing
 
 - A host listens on the address it's given, usually its Tailscale address. With `--lan` it also listens on the computer's own Ethernet and Wi-Fi addresses, with one gate and one pairing vault for all of them (`core/live/src/listen.rs`).
-- Pairing is a fresh PAKE over the signalling connection. The new device shows four digits, and someone types them at the computer ([pairing.md](pairing.md)). The older way, eight digits shown on the computer, still works. No code is ever sent.
+- Pairing is a fresh PAKE over the signalling connection. The new device shows four digits, and someone types them at the computer ([pairing.md](pairing.md)). No code is ever sent.
 - Guesses and silent connections are limited (`core/live/src/gate.rs`).
 - A paired viewer reconnects without a code. A second viewer can take over a running session.
 

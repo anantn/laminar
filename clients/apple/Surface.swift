@@ -110,10 +110,20 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   private var sizes: [Int] = []
   var byGame = false  // Locked for that, not by hand.
   var freed = false  // Released by hand, until a click or the game's next menu.
+  /// Keys down now, and whether Command was down when they went down.
+  var begun: [UInt16: Bool] = [:]
+  private var keyUps: Any?
   override var acceptsFirstResponder: Bool { true }
   override var isFlipped: Bool { true }
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    // AppKit gives no view the release of a key while Command is down: one held
+    // since before Command would stay down on the computer.
+    if let keyUps { NSEvent.removeMonitor(keyUps) }
+    keyUps = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] e in
+      if let self, e.modifierFlags.contains(.command), e.window === window, window?.firstResponder === self { keyUp(with: e) }
+      return e
+    }
     cancelInput()
     // A picture that goes (disconnected, another computer) leaves the Mac's own arrow.
     if window == nil { NSCursor.arrow.set() }
@@ -409,7 +419,9 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
     if DrawTrial.queued && redraw && clockLink == nil { draw() }
   }
   func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { redraw = true }
-  func draw(in view: MTKView) { render(nil) }
+  /// In a new window (full screen) the display link has the pictures, and a tick
+  /// of the view's own clock from before must not take one: macOS ends the app.
+  func draw(in view: MTKView) { if clockLink == nil { render(nil) } }
   func metalDisplayLink(_ clock: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
     render(update)
   }
@@ -608,11 +620,12 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   }
   #if os(macOS)
   /// In the detail log, in pixels: whether the picture has the whole display and is drawn 1:1.
+  /// Drawn again without a new picture, the one before still counts.
   private func noteSizes(_ drawn: MTLTexture, _ picture: MTLTexture?) {
     guard let window, let screen = window.screen else { return }
     let s = window.backingScaleFactor, display = screen.frame.size
     let now = [display.width * s, display.height * s, bounds.width * s, bounds.height * s].map { Int($0.rounded()) }
-      + [drawn.width, drawn.height, picture?.width ?? 0, picture?.height ?? 0, width, height, Int(FullPanel.strip(screen) * s), window.isFull ? FullPanel.has(window) ? 2 : 1 : 0]
+      + [drawn.width, drawn.height, picture?.width ?? (sizes.isEmpty ? 0 : sizes[6]), picture?.height ?? (sizes.isEmpty ? 0 : sizes[7]), width, height, Int(FullPanel.strip(screen) * s), window.isFull ? FullPanel.has(window) ? 2 : 1 : 0]
     guard now != sizes else { return }
     sizes = now
     live_note("sizes,display \(now[0])x\(now[1]),view \(now[2])x\(now[3]),drawn \(now[4])x\(now[5]),picture \(now[6])x\(now[7]),asked \(now[8])x\(now[9]),beside camera \(now[10]),\(["window", "full screen", "whole display"][now[11]])")

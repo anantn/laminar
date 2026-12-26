@@ -154,7 +154,7 @@ private fun Camera(reaching: Boolean, problem: String, found: (String) -> Unit) 
     } else if (refused) {
         Text(T("Camera is off for Laminar"), style = MaterialTheme.typography.titleMedium)
         Text(T("Turn it on in Settings to scan the code."), color = haze, textAlign = TextAlign.Center)
-        Button({ context.startActivity(Intent(System.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) }) { Text("Open Settings") }
+        Button({ context.startActivity(Intent(System.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) }) { Text(T("Open Settings")) }
     }
 }
 

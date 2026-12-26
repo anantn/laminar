@@ -16,22 +16,20 @@ enum Fit {
   }
   /// The largest rectangle of the stream's shape inside `screen`, centred.
   /// The insets the picture keeps clear of: the home bar only. The picture
-  /// runs under the Duo's camera on the folded screen where iOS keeps a whole column clear for a 71 pt circle;
+  /// runs under the Duo's camera on the folded screen, where iOS keeps a whole column clear for a 71 pt circle;
   /// the 17 pt margin keeps every corner outside the camera's spot.
   static func clear(_ i: EdgeInsets) -> EdgeInsets {
     EdgeInsets(top: 0, leading: 0, bottom: i.bottom, trailing: 0)
   }
   /// The part of the screen to ask the computer's desktop for: all of it
-  /// less a strip below for the bar (the picture at the
-  /// top, the bar in the black below it). A desktop of the screen's own shape
+  /// less a strip below for the bar. A desktop of the screen's own shape
   /// would leave no black, and the bar would lie over the picture.
   static func asked(_ display: CGRect, floor: CGFloat, strip: CGFloat) -> CGRect {
     let height = floor - strip - display.minY
     guard height > strip else { return display }
     return CGRect(x: display.minX, y: display.minY, width: display.width, height: height)
   }
-  /// How far down the bar's strip reaches (the bar
-  /// lower, the room for the desktop): the screen's edge less 4 pt where iOS
+  /// How far down the bar's strip reaches: the screen's edge less 4 pt where iOS
   /// has a home bar, so the bar's bottom sits 12 pt above the edge with the
   /// home indicator under it (home then takes two swipes during a session);
   /// the usual margin where there is none; the hinge for the top half.

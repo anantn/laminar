@@ -211,7 +211,9 @@ class Session {
     if (back) return;
     const key = mac ? '⌘' : 'Ctrl'; // English
     if (touch()) steps.begin();
-    else controls.say(T`Press ${key} twice for the menu`);
+    // Until the menu has been opened once here, at each start, long enough to read:
+    // it is also the way out of the session.
+    else if (!localStorage.getItem(OPENED)) controls.say(T`Press ${key} twice for the menu`, 12000);
   }
   status({ status }) {
     this.state = status;
@@ -266,7 +268,8 @@ class Session {
       if (words) controls.say(words);
     }
     $('caption').hidden = state === 3;
-    $('caption').textContent = words || T`Listening…`;
+    // 1: the host still loads the recognizer. It keeps the sound until then.
+    $('caption').textContent = state === 1 ? T`Getting ready…` : words || T`Listening…`;
     speaking();
   }
   cursor(shape) {
@@ -289,7 +292,7 @@ class Session {
     this.end({ resizing });
     session = new Session(this.index, this.name, this.known, undefined, false, true);
   }
-  end({ why, final, lost, resizing, own, away: gone }) {
+  end({ why, final, lost, resizing, away: gone }) {
     if (session !== this) return;
     // Not there at all. While it was shown, or coming back from a drop, keep
     // trying (a host that restarts is away for a moment); else say so and stop.
@@ -311,11 +314,6 @@ class Session {
     document.exitPointerLock?.(); // iPhones and iPads have none.
     // A picture that ran ends by itself only when the host went away, unless
     // someone chose to end it.
-    // Too old to ask for this page's code: it shows its own.
-    if (own && !this.shown) {
-      leave();
-      return ask(this.index);
-    }
     if (why && !final && this.known && (this.shown || away)) return retry(this, why);
     if (resizing === undefined) leave(why);
   }
@@ -1078,6 +1076,7 @@ const controls = panel(() => [...off(), ...rows()], feet, onRing);
 // Two quick taps of Ctrl, or of Command on a Mac, with nothing in between. Each
 // still reaches the host. While More is open its keys are the page's.
 let tapped = -1, tapping = -1, escaped = false;
+const OPENED = 'laminar.menu-opened'; // English
 addEventListener('keydown', (e) => {
   if (!session?.shown) return;
   if (e.key === (mac ? 'Meta' : 'Control')) { // English
@@ -1116,7 +1115,12 @@ addEventListener('keyup', (e) => {
   if (twice && !edit.open) setTimeout(() => { // Its own release goes first.
     release();
     if (menu.shown || controls.open) return shut();
-    const [x, y] = !captured() && mouse || [innerWidth / 2, innerHeight / 2];
+    try { localStorage.setItem(OPENED, '1'); } catch {}
+    controls.say('', 0);
+    // A locked mouse would leave no pointer to choose with: the menu frees it.
+    const locked = captured();
+    if (locked) document.exitPointerLock();
+    const [x, y] = !locked && mouse || [innerWidth / 2, innerHeight / 2];
     menu.open(x, y, Math.min(44, Math.max(32, Math.min(innerWidth, innerHeight) * 0.036)) / 40);
   });
 }, true);
@@ -1128,7 +1132,7 @@ note(''); // It runs, so what the page says without this script is wrong.
 const missing = ['RTCRtpScriptTransform', 'VideoDecoder', 'OffscreenCanvas'].filter((k) => !(k in globalThis));
 const unable = !isSecureContext ? T`Open this page over https. Browsers decode video only there.`
   : missing.length && T`This browser can’t show another computer’s screen. Update it, or use a current Chrome, Edge, Safari or Firefox. (It has no ${missing.join(', ')}.)`;
-async function connect(index, code, person = true) {
+async function connect(index, person = true) {
   note(''); // Whatever ended the last session is old news.
   past.close();
   session?.end({});
@@ -1140,12 +1144,10 @@ async function connect(index, code, person = true) {
   // A first time: this page shows a code, and it is typed on the computer.
   // Only when someone asked: a tab the browser reopens must not bring a card
   // up there.
-  if (!known && !code && !person) return leave();
-  if (!known) code ??= 'new';
-  $('pair').hidden = true;
+  if (!known && !person) return leave();
   $('shown').hidden = true;
   note(T`Connecting to ${name}…`);
-  session = new Session(index, name, code ? undefined : known, code, person);
+  session = new Session(index, name, known, known ? undefined : 'new', person);
   // The address opens this computer again: after a reload, from a bookmark, on another device.
   if (!beside) history.replaceState(null, '', `#${encodeURIComponent(name)}`);
 }
@@ -1174,7 +1176,7 @@ async function linked() {
   if (was) list();
   beside = page === 'beside' && i >= 0 ? id : undefined;
   if (beside) $('speaker').muted = true;
-  if (i >= 0 && (!page || beside) && !(was && !name)) connect(i, undefined, false);
+  if (i >= 0 && (!page || beside) && !(was && !name)) connect(i, false);
 }
 $('unpair').onclick = () => session?.end({});
 $('ssh').textContent = T(SSH.title);
@@ -1194,29 +1196,6 @@ function remote(open) {
     row.append(' ', copy, code);
     return row;
   }));
-}
-// For a computer that is too old for this page's code: it shows eight digits, typed here.
-function ask(index) {
-  const name = names[index];
-  $('hosts').inert = false;
-  $('pair').hidden = false;
-  $('who').textContent = T`Code shown on ${name}`;
-  $('pair').onsubmit = (e) => {
-    e.preventDefault();
-    const code = $('code').value.replaceAll(' ', '');
-    if (!/^\d{8}$/.test(code)) return note(T`The code has eight digits.`, true);
-    $('code').value = '';
-    connect(index, code);
-  };
-  // Hosts that show codes on request do so now.
-  const ws = new WebSocket(`${location.origin.replace('http', 'ws')}/host/${index}`);
-  ws.binaryType = 'arraybuffer';
-  ws.onopen = () => ws.send(new TextEncoder().encode('?'));
-  ws.onmessage = ({ data }) => {
-    if (new Uint8Array(data)[0] === 35) note(T`That computer has too many paired devices. Remove one there first.`, true);
-    ws.close();
-  };
-  $('code').focus();
 }
 // Why there is nothing to hear, in the words every viewer has for it. Only
 // looks: no microphone opens, and the browser asks nobody.

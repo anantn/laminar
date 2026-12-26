@@ -113,7 +113,7 @@ sealed interface Page {
 }
 
 @Composable
-fun Computers(pages: MutableList<Page>, failure: String, own: Boolean, open: (Target, String) -> Unit) {
+fun Computers(pages: MutableList<Page>, failure: String, open: (Target, String) -> Unit) {
     val context = LocalContext.current
     val saved = remember { Saved(context.filesDir) }
     // A page is where it was after one opened from it is closed.
@@ -135,7 +135,7 @@ fun Computers(pages: MutableList<Page>, failure: String, own: Boolean, open: (Ta
     places.SaveableStateProvider("$page") {
         when (page) {
             null -> List(saved.all, near.filter { it.id !in known }, ::addresses, failure, open) { pages += it }
-            is Page.Pair -> Screen("", back) { Pair(page.target, failure, own, open) }
+            is Page.Pair -> Screen("", back) { Pair(page.target, failure, open) }
             Page.Scan -> Scan(remember { saved.all.map { Given(it.getString("address"), addresses(it), title(it)) } }, back)
             Page.Settings -> Screen(T("Settings"), back) { Settings() }
             is Page.Computer -> Screen("", back) {
@@ -246,55 +246,22 @@ private fun List(saved: List<JSONObject>, near: List<Nearby>, addresses: (JSONOb
 @Composable
 private fun Heading(text: String) = Text(text, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
 
-// PairSheet and requestCode in clients/apple/Computers.swift.
+// PairSheet in clients/apple/Pairing.swift.
 @Composable
-private fun Pair(target: Target, failure: String, own: Boolean, open: (Target, String) -> Unit) = Column(
+private fun Pair(target: Target, failure: String, open: (Target, String) -> Unit) = Column(
     Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally,
 ) {
-    if (own) Typed(target, "", open)
-    else {
-        var tries by remember { mutableIntStateOf(if (failure.isEmpty()) 1 else 0) }
-        LaunchedEffect(tries) {
-            if (tries > 0) open(target.copy(routes = listOf(answers(target.routes) ?: target.routes.last())), "new")
-        }
-        Mark(2, 36f)
-        Text(F("Pair with {name}", target.name), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-        if (failure.isEmpty() || tries > 0) Text(F("Reaching {name}…", target.name), color = haze)
-        else {
-            Text(failure, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-            Button({ tries++ }) { Text(T("Show a new code")) }
-        }
-    }
-}
-
-/** The old way, for computers without the new one: they show the code. */
-@Composable
-private fun Typed(target: Target, failure: String, open: (Target, String) -> Unit) = Column(
-    Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally,
-) {
-    var code by remember { mutableStateOf("") }
-    val field = remember { FocusRequester() }
-    var route by remember { mutableStateOf(target.routes.last()) }
-    val notice by produceState(T("Requesting a code…")) {
-        field.requestFocus()
-        answers(target.routes)?.let { route = it }
-        value = ask("op" to "knock", "address" to route).optString("say")
+    var tries by remember { mutableIntStateOf(if (failure.isEmpty()) 1 else 0) }
+    LaunchedEffect(tries) {
+        if (tries > 0) open(target.copy(routes = listOf(answers(target.routes) ?: target.routes.last())), "new")
     }
     Mark(2, 36f)
     Text(F("Pair with {name}", target.name), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-    Text(F("Type the code shown in Laminar on {name}.", target.name), color = haze, textAlign = TextAlign.Center)
-    OutlinedTextField(
-        code, { code = it.filter(Char::isDigit).take(8); if (code.length == 8) open(target.copy(routes = listOf(route)), code) }, Modifier.focusRequester(field),
-        label = { Text(T("Code")) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-    )
-    if (failure.isNotEmpty()) Text(failure, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-    else Text(notice, color = haze, textAlign = TextAlign.Center)
-    var help by remember { mutableStateOf(false) }
-    TextButton({ help = !help }) { Text(T("Where’s the code?")) }
-    if (help) Text(
-        T("In Laminar on that computer. On Linux, in the terminal it runs in, or its log. A code lasts two minutes; pair again for a new one."),
-        color = haze, textAlign = TextAlign.Center,
-    )
+    if (failure.isEmpty() || tries > 0) Text(F("Reaching {name}…", target.name), color = haze)
+    else {
+        Text(failure, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+        Button({ tries++ }) { Text(T("Show a new code")) }
+    }
 }
 
 /** One line of a page: a title, a note under it, and something at the end. */

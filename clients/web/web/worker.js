@@ -3,7 +3,7 @@ import { bytes, load, save, speak, start } from './system.js';
 import { T, set } from './say.js';
 
 const post = (m, move = []) => postMessage(m, move);
-const end = (e) => post({ do: 'end', why: e.message, final: e.final, own: e.own, away: e.away });
+const end = (e) => post({ do: 'end', why: e.message, final: e.final, away: e.away });
 
 let wasm, w;
 const loaded = start().then((e) => { wasm = e; });
@@ -20,7 +20,7 @@ const input = (...parts) => {
 const output = () => bytes(wasm.web_output(w), wasm.web_output_length(w));
 const text = (b) => new TextDecoder().decode(b.slice());
 const check = (rc) => {
-  if (rc < 0) throw Object.assign(new Error(text(output())), { final: !!wasm.web_final(w), own: !!wasm.web_shows_its_own(w) });
+  if (rc < 0) throw Object.assign(new Error(text(output())), { final: !!wasm.web_final(w) });
   return rc;
 };
 
@@ -134,7 +134,7 @@ async function further(url, vault) {
   return check(wasm.web_port(w));
 }
 async function dial({ sdp, code, vault, person, url }) {
-  const { read, first } = await line(url, code ? ` ${T`Check the code, and that Laminar is open there.`}` : '');
+  const { read, first } = await line(url, code ? ` ${T`Check that Laminar is open there.`}` : '');
   const encode = (s) => new TextEncoder().encode(s);
   vault ??= new Uint8Array();
   code ??= '';
@@ -143,7 +143,7 @@ async function dial({ sdp, code, vault, person, url }) {
   const shown = code.length === 4;
   if (shown) {
     // One from before this just closes.
-    const said = await read(1).catch(() => { throw Object.assign(new Error(''), { own: true }); });
+    const said = await read(1).catch(() => { throw Object.assign(new Error(T`This computer needs a newer Laminar for that.`), { final: true }); });
     check(wasm.web_asked(w, said[0]));
     const answer = await first(185000);
     if (answer === undefined) throw Object.assign(new Error(T`Nobody typed the code on the computer in time.`), { final: true });

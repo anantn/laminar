@@ -10,8 +10,6 @@
 //!   (answers arrive in any order; probes run in parallel)
 //! - `{"op":"find","address"}` → `{"op":"find","address","found"}`: the address
 //!   to use for what someone typed (`viewer::find`)
-//! - `{"op":"knock","address"}` → `{"op":"knock","address","result"}`
-//!   (1 the host shows a code, 2 it already has eight viewers, else unknown)
 //! - `{"op":"choices","address"}` → `{"op":"choices","address","rows","locked"}`: its page's rows
 //!   in order (`shell::rows`), each a `{"what","title","note"}` with `"on"` for a switch,
 //!   or `"all":[[name,value]],"now":place` for a list. `"ask":true` also asks the
@@ -202,12 +200,6 @@ pub fn run() -> Result<()> {
             Some("unjoin") => {
                 let _ = locked::forget(&address);
                 change(&address, |_| ());
-            }
-            Some("knock") => {
-                std::thread::spawn(move || {
-                    let result = Viewer::knock(&address);
-                    send(json!({"op": "knock", "address": address, "result": result}));
-                });
             }
             Some(op) if op.starts_with("history") => {
                 let mut reply = history(&mut open, &address, &request)

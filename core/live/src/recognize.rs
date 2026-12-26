@@ -193,16 +193,19 @@ impl Recognizer {
 
 /// Host: offer dictation to each viewer that connects while `dictation_setup`
 /// says it is on and ready. Call once, before the first open. `library` is the
-/// folder with transcribe.cpp, or NULL for the one packed with the host. The
-/// model loads when someone first dictates. It is gone when the session ends, or
-/// 5 minutes after its last use.
+/// folder with transcribe.cpp, or NULL for the one packed with the host. On
+/// Windows, where none is packed, `dictation_setup` brings it. The model loads
+/// when someone first dictates. It is gone when the session ends, or 5 minutes
+/// after its last use.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn live_recognizer(l: &mut Live, library: *const c_char) -> i32 {
     ffi::status(|| {
         ensure!(l.host && l.link.is_none());
         let program = env::current_exe()?;
         let library = match library.is_null() {
-            true => program.parent().context("no folder")?.join(PACKED),
+            true if beside() || !cfg!(windows) => program.parent().context("no folder")?.join(PACKED),
+            // dictation_setup brings it with the model.
+            true => model::home()?.join(PACKED),
             // Windows loads libraries only from a full path.
             false => std::path::absolute(unsafe { CStr::from_ptr(library) }.to_str()?)?,
         };
@@ -493,6 +496,10 @@ const LIBRARY: &str = "libtranscribe.dylib";
 const PACKED: &str = "../Frameworks";
 #[cfg(not(target_os = "macos"))]
 const PACKED: &str = "speech-0.6.0";
+/// Whether this program came with the library. The Windows installer goes without it.
+pub(super) fn beside() -> bool {
+    env::current_exe().is_ok_and(|p| p.with_file_name(PACKED).join(LIBRARY).exists())
+}
 #[cfg(all(unix, not(target_os = "macos")))]
 const LIBRARY: &str = "libtranscribe.so";
 #[cfg(windows)]
@@ -512,11 +519,19 @@ unsafe fn symbol(library: *mut c_void, name: &CStr) -> *mut c_void {
 unsafe extern "system" {
     fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn AddDllDirectory(path: *const u16) -> *mut c_void;
 }
 #[cfg(windows)]
 unsafe fn open(path: &Path) -> *mut c_void {
     use std::os::windows::ffi::OsStrExt;
-    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    // Microsoft's runtime, which the installer leaves here on a PC without one. Only this process looks there.
+    if let Ok(own) = env::current_exe().map(|p| p.with_file_name("runtime"))
+        && own.is_dir()
+    {
+        unsafe { AddDllDirectory(wide(&own).as_ptr()) };
+    }
+    let path = wide(path);
     // Its own folder first, for the libraries beside it.
     unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0x100 | 0x1000) }
 }

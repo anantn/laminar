@@ -1196,10 +1196,13 @@ mod tests {
     fn ink_is_each_dot_that_differs() {
         for w in [SIDE, 40, 1] {
             let g = Grid { w, h: 50 };
-            let p: Vec<Pixel> = (0..w * 50).map(|i| if i * i % 7 == 3 { [i as u8, 1, 2, 255] } else { [9, 9, 9, 255] }).collect();
+            // About a fifth of the dots, and both ends of the first row.
+            let ink = |i: usize| i == 0 || i == w - 1 || i * i % 11 == 3;
+            let p: Vec<Pixel> = (0..w * 50).map(|i| if ink(i) { [i as u8, 1, 2, 255] } else { [9, 9, 9, 255] }).collect();
             let Some((_, bits)) = classify(g, &p, 0) else { panic!("{w} wide isn't text") };
             for (i, c) in p.iter().enumerate() {
-                assert_eq!(bits[i / w] >> (i % w) & 1 == 1, *c != [9, 9, 9, 255], "dot {i}, {w} wide");
+                assert_eq!(*c != [9, 9, 9, 255], ink(i));
+                assert_eq!(bits[i / w] >> (i % w) & 1 == 1, ink(i), "dot {i}, {w} wide");
             }
         }
     }

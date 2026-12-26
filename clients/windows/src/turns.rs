@@ -19,7 +19,8 @@ pub struct Turns {
     /// Until when that isn't awaited, as the present after it waited all the same.
     vain: f64,
     /// Since when every picture is seen more than a refresh after it could have been.
-    behind: Option<f64>,
+    /// With it, how many were so late, and how many a little less.
+    behind: Option<(f64, u32, u32)>,
     late: bool,
     /// When the newest picture came.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -63,12 +64,21 @@ impl Turns {
     /// 60 Hz screen two that once came close together left one waiting for good, and a film
     /// or a game ran a refresh late until its next pause. After a quarter of a second of
     /// that, one picture is left out. Not when hardly more than a refresh is lost: what
-    /// comes just before a refresh would be back in the queue at once.
+    /// comes just before a refresh would be back in the queue at once. A few such pictures
+    /// among the others don't start it afresh: with every tenth of them a film stayed late.
     #[cfg(any(windows, test))]
     pub fn seen(&mut self, now: f64, after: f64) {
-        if !self.on || after < 1.35 * self.refresh {
+        let far = after >= 1.35 * self.refresh;
+        if !self.on || after < self.refresh || !far && self.behind.is_none() {
             self.behind = None;
-        } else if now - *self.behind.get_or_insert(now) > 0.25 {
+            return;
+        }
+        let (since, more, less) = self.behind.get_or_insert((now, 0, 0));
+        *more += u32::from(far);
+        *less += u32::from(!far);
+        if *less * 4 > *more {
+            self.behind = None;
+        } else if far && now - *since > 0.25 {
             self.behind = None;
             self.late = true;
         }
@@ -276,6 +286,15 @@ mod tests {
             assert!(out[60..].iter().flatten().all(|&a| a < 0.0235), "{phase}: {:?}", &out[60..90]);
             assert!(out[60..].iter().all(Option::is_some), "{phase}");
         }
+    }
+
+    #[test]
+    fn a_picture_that_comes_a_little_later_now_and_then_leaves_no_film_late() {
+        // 10 ms before each refresh, every tenth 5 ms before it.
+        let at = |i: usize| 1. + if i < 10 { i as f64 * 0.011 } else { (i as f64 - 4.) / 60. - if i % 10 == 0 { 0.005 } else { 0.010 } };
+        let out = windows(&(0..600).map(at).collect::<Vec<_>>(), 60.);
+        assert!(out[60..].iter().flatten().all(|&a| a < 0.0235), "{:?}", &out[60..90]);
+        assert!(out[60..].iter().all(Option::is_some));
     }
 
     #[test]

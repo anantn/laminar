@@ -81,10 +81,11 @@ func halves() {
   weak var gone: CVPixelBuffer?
   for i in 1...8 {
     while kept.changes() == nil && kept.from != 0 { usleep(200) }
-    usleep(2000)
     gone = kept.image
     kept = w.start(i % 2 == 0 ? a : b, 2_001_000_000 + UInt64(i) * 1_000_000, replaced: kept)!
     precondition(kept.from == (i < 4 ? first : 0), "capture \(i) counts from \(kept.from)")
+    // The chip lets go of it when it's done, which takes a moment, longer on a busy Mac.
+    for _ in 0..<10_000 where gone != nil { usleep(200) }
     precondition(gone == nil, "a skipped picture is still in memory")
   }
   // What the stream says about itself is the same either way.

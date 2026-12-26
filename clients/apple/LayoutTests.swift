@@ -24,7 +24,6 @@ import SwiftUI
     return CGSize(width: (r.width * 2 / 8).rounded(.down) * 8, height: (h * 2 / 8).rounded(.up) * 8)
   }
   static func main() {
-    // Folded sideways once had the bar over the picture.
     let screens: [(String, CGSize, CGFloat)] = [
       ("folded upright", CGSize(width: 466, height: 678), 21),
       ("folded sideways", CGSize(width: 678, height: 466), 35),

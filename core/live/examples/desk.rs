@@ -13,7 +13,8 @@
 //! and each redrawn page prints a sum of its pixels.
 //!
 //! It has a microphone and dictation. It prints the viewer's switch and the pitch of what it hears, and
-//! "recognizes" half a second of speech as `hello there`. With MIC_USE=1 it says when
+//! "recognizes" half a second of speech as `hello there`. With LOADS=MS its recognizer loads
+//! that long at every start. With MIC_USE=1 it says when
 //! an app listens to the microphone: while there is a file OUT/listens.
 //!
 //! It is locked while there is a file OUT/locked, and a permission prompt is up while there is OUT/asks.
@@ -186,6 +187,8 @@ struct Desk {
     watch: bool,
     voice: Pitch,
     speech: (Pitch, usize),
+    /// The take whose recognizer still loads, and until when.
+    loads: Option<(u32, u64)>,
 }
 /// Counts a tone's waves.
 #[derive(Default)]
@@ -485,10 +488,13 @@ extern "C" fn service(ctx: *mut c_void, now: u64, elapsed: u64) -> i32 {
         match what {
             1 => {
                 d.speech = Default::default();
-                words(0, c"");
+                let ms = std::env::var("LOADS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                d.loads = Some((take, elapsed + ms * 1_000_000));
             }
             2 => {
-                if let Some(hz) = d.speech.0.hear(&pcm, 16000) {
+                if d.loads.is_none()
+                    && let Some(hz) = d.speech.0.hear(&pcm, 16000)
+                {
                     println!("speech {hz}");
                     d.speech.1 += usize::from(hz > 0);
                     match d.speech.1 {
@@ -498,10 +504,16 @@ extern "C" fn service(ctx: *mut c_void, now: u64, elapsed: u64) -> i32 {
                     };
                 }
             }
-            3 => drop(words(3, c"")),
-            4 => {}
+            3 => {
+                d.loads = None;
+                words(3, c"");
+            }
+            4 => d.loads = None,
             _ => break,
         }
+    }
+    if let Some((take, _)) = d.loads.take_if(|l| elapsed >= l.1) {
+        unsafe { live_words(d.live, take, 0, c"".as_ptr()) };
     }
     if let Some(index) = d.rumble.take() {
         let mut f = Feel { index, kind: 1, length: 5, data: [0; 24] };
@@ -661,6 +673,7 @@ fn main() {
                 rumble: None,
                 voice: Default::default(),
                 speech: Default::default(),
+                loads: None,
             };
             live_host_run(live, (&raw mut d).cast(), on, yes, service);
             stop.store(true, SeqCst);

@@ -54,13 +54,17 @@ bool Running(Move m) { Thread.Sleep(300); return m.OldHost().Count > 0; }
     Check(lan.Lan && lan.Arguments.Contains("--lan") && !lan.Arguments.Contains("--lan-public"), "--lan is carried over");
     var saved = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"Bind":"100.64.0.23:49790","Control":true}""")!;
     Check(!saved.Lan, "settings saved before the choice read as Tailscale only");
+    Check(!saved.Page && !saved.Arguments.Contains("--page"), "old settings keep the browser page off");
     var fresh = ShareSettings.First;
+    Check(!fresh.Page && !fresh.Arguments.Contains("--page"), "the browser page starts off");
     string At(ShareSettings s) => s.Arguments[Array.IndexOf(s.Arguments, "--bind") + 1];
     Check(fresh.Arguments.Contains("--lan") && !fresh.Arguments.Contains("--lan-public") && At(fresh) == "auto:8789", $"a new install is on this network too: {At(fresh)}");
+    fresh.Page = true;
     fresh.Lan = false;
     Check(!fresh.Arguments.Any(a => a.StartsWith("--lan")) && At(fresh) == "auto:8789", $"until Tailscale only is chosen: {At(fresh)}");
     var again = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>(System.Text.Json.JsonSerializer.Serialize(fresh))!;
     Check(At(again) == "auto:8789", $"and is kept when saved: {At(again)}");
+    Check(again.Page && again.Arguments[3..].SequenceEqual(["--page", "0"]), "the browser page is kept when saved");
     var before = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"Bind":"","Control":true}""")!;
     Check(At(before) == "auto:49790", $"a PC from before 8789 keeps its port: {At(before)}");
     fresh.Lan = true;
@@ -68,8 +72,9 @@ bool Running(Move m) { Thread.Sleep(300); return m.OldHost().Count > 0; }
     Check(fresh.Arguments.Contains("--lan-public"), "public networks only when chosen");
     var off = new ShareSettings { Control = false, Audio = false, VirtualDisplay = false };
     Check(off.Arguments[3..].SequenceEqual(["--primary", "--view-only", "--no-audio"]), $"what is off is said: {string.Join(' ', off.Arguments)}");
+    off.Page = true;
     var kept = ShareSettings.FromCommand(string.Join(' ', off.Arguments));
-    Check(kept is { Control: false, Audio: false, VirtualDisplay: false }, "and kept when read back");
+    Check(kept is { Control: false, Audio: false, VirtualDisplay: false, Page: true }, "the page and other choices are kept when read back");
     Check(ShareSettings.FromCommand("laminar.exe --bind 100.64.0.23:49790") is { Control: true, Audio: true, VirtualDisplay: true }, "an old host's defaults are kept");
 }
 if (args is ["--task"]) return RealTask();

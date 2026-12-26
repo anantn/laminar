@@ -73,7 +73,7 @@ do not measure physical scanout.
 
 ## Linux
 
-[Get the source and Rust](../../README.md#build-it) first, and run everything from the top folder. The packages for Ubuntu or Debian:
+[Get the source and Rust](../../docs/build.md) first, and run everything from the top folder. The packages for Ubuntu or Debian:
 
 ```sh
 sudo apt install build-essential cmake curl git pkg-config ninja-build libavcodec-dev libavutil-dev libswscale-dev libffmpeg-nvenc-dev libxcb1-dev libxcb-present-dev libx11-xcb-dev libdrm-dev libegl-dev libgl-dev

@@ -15,6 +15,7 @@ import Sparkle
   private var timer: Timer?
   private weak var link: Link?
   private var quiet = 0
+  private var said: NSAlert?
 
   func start(_ link: Link) {
     guard sparkle == nil else { return }
@@ -26,17 +27,30 @@ import Sparkle
     get { sparkle?.updater.automaticallyChecksForUpdates ?? false }
     set { objectWillChange.send(); sparkle?.updater.automaticallyChecksForUpdates = newValue }
   }
-  func look() { sparkle?.checkForUpdates(nil) }
+  func look() { if waiting != nil { say() } else { sparkle?.checkForUpdates(nil) } }
 
   /// The new version only replaces this app. A session in its window would end with it.
   func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock go: @escaping () -> Void) -> Bool {
     guard link?.active == true else { return false }
     (install, waiting) = (go, item.displayVersionString)
+    // Its window would go on offering Install and Relaunch, as if the click was lost.
+    DispatchQueue.main.async { self.say() }
     return true
+  }
+  /// In place of Sparkle's window, over the session, until OK or the update begins.
+  private func say() {
+    sparkle.userDriver.dismissUpdateInstallation()
+    guard let waiting, said == nil, let window = link?.surface?.window ?? NSApp.mainWindow else { return }
+    let alert = NSAlert()
+    alert.messageText = T("Version \(waiting) is installed as soon as no session is open.")
+    alert.addButton(withTitle: T("OK"))
+    said = alert
+    alert.beginSheetModal(for: window) { _ in self.said = nil }
   }
   private func tick() {
     if link?.active != true, let install {
       (self.install, waiting) = (nil, nil)
+      if let sheet = said?.window { sheet.sheetParent?.endSheet(sheet) }
       install()
     }
     // The part that shares comes with the app, but runs from its own place until nobody has used

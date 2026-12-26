@@ -1,6 +1,5 @@
 import ServiceManagement
 import SwiftUI
-import UserNotifications
 
 struct PairedDevice: Identifiable {
   let id, name: String
@@ -29,16 +28,11 @@ struct PairedDevice: Identifiable {
   private let popover = NSPopover()
   var name = ""
   private let dot = CALayer()
-  private var notification: String?
   @Published var viewers: [PairedDevice] = []
   @Published var watching: PairedDevice? { didSet { updateStatus() } }
   @Published var stats = ""
   @Published var state = LinkState.ready { didSet { updateStatus() } }
-  @Published var code = ""
   @Published var paired = ""
-  @Published var until = Date.distantPast
-  @Published var locked = false
-  @Published var words = ""
   @Published var devices = false
   /// New devices that show a code to type here, and how long until one is
   /// taken again after wrong ones.
@@ -54,12 +48,8 @@ struct PairedDevice: Identifiable {
   /// Kept running by the app's Share switch, with its own way to quit.
   static var shareSwitch = false
   static var quit: () -> Void = { NSApp.terminate(nil) }
-  /// This Mac shows 8 digits to type on the viewer. Off:
-  /// the new device shows its own (docs/pairing.md).
-  static var showsCode = false
   @Published var allow = true {
     didSet {
-      if !allow { decide(false); clearNotification() }
       if item != nil { UserDefaults.standard.set(allow, forKey: "allowPairing") }
     }
   }
@@ -84,7 +74,6 @@ struct PairedDevice: Identifiable {
   var endFor: (Int32) -> Void = { _ in }
   /// The device, and whether those it let in stay.
   var remove: (String, Bool) -> Void = { _, _ in }
-  private var answer: ((Bool) -> Void)?
   private let toast = Toast()
 
   // The authenticated contact is first. A viewer removed while live_open was
@@ -178,44 +167,6 @@ struct PairedDevice: Identifiable {
     }
   }
 
-  // No connection here needs a comparison. Keep the main loop free while the listener waits.
-  func compare(_ text: String, seconds: UInt32, reply: @escaping (Bool) -> Void) {
-    guard allow else { reply(false); return }
-    words = text
-    answer = reply
-    show()
-    DispatchQueue.main.asyncAfter(deadline: .now() + Double(seconds)) {
-      if self.words == text { self.decide(false) }
-    }
-  }
-
-  func decide(_ approved: Bool) {
-    words = ""
-    answer?(approved)
-    answer = nil
-  }
-
-  private func clearNotification() {
-    guard let id = notification else { return }
-    notification = nil
-    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
-  }
-
-  private func notify() {
-    let id = UUID().uuidString
-    notification = id
-    Task {
-      let center = UNUserNotificationCenter.current()
-      let settings = await center.notificationSettings()
-      guard notification == id, settings.authorizationStatus == .authorized else { return }
-      // The knock is anonymous until the viewer authenticates.
-      let content = UNMutableNotificationContent()
-      content.body = Self.showsCode ? T("Laminar pairing code: \(grouped)") : AskCard.tooOld
-      try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
-      if notification != id { center.removeDeliveredNotifications(withIdentifiers: [id]) }
-    }
-  }
-
   /// The core's list as it is now.
   func refresh() {
     guard let desk else { return }
@@ -249,33 +200,10 @@ struct PairedDevice: Identifiable {
     refresh()
   }
 
-  var grouped: String { "\(code.prefix(4)) \(code.suffix(4))" }
   func close() { popover.performClose(nil) }
   func prompt(_ event: Int32, _ text: String, _ seconds: UInt32) -> Int32 {
     switch event {
-    case 0:
-      clearNotification()
-      toast.hide()
-      code = ""
-      locked = false
-      // The gate starts its deadline before dispatching to the main queue.
-      // A successful handshake clears early, just before accept supplies the name.
-      if until.timeIntervalSinceNow < 0.1 { close() }
-    case 1, 3:
-      guard allow else { return 0 }
-      clearNotification()
-      paired = ""
-      locked = event == 3
-      until = Date().addingTimeInterval(Double(seconds))
-      code = text
-      // Someone is streaming this screen, maybe in a game: no popover that
-      // could take focus or keys, just a small notice that leaves by itself.
-      // The code stays in the menu. It shows once per code opened (a knock
-      // while one is open shows nothing new).
-      if HostMenu.serving {
-        toast.show(locked ? T("Laminar pairing locked for 30 seconds") : Self.showsCode ? T("Laminar pairing code: \(grouped)") : AskCard.tooOld)
-      } else if item != nil && !locked && !NSMenu.menuBarVisible() && !popover.isShown { notify() } else { show() }
-    case 4: break // The host's ID is not part of the code card.
+    case 0: toast.hide()
     case 5:
       let known = Set(asks.map(\.id))
       guard allow || text == "[]" else { return 0 }
@@ -368,8 +296,7 @@ struct HostPopover: View {
       .onExitCommand { menu.close() }.onDisappear { removal = nil }
   }
   private var active: Bool {
-    menu.watching != nil || !menu.paired.isEmpty || !menu.news.isEmpty || !menu.asks.isEmpty || menu.state == .unreachable ||
-      (menu.allow && (menu.locked || !menu.code.isEmpty || !menu.words.isEmpty))
+    menu.watching != nil || !menu.paired.isEmpty || !menu.news.isEmpty || !menu.asks.isEmpty || menu.state == .unreachable
   }
   @ViewBuilder private var activity: some View {
     if !menu.news.isEmpty {
@@ -384,7 +311,7 @@ struct HostPopover: View {
     }
     session
   }
-  private var current: Bool { menu.watching != nil || !menu.paired.isEmpty || !menu.words.isEmpty || !menu.code.isEmpty }
+  private var current: Bool { menu.watching != nil || !menu.paired.isEmpty }
   @ViewBuilder private var session: some View {
     if !menu.paired.isEmpty {
       Text(T("Paired with \(menu.paired) ✓"))
@@ -397,23 +324,6 @@ struct HostPopover: View {
         Spacer()
         Button(T("Disconnect"), role: .destructive, action: menu.end).buttonStyle(.bordered).controlSize(.small)
       }
-    } else if !menu.words.isEmpty {
-      Text(T("Does the new device show the same words?")).foregroundStyle(.secondary)
-      Text(menu.words).fontWeight(.semibold)
-      HStack {
-        Button(T("Decline")) { menu.decide(false) }.buttonStyle(.bordered)
-        Button(T("Pair")) { menu.decide(true) }.buttonStyle(.borderedProminent)
-      }
-    } else if menu.locked {
-      TimelineView(.periodic(from: .now, by: 1)) { now in
-        let left = max(0, Int(menu.until.timeIntervalSince(now.date).rounded(.up)))
-        Text(T("Pairing locked. Try again in \(left) s.")).monospacedDigit()
-      }
-    } else if !menu.code.isEmpty && !HostMenu.showsCode {
-      Text(AskCard.tooOld).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    } else if !menu.code.isEmpty {
-      Text(menu.grouped).font(.system(size: 34, weight: .medium, design: .monospaced))
-      Expiry(until: menu.until, short: true)
     } else if menu.state == .unreachable { Text(T("Not reachable. Trying again…")) }
   }
   @ViewBuilder private var devices: some View {

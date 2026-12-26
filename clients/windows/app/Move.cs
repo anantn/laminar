@@ -31,6 +31,7 @@ public sealed class ShareSettings
     /// Listen on this network (Ethernet and Wi-Fi) too. On for a PC that shares
     /// for the first time (First). Settings that don't mention it mean no.
     public bool Lan { get; set; }
+    public bool Page { get; set; }
     public static ShareSettings First => new() { Lan = true };
     /// Also on networks Windows marks Public (a café, a hotel). Off unless chosen.
     public bool PublicNetworks { get; set; }
@@ -49,6 +50,7 @@ public sealed class ShareSettings
             return [
                 "--share", "--bind", Bind,
                 .. Lan ? new[] { PublicNetworks ? "--lan-public" : "--lan" } : [],
+                .. Page ? new[] { "--page", "0" } : [],
                 .. VirtualDisplay ? [] : new[] { "--primary" },
                 .. Control ? [] : new[] { "--view-only" },
                 .. Audio ? [] : new[] { "--no-audio" },
@@ -66,6 +68,7 @@ public sealed class ShareSettings
             Audio = !words.Contains("--no-audio"),
             VirtualDisplay = !words.Contains("--primary") && !words.Contains("--output"),
             Lan = words.Contains("--lan") || words.Contains("--lan-public"),
+            Page = words.Contains("--page"),
             PublicNetworks = words.Contains("--lan-public"),
         };
         var at = Array.IndexOf(words, "--bind");

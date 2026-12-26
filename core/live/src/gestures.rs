@@ -2,10 +2,8 @@
 use State::*;
 const HOLD: f64 = 0.37;
 // A second touch this soon after a tap drags. Duo logs show drags begun
-// 38-162 ms after the tap. Slower ones, begun 321-546 ms after it near the
-// tap, counted too until two separate taps were
-// taken as a drag: now near touches drag only within 0.35 s, and later ones
-// are ordinary touches (a hold still drags, a tap clicks).
+// 38-162 ms after the tap. To avoid taking two separate taps as a
+// drag, even nearby touches must start within 0.35 s.
 const TAP_DRAG: f64 = 0.2;
 const TAP_DRAG_NEAR: (f64, f64) = (0.35, 40.);
 #[repr(C)]
@@ -119,8 +117,7 @@ impl GestureState {
             Possible if !cancel => {
                 self.flush();
                 if self.count == 3 {
-                    // A quick tap shows or hides the keyboard;
-                    // held, it middle-clicks.
+                    // Tap to show or hide the keyboard. Hold for a middle click.
                     if t - self.began < HOLD {
                         self.emit(12, ZERO, 0)
                     } else {
