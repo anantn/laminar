@@ -158,6 +158,10 @@ main > section, .gallery { padding-block: var(--gap) }
 .gets li > svg { width: 29px; height: 28px; color: #dce7f6 }
 .gets .own > svg { color: var(--teal) }
 .gets li > div { min-width: 0 }
+/* Linux: one heading, then a line and a button for each package. */
+.gets .many { align-content: center }
+.gets .many > div { grid-column: 2/-1 }
+.gets .many > p { grid-column: 2; margin-top: 0 }
 .gets h3 { display: inline; font-size: 20px; line-height: 1.14; letter-spacing: -.032em }
 .role { margin-left: 12px; font-size: 14px; font-weight: 530; color: var(--teal) }
 .gets p { color: var(--dim); line-height: 1.45; margin-top: 5px; max-width: 37em; font-size: 14px }

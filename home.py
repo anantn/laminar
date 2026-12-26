@@ -64,12 +64,20 @@ def runs():
 
 
 def choice(key, name, icon, role, spec, link, label):
-    platform = "linux" if key in ("flatpak", "arch") else key
     mark = DOWNLOAD if link.startswith("{{file ") else ""
-    description = f"{name} {role.lower()}" if platform == "linux" else name
-    return (f'<li id="{key}" data-for="{platform}">{icon}<div><h3>{esc(name)}</h3>'
+    return (f'<li id="{key}" data-for="{key}">{icon}<div><h3>{esc(name)}</h3>'
             f'<span class="role">{role}</span><p>{spec}</p></div>'
-            f'<a class="choose" href="{link}" aria-label="{label} for {esc(description)}">{mark}{label}</a></li>')
+            f'<a class="choose" href="{link}" aria-label="{label} for {esc(name)}">{mark}{label}</a></li>')
+
+
+def linux():
+    """One host, with a package for each family. The Flatpak viewer stands at the Steam Deck."""
+    kinds = [("Ubuntu 24.04 or Debian 13 or newer · 64-bit Intel or AMD", "{{file linux}}", "Download .deb", "Ubuntu and Debian"),
+             ("Arch and Omarchy · 64-bit Intel or AMD<br>Install with <code>sudo pacman -U</code>. "
+              'Or, <a href="{{file archviewer}}">get the viewer</a>.', "{{file arch}}", "Download .pkg", "Arch and Omarchy")]
+    return (f'<li id="linux" class="many" data-for="linux">{icons.LINUX}<div><h3>Linux</h3><span class="role">Host</span></div>'
+            + "".join(f'<p>{spec}</p><a class="choose" href="{link}" aria-label="{label}, Linux host for {who}">{DOWNLOAD}{label}</a>'
+                      for spec, link, label, who in kinds) + "</li>")
 
 
 def gets():
@@ -84,13 +92,7 @@ def gets():
         choice("windows", "Windows", icons.WINDOWS, "Host and viewer",
                "Windows 11 · 64-bit Intel or AMD",
                "{{file windows}}", "Download .exe"),
-        choice("linux", "Linux", icons.LINUX, "Host", "Ubuntu 24.04 or Debian 13 or newer · 64-bit Intel or AMD",
-               "{{file linux}}", "Download .deb"),
-        choice("flatpak", "Linux", icons.LINUX, "Viewer", "Flatpak · 64-bit Intel or AMD", "{{file flatpak}}", "Get Flatpak"),
-        choice("arch", "Arch and Omarchy", icons.LINUX, "Host and viewer",
-               "64-bit Intel or AMD · Install with <code>sudo pacman -U</code><br>"
-               'Or, <a href="{{file archviewer}}">download the viewer</a>.',
-               "{{file arch}}", "Download host"),
+        linux(),
     ]
     viewers = [
         choice("android", "Android", icons.ANDROID, "Viewer",
@@ -103,7 +105,7 @@ def gets():
         choice("browser", "Browser", icons.BROWSER, "Viewer",
                "Use <a href='https://tailscale.com'>Tailscale</a> on both devices.",
                BROWSER, "Browser setup"),
-        choice("deck", "Steam Deck", icons.DECK, "Viewer", "Install the Flatpak in Desktop Mode.",
+        choice("deck", "Steam Deck", icons.DECK, "Viewer", "Install the Flatpak in Desktop Mode.<br>It’s also the viewer for other Linux computers.",
                "{{file flatpak}}", "Get Flatpak"),
     ]
     def group(title, rows):
