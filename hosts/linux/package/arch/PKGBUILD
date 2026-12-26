@@ -8,7 +8,7 @@ arch=(x86_64)
 url=https://github.com/anantn/laminar
 license=(Apache-2.0)
 _speech=transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz
-makedepends=(git cargo python cmake ninja pkgconf curl wayland libx11 libxext libxfixes libxtst libpulse libva libxkbcommon libpipewire systemd-libs sdl3 ffmpeg ffnvcodec-headers libxcb libdrm libglvnd)
+makedepends=(git cargo python cmake ninja pkgconf curl wayland libx11 libxext libxfixes libxtst libpulse libva libxkbcommon libpipewire libei systemd-libs sdl3 ffmpeg ffnvcodec-headers libxcb libdrm libglvnd)
 if [[ -n ${LAMINAR_RELEASE:-} ]]; then
   pkgbase=laminar-stream
   pkgname=(laminar-host laminar-viewer)
@@ -56,7 +56,7 @@ package_laminar-host-git() {
   provides=(laminar-host)
   conflicts=(laminar-host)
   depends=(glibc gcc-libs libx11 libxext libxfixes libxtst libxdamage libxres libpulse libva libglvnd
-    libxkbcommon libpipewire systemd-libs wayland vulkan-icd-loader hicolor-icon-theme
+    libxkbcommon libpipewire libei systemd-libs wayland vulkan-icd-loader hicolor-icon-theme
     bash coreutils gawk grep sed tar gzip util-linux systemd iproute2 curl xorg-xrandr libxcvt)
   optdepends=('nvidia-utils: encode on an NVIDIA card'
     'nvidia-settings: X11 on an NVIDIA card, to see pages that are flipped'

@@ -20,7 +20,7 @@ The core (`core/live/src/clip.rs`) owns all of it. A platform only watches its c
 | | Text | Images | Files | How |
 |---|---|---|---|---|
 | Linux host and viewer on X11 | both ways | both ways | both ways | `x11.rs`. A file manager that pastes gets addresses in `~/.cache/laminar`, so files are fetched there first. |
-| Linux host on Wayland | both ways | both ways | both ways | `wayland.rs` uses data control on Hyprland and KDE, and the Clipboard portal on GNOME. Tried with Chromium on all three, Nautilus on GNOME and Thunar on KDE. Files wait in the same folder as on X11. |
+| Linux host on Wayland | both ways | both ways | both ways | `wayland.rs` uses data control on Hyprland and KDE, and the Clipboard portal on GNOME. Tried with Chromium on all three, Nautilus on GNOME and Thunar on KDE. Files wait in the same folder as on X11. On all three desktops, text went both ways in three sessions on the same host process, from a separate display to the computer’s own screen and back. |
 | Linux viewer on Wayland | both ways | both ways | both ways | `wayland.rs` uses data control on Hyprland and KDE. On GNOME the viewer reads and sets the clipboard when its window has the keyboard. |
 | Windows host and viewer | both ways | both ways | both ways | `windows.rs`. An OLE object: Explorer reads the files straight from the session and shows its own progress. |
 | Mac host and viewer | both ways | both ways | both ways | `mac.rs`. Promises: fetched to a temporary folder when a program pastes. |

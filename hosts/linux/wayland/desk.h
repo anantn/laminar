@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 #include <wayland-client.h>
 #include "ext-image-capture-source-v1.h"
@@ -26,7 +27,10 @@ struct Desk {
     int x = 0, y = 0;         // in the desktop's own units, as are the next two
     int width = 0, height = 0;
     unsigned w = 0, h = 0;    // in dots
+    int transform = 0;
     int hz = 60000;           // thousandths
+    auto pixels() const { return transform & 1 ? std::pair{h, w} : std::pair{w, h}; }
+    auto geometry() const { return std::tuple{x, y, width, height, w, h, transform, hz}; }
     ~Output() {
       if (place) zxdg_output_v1_destroy(place);
       if (it) wl_output_destroy(it);
@@ -114,7 +118,7 @@ private:
       o->name = name;
       take(o->it, r, name, wl_output_interface, v, 4);
       static const wl_output_listener listen{
-          [](void *, wl_output *, int32_t, int32_t, int32_t, int32_t, int32_t, const char *, const char *, int32_t) {},
+          [](void *o, wl_output *, int32_t, int32_t, int32_t, int32_t, int32_t, const char *, const char *, int32_t t) { static_cast<Output *>(o)->transform = t; },
           [](void *o, wl_output *, uint32_t flags, int32_t w, int32_t h, int32_t hz) {
             if (flags & WL_OUTPUT_MODE_CURRENT) static_cast<Output *>(o)->w = w, static_cast<Output *>(o)->h = h, static_cast<Output *>(o)->hz = hz;
           },

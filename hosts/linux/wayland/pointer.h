@@ -7,6 +7,12 @@
 // What the viewer hears of the pointer, whichever way the desktop shows it.
 struct Teller {
   int logged = -1;
+  bool hidden = false;
+  template<class H> void check(Live *live, H &hand, bool here, int x, int y) {
+    hand.hold.observe(here && hidden, x, y, hand.width, hand.height);
+    if (logged > 0 && (logged == 2) != hand.hold.locked)
+      picture(live, {}, 0, 0, 0, 0, hand.w, hand.h, hand.hold.locked);
+  }
   // The place in dots of the picture. Not while it is on another monitor.
   static void place(Live *live, bool here, double x, double y, unsigned width, unsigned height) {
     if (!here || x < 0 || y < 0 || x >= width || y >= height) live_pointer(live, -1, -1);
@@ -31,6 +37,7 @@ struct Teller {
     }
     bool clear = std::none_of(bgra.begin(), bgra.end(), [](uint32_t p) { return p >> 24; });
     Sprite s{w, h, unsigned(std::clamp(hotX, 0, std::max(1, int(w)) - 1)), unsigned(std::clamp(hotY, 0, std::max(1, int(h)) - 1)), width, height};
+    hidden = clear;
     lock &= clear;
     if (clear) s.width = s.height = lock ? 1 : 2, s.hot_x = s.hot_y = 0, bgra.assign(s.width * s.height, 0);
     if (live_sprite(live, &s, reinterpret_cast<uint8_t *>(bgra.data())) < 0) return;
