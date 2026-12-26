@@ -35,9 +35,9 @@ h3 { font-weight: 640; line-height: 1.2 }
 main > section, .gallery, .foot, .credit { padding-inline: var(--pad) }
 main > section, .gallery { padding-block: var(--gap) }
 .foot li a { display: inline-flex; align-items: center; min-height: 44px }
-.feature a, dialog p a { padding-block: 12px; margin-block: -12px }
+.feature a { padding-block: 12px; margin-block: -12px }
 .runs a:hover, .foot a:hover, .credit a:hover,
-.gallery a, .get p a, dialog p a { color: var(--teal) }
+.gallery a, .get p a { color: var(--teal) }
 
 /* Hero */
 .hero {
@@ -185,34 +185,6 @@ main > section, .gallery { padding-block: var(--gap) }
 .credit h2 { font-size: 17px; letter-spacing: normal; color: #c9d3e6; margin-bottom: 10px }
 .credit p { margin-top: 8px; max-width: 82em }
 
-/* TestFlight */
-dialog {
-  position: fixed; inset: 0; z-index: 30;
-  margin: auto; padding: clamp(24px, 4vw, 44px);
-  width: min(570px, 100% - 32px); max-width: none;
-  max-height: calc(100dvh - 32px); overflow: auto; overscroll-behavior: contain;
-  background: #111a28; color: var(--ink); border: 1px solid #36465a;
-  border-radius: 24px; box-shadow: 0 30px 100px #0005;
-}
-dialog::backdrop { background: #02060dd6; backdrop-filter: blur(6px) }
-dialog:target:not(.enhanced) { display: block; box-shadow: 0 0 0 100vmax #02060dd6 }
-dialog:not(.enhanced) button.close { display: none }
-.close { border: 0; padding: 0; background: transparent; cursor: pointer; display: grid; place-items: center; width: 44px; height: 44px; position: absolute; top: 10px; right: 10px; font: 30px/1 system-ui; text-decoration: none; border-radius: 50% }
-.close:hover { background: #1d3140; color: var(--teal) }
-dialog h2 { font-size: clamp(28px, 4vw, 38px); letter-spacing: -.035em; line-height: 1.09; padding-right: 24px }
-dialog p { margin-top: 18px }
-dialog .small { font-size: 16px; color: var(--dim); margin-top: 12px }
-.off { position: absolute; left: -9999px }
-.join { margin: 26px 0 }
-.join label { display: block; margin-bottom: 8px; font-size: 16px; font-weight: 600 }
-.join .row { display: flex; flex-wrap: wrap; gap: 10px }
-.join input[type=email] { flex: 1 1 236px; min-width: 0; background: #080d16; border: 1px solid #57667c; border-radius: 12px; padding: 11px 16px }
-.join .button { flex: auto; border: 0; padding: 12px 20px; font-size: 18px; cursor: pointer }
-.join .button:disabled { cursor: default; opacity: .6 }
-.join .said { font-size: 16px; font-weight: 550; color: var(--teal); overflow-wrap: anywhere }
-dialog p a { color: var(--teal) }
-.join.sent label, .join.sent .row, .join .said:empty { display: none }
-
 @media (max-width: 1120px) {
   .runs { font-size: 15px; justify-content: center; gap: 0 25px }
 }
@@ -238,7 +210,6 @@ dialog p a { color: var(--teal) }
   .feature .head { margin-top: 20px }
   .get .head { grid-template-columns: 1fr; gap: 13px }
   .gets li { grid-template-columns: 30px 1fr auto }
-  .join input[type=email] { flex: 1 1 100% }
 }
 @media (max-width: 680px) {
   .hero {

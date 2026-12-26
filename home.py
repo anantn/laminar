@@ -43,6 +43,7 @@ def main_button():
     return f'<a class="button" id="main" href="{REPO}">{CAT}Get it on GitHub</a>' if site.WHEN == "now" else '<a class="button" id="main" href="#start">Download Laminar</a><a class="other" href="#start">All platforms</a>'
 
 
+TESTFLIGHT = "https://testflight.apple.com/join/gZu9yyCe"
 ANDROID_TEST = "https://groups.google.com/g/laminar-testers/about"
 ANDROID_APP = "https://play.google.com/apps/testing/com.dreambard.laminar"  # opens only for members of the group
 DOWNLOAD = ('<svg class="dl" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" '
@@ -52,10 +53,10 @@ DOWNLOAD = ('<svg class="dl" viewBox="0 0 20 20" width="18" height="18" aria-hid
 
 def runs():
     """Link the platform marks to the right download or setup instructions."""
-    targets = ["#mac", "#windows", "#linux", BROWSER, "#deck", "#testflight", "#android"]
+    targets = ["#mac", "#windows", "#linux", BROWSER, "#deck", TESTFLIGHT, "#android"]
     if site.WHEN == "now":
-        targets = ["#start", "#start", "#start", BROWSER, "#start", "#testflight", ANDROID_TEST]
-    notes = {"#testflight": "Join the TestFlight waitlist", ANDROID_TEST: "Join the open beta", "#android": "Join the open beta"}
+        targets = ["#start", "#start", "#start", BROWSER, "#start", TESTFLIGHT, ANDROID_TEST]
+    notes = {TESTFLIGHT: "Join the open beta", ANDROID_TEST: "Join the open beta", "#android": "Join the open beta"}
     links = []
     for (name, icon), href in zip(icons.RUNS, targets, strict=True):
         note = f"<small>{notes[href]}</small>" if href in notes else ""
@@ -82,10 +83,11 @@ def linux():
 
 
 def gets():
-    """Keep TestFlight available even before the desktop downloads go live."""
+    """The downloads. TestFlight stands there even without the ones for computers."""
     ios = choice("ios", "iPhone, iPad, and Apple TV", icons.APPLE, "Viewer",
-                 f'Coming soon to TestFlight.<br>Or, <a href="{APPLE_BUILD}">build it yourself</a> today.',
-                 "#testflight", "Join the TestFlight waitlist")
+                 f'iOS, iPadOS, or tvOS 27<br>Open beta, anyone can join.<br>For Apple TV, join on your iPhone or iPad first.<br>Or, <a href="{APPLE_BUILD}">build it yourself</a>.',
+                 TESTFLIGHT, "Get it on TestFlight")
+    ios = ios.replace("<h3>", '<h3 id="testflight">', 1)  # an old address of this entry
     if site.WHEN == "now":
         return f'<ul class="gets">{ios}</ul>'
     computers = [

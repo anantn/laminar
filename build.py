@@ -190,7 +190,7 @@ def site(out):
         f.write_text(document(p) if p.slug != "index" else home.page())
     # Preserve incoming bookmarks, including old /install/#... deep links.
     for path, target, title in (("install", "start", "Install Laminar"),
-                                ("testflight", "testflight", "Join the TestFlight waitlist")):
+                                ("testflight", "ios", "Get Laminar on TestFlight")):
         (out / path).mkdir()
         (out / path / "index.html").write_text(f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
