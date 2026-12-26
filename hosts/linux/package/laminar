@@ -86,6 +86,8 @@ case ${1:-} in
       [ -e "/sys/class/net/$name/device" ] && [ ! -e "/sys/class/net/$name/bridge" ] || continue
       case $ip in (10.* | 192.168.* | 172.1[6-9].* | 172.2?.* | 172.3[01].*) echo "${ip%/*}" ;; esac; done; } | sed '/^$/d; s/^/  /' | sort -u)
     echo "${all:-  (none found. Put one into ~/.config/laminar.conf, such as LAMINAR_ADDRESS=192.168.1.20, and run laminar again)}"
+    # Omarchy's firewall is on from the start and lets nothing in.
+    ! systemctl is-active --quiet ufw || echo "The firewall ufw is on. If your device can't connect: sudo ufw allow 8789/tcp"
     while printf "Then type the four digits it shows here (or press Return to finish): " && read -r code && [ -n "$code" ]; do
       if "$here/laminar-host" --pair "$code"; then echo "It's in."; break; fi
     done

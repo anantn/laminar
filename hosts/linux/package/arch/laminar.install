@@ -1,4 +1,7 @@
 post_install() {
+  # Until these are loaded, their devices don't exist for udev, and the rules that open them for controllers
+  # would count only after a restart. pacman has udev look again right after this.
+  modprobe -qa uinput uhid || true
   echo "Run laminar in a terminal on the desktop you want to share."
 }
 

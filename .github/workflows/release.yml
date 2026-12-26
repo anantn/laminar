@@ -48,6 +48,10 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: page, path: clients/web/web/laminar.wasm, if-no-files-found: error }
 
+  arch:
+    needs: page
+    uses: ./.github/workflows/arch.yml
+
   linux-host:
     needs: page
     runs-on: ubuntu-24.04
@@ -121,7 +125,7 @@ jobs:
         with: { name: download-windows, path: out/up/, if-no-files-found: error }
 
   draft:
-    needs: [linux-host, flatpak, windows]
+    needs: [linux-host, arch, flatpak, windows]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

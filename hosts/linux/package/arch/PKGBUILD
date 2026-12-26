@@ -1,5 +1,5 @@
 # Maintainer: The Laminar authors <hello@laminardesktop.org>
-# The hosts for X11 and Wayland, and the viewer, from the newest commit. `makepkg -si` in this folder builds and installs them.
+# makepkg -si takes the newest commit. For a release, LAMINAR_RELEASE names the checkout with the page for browsers.
 pkgbase=laminar-stream-git
 pkgname=(laminar-host-git laminar-viewer-git)
 pkgver=0.12.r0.g0000000
@@ -8,21 +8,34 @@ arch=(x86_64)
 url=https://github.com/anantn/laminar
 license=(Apache-2.0)
 _speech=transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz
-makedepends=(git cargo python cmake ninja pkgconf wayland libx11 libxext libxfixes libxtst libpulse libva libxkbcommon libpipewire systemd-libs sdl3 ffmpeg ffnvcodec-headers libxcb libdrm libglvnd)
-source=("laminar::git+$url.git" "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/$_speech")
+makedepends=(git cargo python cmake ninja pkgconf curl wayland libx11 libxext libxfixes libxtst libpulse libva libxkbcommon libpipewire systemd-libs sdl3 ffmpeg ffnvcodec-headers libxcb libdrm libglvnd)
+if [[ -n ${LAMINAR_RELEASE:-} ]]; then
+  pkgbase=laminar-stream
+  pkgname=(laminar-host laminar-viewer)
+  pkgver=$(bash "$LAMINAR_RELEASE/tools/version.sh")
+  _commit=$(git -C "$LAMINAR_RELEASE" rev-parse HEAD)
+  _repo="file://$LAMINAR_RELEASE#commit=$_commit"
+else
+  _repo=$url.git
+  pkgver() {
+    cd laminar
+    printf '%s.r%s.g%s' "$(bash tools/version.sh)" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  }
+fi
+source=("laminar::git+$_repo" "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/$_speech")
 noextract=("$_speech")
 sha256sums=(SKIP 6c5825c73f98f7413c66450fabb31e9c3213434f9491356aa78e09ea8964da6d)
-# With rustup, rust-toolchain.toml picks the version that everything is tested with.
 # Link-time optimisation of the C parts would leave nothing that Rust's linker can read.
 options=(!lto !debug)
 
-pkgver() {
-  cd laminar
-  printf '%s.r%s.g%s' "$(bash tools/version.sh)" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
-}
-
 prepare() {
   cd laminar
+  if [[ -n ${LAMINAR_RELEASE:-} ]]; then
+    # The clone has the commit for core/engine/build.rs, but not the untracked page.
+    [[ $(git rev-parse HEAD) == "$_commit" && $(bash tools/version.sh) == "$pkgver" ]]
+    cp "$LAMINAR_RELEASE/clients/web/web/laminar.wasm" clients/web/web/
+    test -s clients/web/web/laminar.wasm
+  fi
   cargo fetch --locked
 }
 
@@ -31,31 +44,53 @@ build() {
   bash hosts/linux/build.sh
   bash hosts/linux/wayland/build.sh
   cargo build --locked --release -p laminar-desktop
+  python3 tools/notices.py "$srcdir/THIRD-PARTY.txt" x86_64-unknown-linux-gnu
+}
+
+_licenses() {
+  install -Dm644 LICENSE "$srcdir/THIRD-PARTY.txt" -t "$pkgdir/usr/share/licenses/$pkgname"
 }
 
 package_laminar-host-git() {
   pkgdesc="Share this computer's screen with your own devices, for work and for games (X11 and Wayland)"
-  depends=(libx11 libxext libxfixes libxtst libpulse libxkbcommon libpipewire systemd-libs wayland gcc-libs curl)
+  provides=(laminar-host)
+  conflicts=(laminar-host)
+  depends=(glibc gcc-libs libx11 libxext libxfixes libxtst libxdamage libxres libpulse libva libglvnd
+    libxkbcommon libpipewire systemd-libs wayland vulkan-icd-loader hicolor-icon-theme
+    bash coreutils gawk grep sed tar gzip util-linux systemd iproute2 curl xorg-xrandr libxcvt)
   optdepends=('nvidia-utils: encode on an NVIDIA card'
     'nvidia-settings: X11 on an NVIDIA card, to see pages that are flipped'
-    'libva-mesa-driver: encode on an AMD card' 'intel-media-driver: encode on an Intel card' 'openh264: encode on the processor'
-    'xorg-xrandr: the size of the screen under X11' 'libxcvt: sizes the screen has no mode for'
-    'xdg-desktop-portal: capture on GNOME, KDE and others' 'tailscale: from anywhere')
+    'mesa: encode on an AMD card' 'intel-media-driver: encode on an Intel card' 'openh264: encode on the processor'
+    'xdg-desktop-portal: share through the desktop portal' 'xdg-desktop-portal-gnome: share on GNOME'
+    'xdg-desktop-portal-kde: share on KDE' 'pipewire: receive the screen from the portal' 'tailscale: from anywhere')
   install=laminar.install
   cd laminar
-  LAMINAR_SPEECH=$srcdir bash hosts/linux/package/files.sh "$pkgdir"
-  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
-  python3 tools/notices.py "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY.txt" x86_64-unknown-linux-gnu
+  UPDATES=${LAMINAR_RELEASE:+1} LAMINAR_SPEECH=$srcdir bash hosts/linux/package/files.sh "$pkgdir"
+  _licenses
 }
 
 package_laminar-viewer-git() {
   pkgdesc="See and use your computers from here, for work and for games"
-  depends=(sdl3 ffmpeg libxcb libx11 gcc-libs hicolor-icon-theme)
-  optdepends=('libva-mesa-driver: decode on an AMD card' 'intel-media-driver: decode on an Intel card' 'nvidia-utils: decode on an NVIDIA card')
+  provides=(laminar-viewer)
+  conflicts=(laminar-viewer)
+  depends=(glibc gcc-libs 'sdl3>=3.4' libavcodec.so libavutil.so libswscale.so libxcb libx11 wayland libglvnd libva hicolor-icon-theme)
+  optdepends=('mesa: decode on an AMD card' 'intel-media-driver: decode on an Intel card' 'nvidia-utils: decode on an NVIDIA card'
+    'xdg-utils: open the keyboard on a Steam Deck')
   cd laminar
   install -Dm755 target/release/laminar-desktop "$pkgdir/usr/bin/laminar-viewer"
   sed 's/^Exec=.*/Exec=laminar-viewer/' clients/deck/flatpak/com.dreambard.laminar.desktop | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/com.dreambard.laminar.desktop"
   install -Dm644 clients/deck/flatpak/icon-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/com.dreambard.laminar.png"
-  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
-  python3 tools/notices.py "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY.txt" x86_64-unknown-linux-gnu
+  _licenses
+}
+
+package_laminar-host() {
+  package_laminar-host-git
+  provides=(laminar-host-git)
+  conflicts=(laminar-host-git)
+}
+
+package_laminar-viewer() {
+  package_laminar-viewer-git
+  provides=(laminar-viewer-git)
+  conflicts=(laminar-viewer-git)
 }
