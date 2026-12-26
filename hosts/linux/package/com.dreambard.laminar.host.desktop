@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Laminar
+Name=Share this computer with Laminar
 Comment=Share this computer's screen with your own devices
 Exec=/usr/bin/laminar
 Icon=com.dreambard.laminar.host

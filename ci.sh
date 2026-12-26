@@ -28,6 +28,7 @@ if part scripts; then
   tools/header.sh --check
   python3 tools/lines.py
   tools/python-tests.sh
+  python3 tests/conform/linux_package.py
   if [[ $(uname -s) == Linux ]]; then
     g++ -std=c++20 -pthread tests/conform/linux_renew.cpp -o target/ci/linux-renew
     target/ci/linux-renew

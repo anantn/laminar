@@ -79,6 +79,12 @@ ready() {
 }
 case ${1:-} in
   ""|ask)
+    if [ "$#" = 0 ] && [ -t 0 ] && [ -t 1 ] && ! systemctl --user is-enabled --quiet laminar.service; then
+      echo "To open another computer, run laminar-viewer."
+      printf "Share this computer's screen with your own devices, now and after every sign-in? [Y/n] "
+      read -r answer || exit 0
+      case $answer in ""|[Yy]|[Yy][Ee][Ss]) ;; *) exit 0 ;; esac
+    fi
     if [ "$1" = ask ]; then
       [ -n "$WAYLAND_DISPLAY" ] || { echo "Run this on the Wayland desktop you want to share." >&2; exit 1; }
       "$here/laminar-wayland" --ask || exit

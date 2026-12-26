@@ -8,16 +8,29 @@ It shares the desktop you are signed in to, or a private one on a computer witho
 | `wayland` | [the Wayland host](#wayland-a-first-version), `laminar-wayland`. A `$DISPLAY` is set there too, but behind it are only older programs, not your desktop |
 | `tty`, or nothing | [a private desktop](#a-computer-without-a-screen) for the X11 host |
 
-## Arch and Omarchy
+## Install Laminar
 
-From 0.13 on, [each release](https://github.com/anantn/laminar/releases/latest) has a package for the host and one for the viewer. In the folder with the download, run the line for each one you want:
+From 0.14 on, [each release](https://github.com/anantn/laminar/releases/latest) has one package for the host and viewer together on each system. Installing it leaves sharing off if it was off. If you only want to view, you can also use the [Flatpak](https://laminardesktop.org/flatpak/Laminar.flatpakref). It stays viewer only and keeps its own pairings.
+
+### Ubuntu 24.04, Debian 13 and newer
+
+In the folder with the download, run:
 
 ```sh
-sudo pacman -U ./laminar-host-*-x86_64.pkg.tar.zst
-sudo pacman -U ./laminar-viewer-*-x86_64.pkg.tar.zst
+sudo apt install ./laminar-desktop_*_amd64.deb
 ```
 
-Run `laminar` in a terminal on the desktop you want to share, or `laminar-viewer` to open another computer. On Hyprland the host shares directly. On GNOME and KDE it asks through the desktop portal. If no graphics card can encode, install `openh264`.
+This takes the place of the old `laminar-host` package. Your pairings and sharing settings stay.
+
+### Arch and Omarchy
+
+```sh
+sudo pacman -U ./laminar-desktop-*-x86_64.pkg.tar.zst
+```
+
+Answer `y` when asked to remove `laminar-host` or `laminar-viewer`, also for the names ending in `-git`. The new package takes their place and keeps your pairings and sharing settings.
+
+To build from the newest commit, run `makepkg -si` in [`package/arch`](package/arch). It installs `laminar-desktop-git` in place of the download. If no graphics card can encode, install `openh264`.
 
 Omarchy's firewall lets nothing in until you allow it. This opens the port that your devices connect to:
 
@@ -25,7 +38,15 @@ Omarchy's firewall lets nothing in until you allow it. This opens the port that 
 sudo ufw allow 8789/tcp
 ```
 
-To build both from the newest commit, run `makepkg -si` in [`package/arch`](package/arch). These packages have `-git` at the end of their names and take the place of the downloads.
+### Open another computer or share this one
+
+Open **Laminar** or run `laminar-viewer` to use another computer. To share this one, choose **Share this computer with Laminar** or run `laminar` in a terminal on its desktop. Say yes to share now and after every sign-in. On Hyprland the host shares directly. On GNOME and KDE it asks through the desktop portal.
+
+`laminar` lists this computer's addresses and takes the four digits of a new device. It uses Tailscale's address too if Tailscale runs. The package lets the person at the computer make the controllers that a viewer sends. `laminar --help` has the rest.
+
+After an update, a computer already sharing on 0.12 or newer changes over by itself when no device is connected and no program started through Laminar is still running. Coming from 0.10 or 0.11, run `laminar` once more or sign in again.
+
+Settings go into `~/.config/laminar.conf`, one a line. On a computer without a card that encodes, such as a virtual machine, write `LAMINAR_NO_HARDWARE=1` there. In a container write `LAMINAR_ADDRESS=` with the address that other devices reach it by. Programs opened with “Start in” stay open after `laminar off`. After that and removing the package, the pairings are still in `~/.laminar`.
 
 ## Build it
 
@@ -45,9 +66,15 @@ Then one of these, for what encodes the picture:
 - an Intel or AMD card: its VA-API driver, see below;
 - none: `sudo apt install libopenh264-7` on Ubuntu 24.04, `libopenh264-8` on Debian 13.
 
-## As a package
+## Build the .deb
 
-`bash hosts/linux/package/deb.sh` makes a package for Ubuntu 24.04, Debian 13 and newer out of both hosts, X11 and Wayland. Build it on Ubuntu 24.04, after both build scripts. Install it with `sudo apt install ./out/linux/laminar-host_*.deb`, and run `laminar` in a terminal on the desktop you want to share. That picks the host for this desktop, shares now and after every sign-in, lists this computer's addresses and takes the four digits of a new device. `laminar --help` has the rest. After installing a newer package, the old version keeps sharing while a device is connected or a program that was started through Laminar still runs. After that it changes to the new one by itself. Coming from 0.10 or 0.11, run `laminar` once more or sign in again. Settings go into `~/.config/laminar.conf`, one a line: on a computer without a card that encodes, such as a virtual machine, write `LAMINAR_NO_HARDWARE=1` there, and in a container `LAMINAR_ADDRESS=` with the address that other devices reach it by. Programs opened with “Start in” stay open after `laminar off`. After that and removing the package, the pairings are still in `~/.laminar`. It uses Tailscale's address too if Tailscale runs. The package also lets the person at the computer make the controllers that a viewer sends.
+On Ubuntu 24.04, build the X11 host above and the [Wayland host](#wayland-a-first-version) below first. With Docker and `dpkg-dev` installed, run:
+
+```sh
+bash clients/deck/build.sh
+bash hosts/linux/package/deb.sh
+sudo apt install ./out/linux/laminar-desktop_*.deb
+```
 
 The page for browsers is in a package only if `bash clients/web/build.sh` ran before the host was built (what that needs is in [the main guide](../../docs/build.md)).
 

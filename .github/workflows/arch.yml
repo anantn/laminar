@@ -1,4 +1,4 @@
-name: Arch packages
+name: Arch package
 on:
   workflow_call:
   pull_request:
