@@ -67,6 +67,21 @@ import SwiftUI
   static func expect(_ what: String, _ ok: Bool) { if !ok { failed += 1 }; say("\(ok ? "passed" : "FAILED"): \(what)") }
   static var bars: NSApplication.PresentationOptions { NSApp.presentationOptions.intersection([.hideMenuBar, .autoHideMenuBar, .hideDock, .autoHideDock]) }
   static var takesShortcuts: Bool { NSApp.presentationOptions.contains(.disableProcessSwitching) }
+  /// Over the whole display at once, and never back in its old corner. macOS moves
+  /// it there as the Dock and the menu bar go away.
+  static func jump() async {
+    saved = Computer(id: "a", address: "a", name: "Workshop", pinID: "a", fullScreenStyle: FullScreenStyle.borderless.saved)
+    connect(); await check("a window first", full: false)
+    for n in 1...3 {
+      toggle(); let began = Date(); var wrong = Set<String>()
+      while Date().timeIntervalSince(began) < 1.5 {
+        if let w = window, let screen = w.screen, w.frame != screen.frame { wrong.insert("\(w.frame)") }
+        try? await Task.sleep(for: .milliseconds(4))
+      }
+      expect("in one step \(n)\(wrong.isEmpty ? "" : ", but it was at \(wrong.sorted())")", wrong.isEmpty)
+      toggle(); await wait(1.5)
+    }
+  }
   static func kinds() async {
     saved = Computer(id: "a", address: "a", name: "Workshop", pinID: "a", fullScreen: true, fullScreenStyle: initial.saved)
     connect(); link.controlling = true
@@ -318,6 +333,7 @@ import SwiftUI
       expect("kept the style after quitting", kind == initial)
       connect(); await check("the app started anew", full: true); finish()
     case "computers": await computers()
+    case "jump": await jump()
     case "displays": await displays()
     case "keys": await keys()
     case "changes": await changes()

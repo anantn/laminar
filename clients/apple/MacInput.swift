@@ -989,6 +989,8 @@ extension NSWindow {
   private static var watching = false
 
   private weak var window: NSWindow?
+  /// The display it lies over.
+  private var covered = NSRect.zero
   private let before: (style: NSWindow.StyleMask, frame: NSRect, shadow: Bool, colour: NSColor?)
 
   static func link(_ window: NSWindow?) -> Link? { window.flatMap { links.object(forKey: $0) } }
@@ -1115,7 +1117,8 @@ extension NSWindow {
   }
   private func cover(_ screen: NSScreen) {
     guard let window else { return }
-    restyle(window, .borderless, screen.frame)
+    covered = screen.frame
+    restyle(window, .borderless, covered)
     window.hasShadow = false
     window.backgroundColor = .black
     tell(window)
@@ -1257,6 +1260,13 @@ extension NSWindow {
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated { bars() }
     }
+    // As the Dock and the menu bar go away, macOS moves the window back to its
+    // old corner. Here nothing of that is drawn yet.
+    on(NSWindow.didMoveNotification) { w in
+      if let w, let panel = all[ObjectIdentifier(w)], panel.window === w, w.screen?.frame == panel.covered, w.frame != panel.covered {
+        w.setFrame(panel.covered, display: true)
+      }
+    }
     on(NSWindow.didChangeScreenNotification) { _ in settle() }
     on(NSApplication.didChangeScreenParametersNotification) { _ in settle() }
   }
@@ -1271,6 +1281,7 @@ extension NSWindow {
   private static func follow() {
     for (_, panel) in all {
       guard let window = panel.window, let screen = window.screen ?? NSScreen.main else { continue }
+      panel.covered = screen.frame
       if window.frame != screen.frame { window.setFrame(screen.frame, display: true) }
       panel.tell(window)
     }
