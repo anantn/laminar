@@ -24,6 +24,7 @@ struct Portal {
   uint32_t node = 0; // where absolute motion lands
   bool over = false;          // the person or the desktop ended it
   bool refused = false;       // the person said no
+  bool shared = false;        // another viewer window uses this connection
   unsigned asked = 0;
 
   struct Option { const char *key; char type; uint32_t n; std::string s; };

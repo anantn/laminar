@@ -466,11 +466,16 @@ fn find(l: &Launcher) -> Option<PathBuf> {
 /// In a session of its own, and without the host's sockets and devices.
 #[cfg(not(any(windows, target_os = "macos")))]
 fn start(path: PathBuf, args: &[&str]) -> bool {
+    command(path, args).status().is_ok_and(|s| s.success())
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+fn command(path: PathBuf, args: &[&str]) -> std::process::Command {
     use std::process::Stdio;
     let mut c = std::process::Command::new("setsid");
     c.arg("--fork").arg(path).args(args);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     c.env_remove("PULSE_SOURCE"); // the host's sound to send, no game's microphone
+    c.env_remove("LAMINAR_WAYLAND_BESIDE");
     #[cfg(target_os = "linux")]
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut c, || {
@@ -478,7 +483,13 @@ fn start(path: PathBuf, args: &[&str]) -> bool {
             Ok(())
         });
     }
-    c.status().is_ok_and(|s| s.success())
+    c
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn programs_do_not_inherit_the_wayland_portal() {
+    let cmd = command("game".into(), &[]);
+    assert!(cmd.get_envs().any(|(key, value)| key == "LAMINAR_WAYLAND_BESIDE" && value.is_none()));
 }
 /// Whether a process has such a command line. One that has ended has none.
 #[cfg(not(any(windows, target_os = "macos")))]

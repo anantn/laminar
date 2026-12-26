@@ -11,7 +11,7 @@ static const char *beside = nullptr;
 struct Screens : Return, Layout {
   StartIn *apps = nullptr;
   const bool portal;
-  bool reopen = false;
+  bool reopen = false, granted = false;
   bool direct = false, managed = false, failed = false, safe = false;
   std::unique_ptr<Portal> own, extra;
   std::vector<Monitors::One> all;
@@ -22,7 +22,48 @@ struct Screens : Return, Layout {
   static inline std::string preferred, held;
   static inline std::vector<std::string> allowed;
   explicit Screens(bool portal, const std::string &want) : portal(portal) { preferred = beside ? beside : want; }
-  ~Screens() { stay(); back(); }
+  ~Screens() { stay(); if (!waiting()) back(); }
+  bool waiting() const { return !focus.empty() && Rules::inactive(); }
+
+  // The host and both helpers may have been killed together. Give a
+  // surviving helper time to finish before reading the rules ourselves.
+  static bool recover() {
+    Desk desk;
+    if (!desk.d) return false;
+    auto start = std::chrono::steady_clock::now();
+    bool reloaded = false;
+    std::vector<std::string> old;
+    for (;;) {
+      bool monitor = false, active = false;
+      old.clear();
+      for (auto &o : desk.outputs) {
+        auto &id = o->id;
+        if (id.empty() || id == "FALLBACK") continue;
+        if (!id.starts_with("LAMINAR-") || id.size() == 8 || id.find_first_not_of("0123456789", 8) != id.npos) {
+          monitor = true;
+          continue;
+        }
+        auto pid = strtol(id.c_str() + 8, nullptr, 10);
+        if (pid != getpid() && Programs::program(pid).ends_with("/laminar-wayland")) active = true;
+        else old.push_back(id);
+      }
+      if (old.empty() && (monitor || active)) return true;
+      if (!old.empty() && Rules::inactive()) {
+        if (!desk.turn(250)) return false;
+        start = std::chrono::steady_clock::now();
+        continue;
+      }
+      auto elapsed = std::chrono::steady_clock::now() - start;
+      if (!reloaded && elapsed >= std::chrono::milliseconds(1500)) {
+        Desktop::request("reload");
+        reloaded = true;
+      }
+      if (reloaded && monitor)
+        for (auto &id : old) Desktop::request("output remove " + id);
+      if (elapsed > std::chrono::seconds(3) || !desk.turn(100)) break;
+    }
+    return old.empty(); // no monitor at all: physical() waits for one, as always
+  }
 
   static std::vector<Monitors::One> now(const Desk &desk) {
     std::vector<Monitors::One> found;
@@ -46,11 +87,20 @@ struct Screens : Return, Layout {
   }
   void depart() {
     if (timer.joinable()) return; // the next viewer left before admission
-    if (until <= std::chrono::steady_clock::now()) {
+    auto done = [this] {
       back();
       // Closing the clipboard session hands the last copy to Mutter.
       if (own && (reopen || (own->clip && !Portal::asks))) own.reset();
-    } else if (extra || !display.empty()) backLater([this] { back(); });
+    };
+    if (until <= std::chrono::steady_clock::now() && !waiting()) done();
+    else if (own && own->shared) {
+      // While live_open waits, the other window still sends its input here.
+      timer = std::jthread([this, done](std::stop_token stop) {
+        while (!stop.stop_requested() && std::chrono::steady_clock::now() < until && own->turn())
+          sd_bus_wait(own->bus, 10'000);
+        if (!stop.stop_requested()) done();
+      });
+    } else if (extra || !display.empty() || (own && own->clip)) backLater(done, focus.empty() ? nullptr : Rules::inactive);
   }
   bool physical(Live *live) {
     auto previous = std::move(desk);
@@ -96,12 +146,17 @@ struct Screens : Return, Layout {
 #ifndef HAVE_LIBEI
     if (!direct) return 2;
 #endif
-    if (direct ? !hypr() || workspace() <= 0 : !own->displayGranted()) return 2;
+    // Only the timer may use or close the portal until stay() joins it.
+    if (!direct && !timer.joinable()) granted = own->displayGranted();
+    if (direct ? !desk->management || !hypr() || workspace() <= 0 : !granted) return 2;
     if (!direct && !gnome()) return 3;
     return before.size() == 1 && all.size() == 1 ? 7 : 3;
   }
   void back() {
     if (apps) apps->back(true);
+    // On lock or a crash Mutter removes the viewer's screen itself.
+    // Applying the old layout then can crash GNOME Shell (Mutter 51.2).
+    if (extra && restore.to >= 0 && extra->turn()) write(restore.to, "+", 1);
     if (!restore.now()) fprintf(stderr, "Could not restore the monitors\n");
     if (!remove.now()) fprintf(stderr, "Could not remove the display\n");
     extra.reset();
@@ -111,7 +166,8 @@ struct Screens : Return, Layout {
     held.clear();
   }
   bool make(const Settings &s, int hz) {
-    if (restore.pid > 0 || extra || (s.phone_session == 2 && !display.empty())) back();
+    bool only = s.phone_session == 2;
+    if (extra || (!display.empty() && only != !focus.empty())) back();
     {
       std::lock_guard lock(mutex);
       held = Monitors::text(all);
@@ -123,26 +179,26 @@ struct Screens : Return, Layout {
       return extra->open(managed, false, true);
     }
     if (display.empty()) {
+      if (only && Rules::inactive()) return false;
       display = "LAMINAR-" + std::to_string(getpid());
       std::string undo = "/usr/bin/hyprctl output remove " + display + " >/dev/null";
-      if (s.phone_session == 2) {
+      if (only) {
         auto id = workspace();
         if (id <= 0) return false;
         focus = "/usr/bin/hyprctl dispatch 'hl.dsp.focus({workspace=\"" + std::to_string(id) + "\"})' >/dev/null";
-        undo += "; " + focus;
+        // This shell outlives both the host and the display helper.
+        undo = "if ! /usr/bin/hyprctl monitors | grep -q '^Monitor " + before.front() +
+               " '; then "
+               "while [ \"$(loginctl show-session \"$(loginctl show-user \"$(id -u)\" -p Display --value 2>/dev/null)\" -p Active --value 2>/dev/null)\" = no ] "
+               "&& [ -S \"$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock\" ]; do sleep .25; done; "
+               "/usr/bin/hyprctl reload >/dev/null; fi; " + undo + "; " + focus;
       }
       if (Desk().find(display) || !remove.promise(undo, "/usr/bin/hyprctl output create headless " + display + " >/dev/null; ")) return false;
       for (int i = 0; i < 40 && !Desk().find(display); ++i) usleep(20000);
+      const char *own = only ? before.front().c_str() : "";
+      auto hold = [&] { execl("/proc/self/exe", "laminar-screen", "--hold-display", display.c_str(), own, nullptr); };
+      if (!restore.start(remove.to, hold, true)) return false;
     }
-    auto mode = std::to_string(s.width) + "x" + std::to_string(s.height);
-    auto cmd = "/usr/bin/hyprctl eval 'hl.monitor({output=\"" + display + "\",mode=\"" + mode + "@" + std::to_string(hz) + "\",position=\"auto\",scale=" +
-               (s.scale >= 2 ? "2" : "1") + "})' >/dev/null";
-    if (system(cmd.c_str())) return false;
-    for (int i = 0; i < 40; ++i) {
-      Desk desk;
-      if (auto o = desk.find(display); o && o->w == s.width && o->h == s.height) return true;
-      usleep(20000);
-    }
-    return false;
+    return set({s.width, s.height, s.scale >= 2 ? 2 : 1, hz});
   }
 };

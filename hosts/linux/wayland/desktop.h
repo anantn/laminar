@@ -4,7 +4,8 @@
 #include <systemd/sd-bus.h>
 
 struct Desktop {
-  static std::string hyprland(const std::string &code) {
+  static std::string hyprland(const std::string &code) { return request("/repl " + code); }
+  static std::string request(const std::string &request) {
     auto runtime = getenv("XDG_RUNTIME_DIR");
     if (!runtime) return {};
     auto path = std::string(runtime) + "/hypr/" + getenv("HYPRLAND_INSTANCE_SIGNATURE") + "/.socket.sock";
@@ -16,7 +17,6 @@ struct Desktop {
     if (fd < 0) return {};
     timeval limit{1, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
-    auto request = "/repl " + code;
     std::string reply;
     if (!connect(fd, reinterpret_cast<sockaddr *>(&at), sizeof at) && send(fd, request.data(), request.size(), MSG_NOSIGNAL) == ssize_t(request.size())) {
       char buf[4096];
