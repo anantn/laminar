@@ -240,6 +240,7 @@
  {"text": "Extended display", "apps": ["panel"]},
  {"text": "Feb", "apps": ["desktop"]},
  {"text": "Files", "apps": ["android", "apple"]},
+ {"text": "Files of the speech model are still in use. Try again later.", "apps": ["core"]},
  {"text": "Fingers", "apps": ["android", "apple"]},
  {"text": "Fit", "apps": ["android", "apple", "panel"]},
  {"text": "Forget", "apps": ["android", "apple", "desktop", "web", "windows-app"]},

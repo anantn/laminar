@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct File {
@@ -96,6 +96,14 @@ struct Work {
     stop: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     failure: Arc<Mutex<Option<String>>>,
+    /// It takes the model away. Otherwise it downloads it.
+    removing: bool,
+}
+impl Work {
+    fn new(dir: &Path, removing: bool) -> Self {
+        let (stop, done, failure) = Default::default();
+        Work { dir: dir.into(), stop, done, failure, removing }
+    }
 }
 static WORK: Mutex<Option<Work>> = Mutex::new(None);
 
@@ -299,6 +307,34 @@ fn halt(work: &mut Option<Work>) {
         }
     }
 }
+fn gone(name: &Path) -> Result<()> {
+    match fs::remove_file(name) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+/// Everything of the model that can go, and an error if something had to stay.
+fn remove(source: &Source, dir: &Path) -> Result<()> {
+    let mut all = Ok(());
+    for f in source.files {
+        all = all.and(gone(&part(dir, f)));
+        all = all.and(match f.folder {
+            Some((folder, _)) => put_away(&dir.join(folder)),
+            None => gone(&dir.join(f.name)),
+        });
+    }
+    all
+}
+/// Counts for nothing from the first moment, also while files in it are in use.
+fn put_away(folder: &Path) -> Result<()> {
+    let new = folder.with_extension("new");
+    clear(&new)?;
+    if folder.exists() {
+        fs::rename(folder, &new)?;
+        clear(&new)?;
+    }
+    Ok(())
+}
 fn setup(source: &'static Source, dir: &Path, action: i32) -> Result<(i32, u64, String)> {
     let mut work = WORK.lock().unwrap();
     match action {
@@ -306,16 +342,14 @@ fn setup(source: &'static Source, dir: &Path, action: i32) -> Result<(i32, u64, 
         1 => {
             fs::create_dir_all(dir)?;
             fs::write(dir.join(ON), "")?;
+            if work.as_ref().is_some_and(|w| w.removing) {
+                halt(&mut work);
+            }
             let busy =
                 work.as_ref().is_some_and(|w| w.dir == dir && !w.done.load(Ordering::Acquire));
             if !busy && !source.complete(dir) {
                 halt(&mut work);
-                let w = Work {
-                    dir: dir.into(),
-                    stop: Default::default(),
-                    done: Default::default(),
-                    failure: Default::default(),
-                };
+                let w = Work::new(dir, false);
                 let (to, stop, done, failure) =
                     (w.dir.clone(), w.stop.clone(), w.done.clone(), w.failure.clone());
                 thread::spawn(move || {
@@ -328,34 +362,43 @@ fn setup(source: &'static Source, dir: &Path, action: i32) -> Result<(i32, u64, 
             }
         }
         2 | 3 => {
-            halt(&mut work);
-            let gone = |name: PathBuf| match fs::remove_file(name) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            };
-            gone(dir.join(ON))?;
-            if action == 3 {
-                for f in source.files {
-                    match f.folder {
-                        // Whole or not at all: Windows refuses while it is in use.
-                        Some((folder, _)) => {
-                            let folder = dir.join(folder);
-                            let gone = folder.with_extension("new");
-                            clear(&gone)?;
-                            if folder.exists() {
-                                fs::rename(folder, &gone)?;
-                                clear(&gone)?;
-                            }
+            // Nobody else would finish a removal.
+            if action == 3 || work.as_ref().is_some_and(|w| !w.removing) {
+                halt(&mut work);
+            }
+            gone(&dir.join(ON))?;
+            // Windows keeps what a recognizer still uses, and one that listens notices the switch only
+            // after a second (switched_off). So whatever is left then goes a little later.
+            if action == 3 && remove(source, dir).is_err() {
+                let w = Work::new(dir, true);
+                let (to, stop, done, failure) =
+                    (w.dir.clone(), w.stop.clone(), w.done.clone(), w.failure.clone());
+                thread::spawn(move || {
+                    let began = Instant::now();
+                    // Another process may have turned it on again.
+                    while !stop.load(Ordering::Relaxed) && !to.join(ON).exists() {
+                        if remove(source, &to).is_ok() {
+                            break;
                         }
-                        None => gone(dir.join(f.name))?,
+                        if began.elapsed() > Duration::from_secs(10) {
+                            *failure.lock().unwrap() =
+                                Some(crate::listed!("Files of the speech model are still in use. Try again later.").into());
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(100));
                     }
-                    gone(part(dir, f))?;
-                }
+                    done.store(true, Ordering::Release);
+                });
+                *work = Some(w);
             }
         }
         _ => bail!("unknown action"),
     }
-    let have = source.have(dir);
+    // Nobody asks again after a removal, so what is about to go is gone already.
+    let going = work
+        .as_ref()
+        .is_some_and(|w| w.removing && w.dir == dir && !w.done.load(Ordering::Acquire));
+    let have = if going { 0 } else { source.have(dir) };
     if !dir.join(ON).exists() {
         return Ok((OFF, have, String::new()));
     }
@@ -398,6 +441,20 @@ pub(super) fn command(word: Option<&str>) -> Result<()> {
         eprint!("\r{} of {} MB ", now.1 / 1_000_000, needed().total() / 1_000_000);
         thread::sleep(Duration::from_millis(500));
         now = setup(needed(), &dir, 0)?;
+    }
+    // A removal would end with this process.
+    while action == 3 {
+        if let Some(w) = &*WORK.lock().unwrap() {
+            if w.done.load(Ordering::Acquire) {
+                match w.failure.lock().unwrap().take() {
+                    Some(why) => bail!(why),
+                    None => break,
+                }
+            }
+        } else {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
     }
     match now.0 {
         OFF => println!("Dictation is off."),
@@ -540,6 +597,46 @@ mod tests {
         fs::create_dir_all(dir.join("lib-1.new/licenses"))?;
         assert_eq!(setup(source, &dir, 3)?, (OFF, 0, String::new()));
         assert_eq!(fs::read_dir(&dir)?.count(), 0);
+
+        // What is still in use counts for nothing at once, and goes as soon as it can.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let keep = |mode| fs::set_permissions(dir.join("lib-1.new/licenses"), fs::Permissions::from_mode(mode));
+            for on_again in [false, true] {
+                setup(source, &dir, 1)?;
+                assert_eq!(wait(source, &dir), (READY, size, String::new()));
+                fs::set_permissions(dir.join("lib-1.0/licenses"), fs::Permissions::from_mode(0o500))?;
+                if fs::write(dir.join("lib-1.0/licenses/x"), "").is_ok() {
+                    return Ok(()); // root may write anywhere
+                }
+                assert_eq!(setup(source, &dir, 3)?, (OFF, 0, String::new()));
+                assert!(dir.join("lib-1.new/licenses/MIT").exists());
+                // Off once more doesn't stop it.
+                assert_eq!(setup(source, &dir, 2)?, (OFF, 0, String::new()));
+                keep(0o700)?;
+                if on_again {
+                    setup(source, &dir, 1)?;
+                    assert_eq!(wait(source, &dir), (READY, size, String::new()));
+                    assert_eq!(setup(source, &dir, 3)?, (OFF, 0, String::new()));
+                }
+                let began = Instant::now();
+                while fs::read_dir(&dir)?.count() > 0 {
+                    ensure!(began.elapsed() < Duration::from_secs(5), "it stayed");
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+            // It leaves alone what another process turned on in the meantime.
+            setup(source, &dir, 1)?;
+            assert_eq!(wait(source, &dir), (READY, size, String::new()));
+            fs::set_permissions(dir.join("lib-1.0/licenses"), fs::Permissions::from_mode(0o500))?;
+            setup(source, &dir, 3)?;
+            fs::write(dir.join(ON), "")?;
+            thread::sleep(Duration::from_millis(300));
+            keep(0o700)?;
+            thread::sleep(Duration::from_millis(300));
+            assert!(dir.join("lib-1.new/licenses/MIT").exists());
+        }
         Ok(())
     }
     /// A host brings the same library that others are packed with.
