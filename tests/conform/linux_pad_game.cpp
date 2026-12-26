@@ -12,25 +12,27 @@
 #include <unistd.h>
 
 using namespace std::chrono_literals;
-static int find() {
+static int find(const char *want) {
   for (int i = 0; i < 64; ++i) {
     int f = open(("/dev/input/event" + std::to_string(i)).c_str(), O_RDWR | O_NONBLOCK);
     if (f < 0) continue;
     char name[64]{};
     ioctl(f, EVIOCGNAME(sizeof name - 1), name);
-    if (!strcmp(name, "Laminar Pad 1")) return f;
+    if (!strcmp(name, want)) return f;
     close(f);
   }
   return -1;
 }
-int main() {
+int main(int argc, char **argv) {
+  // With an argument, check the sticks sent by newcomer pads as well.
+  bool sony = argc > 1 && !strcmp(argv[1], "dualsense");
   auto start = std::chrono::steady_clock::now();
   auto at = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
   int f = -1;
-  while ((f = find()) < 0 && at() < 60) std::this_thread::sleep_for(100ms);
+  while ((f = find(sony ? "Laminar DualSense 2" : "Laminar Pad 1")) < 0 && at() < 60) std::this_thread::sleep_for(100ms);
   if (f < 0) return puts("FAIL no controller"), 1;
   printf("%.1f s controller appeared\n", at());
-  bool rumbled = false;
+  bool rumbled = false, sticks = argc == 1;
   while (at() < 90) {
     pollfd p{f, POLLIN, 0};
     poll(&p, 1, 200);
@@ -50,8 +52,17 @@ int main() {
         play.type = EV_FF, play.code = effect.id, play.value = 1;
         rumbled = write(f, &play, sizeof play) == sizeof play;
       }
+    if (rumbled && !sticks) {
+      input_absinfo x{}, y{};
+      if (!ioctl(f, EVIOCGABS(ABS_X), &x) && !ioctl(f, EVIOCGABS(ABS_RY), &y) &&
+          x.value == (sony ? 192 : 16512) && y.value == (sony ? 0 : -32767)) {
+        printf("left X %d, right Y %d\n", x.value, y.value);
+        sticks = true;
+      }
+    }
     if (n < 0 && errno == ENODEV) {
       printf("%.1f s controller removed\n", at());
+      if (!sticks) return puts("FAIL no sticks"), 1;
       return rumbled ? (puts("Passed"), 0) : (puts("FAIL no rumble"), 1);
     }
   }

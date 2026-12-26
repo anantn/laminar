@@ -1,6 +1,5 @@
 // One authenticated session at a time on a private Xvfb display.
 #include "note.h"
-#include "Feel.h"
 #include <algorithm>
 #include <poll.h>
 #include <string>
@@ -45,11 +44,7 @@ static const char *beside = nullptr;
 #include "../windows/again.h"
 #include "capture.h"
 #include "input.h"
-#include "audio.h"
-#include "mic.h"
-#include "pad.h"
-#include "locked.h"
-#include "playing.h"
+#include "session.h"
 #include "cursor.h"
 #include "density.h"
 #include "windows.h"
@@ -269,30 +264,19 @@ struct Home {
   void stay() { timer = {}; }
 };
 
-struct Host {
-  Host(Display *display, Home &own, Live *l) : d(display), home(own), live(l) {}
+struct Host : Session<Host> {
+  Host(Display *display, Home &own, Live *l) : Session(l), d(display), home(own) {}
   Display *d;
   Home &home;
   Input input{d};
-  Pads pads;
   Pointer cursor;
-  Monitor audio;
-  Microphone mic;
-  Listeners apps;
-  DefaultSource source;
-  Video video;
-  Live *live; // one for every session, as on Windows
   Capture capture;
-  Rate rate;
-  std::chrono::steady_clock::time_point soundRetry{};
-  bool failed = false;
   unsigned rootW = 0, rootH = 0; // the screen's size at the session's start
   // --remove-viewer runs as its own process: pick up its change before the
   // next session, and while serving, so a removed viewer cannot take over.
   const Vault *vault = nullptr;
   Settings *settings = nullptr;
   timespec pairingsSeen{};
-  std::chrono::steady_clock::time_point pairingsChecked{};
   bool pairingsChanged() {
     struct stat st{};
     if (!vault || stat(vault->file.c_str(), &st)) return false;
@@ -309,38 +293,20 @@ struct Host {
       fprintf(stderr, "Pairings unchanged: %s\n", e.what());
     }
   }
-  ~Host() {
-    video.wait();
-    live_settle(live); // the engine may still read the capture's last picture
-  }
+  ~Host() { settle(); }
 
   int service(uint64_t now) {
     input.release(now * 1e-9);
-    // Sound is optional: on a Pulse error, keep the picture and reconnect.
-    auto clock = std::chrono::steady_clock::now();
-    if (clock - pairingsChecked > std::chrono::seconds(1)) {
-      pairingsChecked = clock;
-      beat();
-      home.settle();
-      reloadPairings();
-      // The next session takes the new size. The viewer dials again at once.
-      unsigned nowW, nowH;
-      rootSize(d, nowW, nowH);
-      if (nowW != rootW || nowH != rootH) fprintf(stderr, "The screen changed to %ux%u\n", nowW, nowH), failed = true;
-      pads.expire(clock);
-    }
-    if (!noAudio && clock >= soundRetry && !audio.pump(live)) {
-      if (soundRetry == decltype(soundRetry){})
-        fprintf(stderr, "No sound: Pulse monitor unavailable, trying again every second\n");
-      audio.~Monitor();
-      new (&audio) Monitor();
-      soundRetry = clock + std::chrono::seconds(1);
-    }
-    mic.pump(live, now);
-    if (live_mic_use(live, -1) >= 0) live_mic_use(live, apps.now(now)), source.follow(live_mic_wanted(live) == 1, apps.name);
-    pads.service([&](Feel f) { return deliver(live, f); }, clock);
-    if (!failed) failed = !capture.poll(video, live);
-    return failed || stopping ? -1 : 250;
+    return poll(capture, now, !noAudio);
+  }
+  void check() {
+    beat();
+    home.settle();
+    reloadPairings();
+    // The next session takes the new size. The viewer dials again at once.
+    unsigned nowW, nowH;
+    rootSize(d, nowW, nowH);
+    if (nowW != rootW || nowH != rootH) fprintf(stderr, "The screen changed to %ux%u\n", nowW, nowH), failed = true;
   }
   bool saveRateOnFile(Live *l, Settings &s) {
     try {
@@ -416,14 +382,6 @@ struct Host {
       if (a.kind == 1 || a.kind == 8) host->cursor.echo(host->d, host->live, host->input.w, host->input.h);
       return true;
     };
-    adapter.surface = [](void *p, unsigned w, unsigned h, bool av1, const VideoSettings *s, uint8_t *dst,
-                         size_t cap, uint8_t *qp) {
-      auto host = static_cast<Host *>(p);
-      auto n = host->video.encode(w, h, av1, *s, dst, cap, qp);
-      if (!n) host->failed = true;
-      host->rate.update(s->bps);
-      return n;
-    };
     adapter.cursor = [](void *p, bool position) {
       auto host = static_cast<Host *>(p);
       host->cursor.warped = host->input.warping(std::chrono::steady_clock::now());
@@ -431,18 +389,8 @@ struct Host {
       host->input.locked = host->cursor.locked;
     };
     if (viewOnly) adapter.inject = nullptr;
-    else if (!beside) adapter.controller = [](void *p, Pad pad) { static_cast<Host *>(p)->pads.sample(pad); };
-    static Playing playing;
-    adapter.playing = [] { return playing.on.load(); };
-    static Locked screen;
-    adapter.locked = [] { return screen.now(); };
-    adapter.sure = [] { return screen.sure(); };
+    attach(adapter, beside);
     auto l = live;
-    live_adapter(l, adapter);
-    // Before the source of a host that was killed goes away.
-    if (!beside && !Microphone::fed(Microphone::path())) DefaultSource::putBack();
-    live_microphone(l, !beside && mic.ready() ? 2 : 0);
-    apps.close();
     if (!viewOnly && !beside && live_clipboard(l, DisplayString(d)) < 0) fprintf(stderr, "No clipboard\n");
     if (!beside) live_recognizer(l, nullptr);
     live_set_computer(l, computerName().c_str());
