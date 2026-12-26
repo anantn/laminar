@@ -1066,7 +1066,7 @@ pub(super) extern "C" fn live_step(l: &mut Live) -> i32 {
             l.left = left(e);
             if l.host {
                 eprintln!("viewer left: {}", end_reason(e));
-                if l.left == 1 {
+                if l.left == 1 && !l.gate.alone {
                     l.launch.left();
                 }
             }

@@ -32,18 +32,16 @@
 #include "pointer.h"
 #include "portal.h"
 #include "flow.h"
+#include "absolute.h"
+#include "screens.h"
+static int page = -1;
 static volatile sig_atomic_t stopping = 0;
 #include "../session.h"
 
 // One way to a desktop: its pictures, its pointer and what the viewer's hands do there.
 struct Way {
-  std::string id;
-  bool refused = false; // the person at the computer said no
   virtual ~Way() = default;
   virtual bool open(const std::string &want, unsigned most, unsigned &w, unsigned &h) = 0;
-  virtual void clipboard(Live *live) {
-    if (live_clipboard(live, getenv("WAYLAND_DISPLAY") ?: "wayland-0") < 0) fprintf(stderr, "No clipboard\n");
-  }
   virtual bool prepare() = 0;
   virtual void start(int most) = 0;
   virtual bool turn() = 0; // hears what the desktop has to say. False once it is gone
@@ -59,17 +57,23 @@ struct Direct : Way {
   Shown shown;
   bool open(const std::string &want, unsigned, unsigned &w, unsigned &h) override {
     if (!shown.open(want, w, h) || !hands.open(shown.id)) return false;
-    id = shown.id;
     arrow = std::make_unique<Arrow>(hands.desk);
-    return arrow->open(*hands.desk.find(id));
+    auto o = hands.desk.find(shown.id);
+    return o && arrow->open(*o);
   }
   bool prepare() override { return shown.prepare(); }
   void start(int most) override { shown.start(most); }
-  bool turn() override { return hands.desk.turn(0) && (arrow->look(), true); }
+  bool turn() override {
+    auto o = hands.desk.turn(0) ? hands.desk.find(shown.id) : nullptr;
+    if (!o || o->it != arrow->output) return false;
+    arrow->look();
+    return true;
+  }
   void pointer(Live *live, bool place, unsigned w, unsigned h) override {
     // Hyprland says it in the desktop's units.
     if (place) Teller::place(live, arrow->here, double(arrow->x) * w / hands.width, double(arrow->y) * h / hands.height, w, h);
-    arrow->report(live, w, h, hands.locked);
+    arrow->report(live, w, h, hands.hold.locked);
+    arrow->teller.check(live, hands, arrow->here, arrow->x, arrow->y);
   }
   Capture &screen() override { return shown; }
   Hand &hand() override { return hands; }
@@ -77,27 +81,33 @@ struct Direct : Way {
 
 // KDE, GNOME and others that ask the person first.
 struct Polite : Way {
-  explicit Polite(bool managed) : managed(managed) {}
-  bool managed;
-  Portal portal;
-  void clipboard(Live *live) override {
-    if (managed) Way::clipboard(live);
-    else portal.clip = live_clip_portal(live, portal.enabled);
-  }
-  Asked hands{portal};
+  Portal &own, &portal;
+  explicit Polite(Screens &home) : own(*home.own), portal(home.extra ? *home.extra : own) {}
+  Mapped hands{own};
   Teller teller;
   Flow flow;
-  bool open(const std::string &, unsigned most, unsigned &w, unsigned &h) override {
-    if (!portal.open(managed)) return refused = portal.refused, false;
+  bool open(const std::string &want, unsigned most, unsigned &w, unsigned &h) override {
+    bool extra = &own != &portal;
+    auto &all = portal.screens;
+    auto it = extra ? all.begin() : std::find_if(all.begin(), all.end(), [&](auto &s) { return s.id == want; });
+    if (it == all.end()) return fprintf(stderr, "No stream for %s\n", want.c_str()), false;
+    portal.node = it->node;
     int fd = portal.pictures();
-    if (fd < 0 || !flow.open(fd, portal.node, most, w, h)) return false;
-    id = portal.id.find_first_not_of("0123456789") == std::string::npos ? "the screen" : portal.id; // GNOME only counts them
-    hands.width = portal.width ? portal.width : w, hands.height = portal.height ? portal.height : h;
+    if (fd < 0) return fprintf(stderr, "No PipeWire fd\n"), false;
+    if (!flow.open(fd, portal.node, most, w, h)) return false;
+    hands.width = extra || !it->width ? w : it->width;
+    hands.height = extra || !it->height ? h : it->height;
     return true;
   }
   bool prepare() override { return flow.prepare(); }
-  void start(int) override { portal.listen(), hands.wake(), flow.start(); }
-  bool turn() override { return portal.turn(); }
+  void start(int) override {
+    if (!beside) hands.wake();
+    flow.start();
+  }
+  bool turn() override {
+    hands.dispatch();
+    return own.turn() && (&own == &portal || portal.turn());
+  }
   void pointer(Live *live, bool place, unsigned w, unsigned h) override {
     Flow::Pointer now;
     {
@@ -105,18 +115,16 @@ struct Polite : Way {
       now.here = flow.arrow.here, now.x = flow.arrow.x, now.y = flow.arrow.y;
       if ((now.fresh = std::exchange(flow.arrow.fresh, false))) now = flow.arrow, now.fresh = true;
     }
-    if (place) Teller::place(live, now.here, now.x, now.y, w, h);
-    if (now.fresh) teller.picture(live, now.here ? std::move(now.bgra) : std::vector<uint32_t>{}, now.here ? now.w : 0, now.here ? now.h : 0, now.hotX, now.hotY, w, h, hands.locked);
+    if (place) {
+      hands.here = now.here;
+      Teller::place(live, now.here, now.x, now.y, w, h);
+    }
+    if (now.fresh) teller.picture(live, now.here ? std::move(now.bgra) : std::vector<uint32_t>{}, now.here ? now.w : 0, now.here ? now.h : 0, now.hotX, now.hotY, w, h, hands.hold.locked);
+    teller.check(live, hands, now.here || hands.kde, double(now.x) * hands.width / w, double(now.y) * hands.height / h);
   }
   Capture &screen() override { return flow; }
   Hand &hand() override { return hands; }
 };
-
-static std::unique_ptr<Way> way(bool portal) {
-  Desk desk;
-  if (!portal && desk.lacks().empty()) return std::make_unique<Direct>();
-  return std::make_unique<Polite>(desk.dataControl);
-}
 
 // The person at the computer said no. Asked again only when they start the host again
 // (package/laminar.service knows this number).
@@ -126,26 +134,35 @@ struct Host : Session<Host> {
   using Session::Session;
   std::unique_ptr<Way> way;
   ~Host() { settle(); }
-  void check() {}
+  Desk *watching = nullptr;
+  decltype(Desk::Output().geometry()) geometry;
+  std::string monitor;
+  void check() {
+    if (!watching) return;
+    auto o = watching->turn(0) ? watching->find(monitor) : nullptr;
+    if (!o || o->geometry() != geometry) {
+      fprintf(stderr, "The monitor changed\n");
+      failed = true;
+    }
+  }
 
   int service(uint64_t now) {
     way->hand().release(now * 1e-9);
     if (!way->turn()) return fprintf(stderr, "The desktop ended the sharing\n"), failed = true, -1;
-    return poll(way->screen(), now);
+    return poll(way->screen(), now, !beside);
   }
-  int run(const char *addr, const Vault &vault, const Reach &reach, Settings &s, const std::string &output, bool portal, bool ownCode, int av1) {
-    unsigned w, h;
-    way = ::way(portal);
-    if (!way->open(output, 120, w, h)) return way->refused ? REFUSED : 1;
-    auto &hand = way->hand();
-    s.width = w, s.height = h, s.scale = s.mirror = 1, s.phone_session = 0;
+  int run(const char *addr, const Vault &vault, const Reach &reach, Settings &s, Screens &home, bool ownCode, int av1) {
+    const auto &first = home.all.front();
+    int choices = home.choices();
+    s.width = first.w, s.height = first.h, s.scale = s.mirror = 1, s.phone_session = choices != 2;
+    live_desktop_scale(live, choices != 2 ? 2 : 1);
     if (live_reports(live, (std::string(getenv("HOME")) + "/.laminar").c_str()) < 1) return 1;
     Adapter adapter{};
     adapter.inject = [](void *p, Action a) {
       auto me = static_cast<Host *>(p);
       auto &hand = me->way->hand();
       if (!hand.inject(a)) return false;
-      if (a.kind == 1 || a.kind == 8) live_pointer(me->live, hand.x / (hand.w - 1), hand.y / (hand.h - 1));
+      if (!hand.hold.locked && (a.kind == 1 || a.kind == 8)) live_pointer(me->live, hand.x / (hand.w - 1), hand.y / (hand.h - 1));
       return true;
     };
     adapter.cursor = [](void *p, bool place) {
@@ -153,13 +170,15 @@ struct Host : Session<Host> {
       auto &hand = me->way->hand();
       me->way->pointer(me->live, place, hand.w, hand.h);
     };
-    attach(adapter);
-    live_recognizer(live, nullptr);
-    live_screens(live, 2); // this screen as it is
-    way->clipboard(live);
-    reach.listen(live, vault);
+    attach(adapter, beside);
+    live_screens(live, choices);
+    if (!beside) {
+      live_recognizer(live, nullptr);
+      reach.listen(live, vault);
+      if (page >= 0) live_page(live, std::exchange(page, -1));
+    }
     if (ownCode) live_show_code(live); // as in the X11 host: for tests
-    live_pairing(live, [](int event, const char *text, unsigned) {
+    if (!beside) live_pairing(live, [](int event, const char *text, unsigned) {
       if (!event || event == 4) return 1;
       if (event == 5) return Reach::asked(text, "laminar-wayland"), 1;
       if (event == 6) return Reach::letIn(text);
@@ -167,9 +186,9 @@ struct Host : Session<Host> {
       if (event == 3) say(State::Ready, "Pairing", "too many attempts, locked for 30 s");
       return int(event != 2);
     }, 1);
-    vault.load(s);
+    if (!beside) vault.load(s);
     if (!live_listening(live)) Reach::wait(addr);
-    say(State::Ready, "Sharing " + way->id, std::string("listening on ") + addr);
+    say(State::Ready, "Sharing " + first.id, std::string("listening on ") + addr);
     reach.announce(live, s);
     const Settings before = s;
     while (live_open(live, addr, "", "", "", &s) < 0)
@@ -177,7 +196,7 @@ struct Host : Session<Host> {
     Renew::Serving on;
     if (!on.admitted) return live_end(live, 4), live_close(live), 0;
     // As in the X11 host: the list on file counts, not the one from before the wait.
-    try {
+    if (!beside) try {
       Settings onFile = before;
       onFile.length = 0;
       vault.load(onFile);
@@ -186,18 +205,69 @@ struct Host : Session<Host> {
       return fprintf(stderr, "Pairings unreadable after the wait, session refused: %s\n", e.what()), live_close(live), 2;
     }
     if (live_pairings(live, &s) < 1) return live_close(live), 2;
-    if (live_new_pairing(live)) vault.save(s);
-    hand.w = w, hand.h = h;
-    if (w != s.width || h != s.height || !video.setup(w, h) || !way->prepare()) return live_close(live), 1;
-    live_surface(live, this, av1, &w, &h);
+    if (!beside && live_new_pairing(live)) vault.save(s);
+    home.stay();
+    home.keep(KEEP_MS);
+    char wanted[256]{};
+    if (!beside) live_showing(live, wanted);
+    std::string id;
+    unsigned w = s.width, h = s.height;
+    auto retry = [&] {
+      home.failed = s.phone_session;
+      if (home.own && !beside) home.reopen = true;
+      home.keep(0);
+      live_end(live, 4);
+      live_close(live);
+      return 1;
+    };
     int hz = live_game(live, -1) == 120 ? 120 : 60;
+    if (!s.phone_session) home.back();
+    if (home.display.empty() && !home.physical(live)) return retry();
+    if (!s.phone_session) {
+      id = *wanted ? wanted : home.all.front().id;
+      // A fixed PipeWire format need never renegotiate when the output
+      // changes. Watch Wayland too, even on an entirely still desktop.
+      watching = home.desk.get();
+      monitor = id;
+      auto o = watching->find(id);
+      if (!o || o->pixels() != std::pair{w, h}) return retry();
+      geometry = o->geometry();
+    } else if (!home.make(s, hz)) return retry();
+    if (s.phone_session) id = home.display;
+    if (home.direct) way = std::make_unique<Direct>();
+    else way = std::make_unique<Polite>(home);
+    if (!way->open(id, 120, w, h)) return retry();
+    if (w != s.width || h != s.height) {
+      fprintf(stderr, "Expected %ux%u, got %ux%u\n", s.width, s.height, w, h);
+      return retry();
+    }
+    auto &hand = way->hand();
+    hand.w = w, hand.h = h;
+    if (s.phone_session && !home.arrange(home.extra.get(), s, hand)) return retry();
+    if (s.phone_session && !home.direct && !static_cast<Polite &>(*way).hands.open(*home.extra)) return retry();
+    if (!s.phone_session) hand.output(*home.desk->find(id));
+    if (!video.setup(w, h) || !way->prepare()) return retry();
+    if (home.apps) home.apps->screen(home.display);
+    live_surface(live, this, av1, &w, &h);
     way->start(hz);
+    if (s.phone_session) {
+      // Mutter can stop at an edge. Hyprland needs a move to focus
+      // the window even if the pointer was already in the middle.
+      hand.place(w / 2 - 1, h / 2 - 1);
+      hand.place(w / 2, h / 2);
+      hand.flush();
+    }
     say(State::Streaming, "viewer", std::to_string(w) + "×" + std::to_string(h) + " · " + std::to_string(hz) + " Hz");
     auto yes = [](void *) { return true; };
     Renew::state = Renew::Streaming;
     live_host_run(live, this, yes, yes, [](void *p, uint64_t t, uint64_t) { return static_cast<Host *>(p)->service(t); });
     Renew::state = Renew::Admitted;
-    if (stopping || failed) live_end(live, 4);
+    if (stopping || failed) live_end(live, beside && stopping ? 2 : 4);
+    home.left(live);
+    if (failed && home.own) {
+      home.reopen = true;
+      home.keep(0);
+    }
     live_close(live);
     hand.finish();
     source.end();
@@ -217,11 +287,16 @@ int main(int argc, char **argv) try {
     Desk desk;
     if (desk.lacks().empty()) return 0;
     Portal portal;
-    return portal.open(desk.dataControl, true) ? 0 : portal.refused ? REFUSED : 1;
+    if (!portal.open(desk.dataControl, true)) return portal.refused ? REFUSED : 1;
+#ifdef HAVE_LIBEI
+    Portal extra;
+    if (!extra.open(desk.dataControl, true, true)) fprintf(stderr, "Sharing without a separate display\n");
+#endif
+    return 0;
   }
   const bool given = argc > 1 && argv[1][0] != '-'; // an address, which --lan can do without
   const auto usage = [] {
-    return fprintf(stderr, "usage: laminar-wayland (--lan | IP[:PORT] [--lan]) [--output NAME] [--portal] [--once] [--check] [--list-viewers | --remove-viewer ID]\n"
+    return fprintf(stderr, "usage: laminar-wayland (--lan | IP[:PORT] [--lan]) [--output NAME] [--page PORT] [--portal] [--once] [--check] [--list-viewers | --remove-viewer ID]\n"
                            "       --lan shares on your home network, IP on this computer (127.0.0.1) or its Tailscale address\n"
                            "       laminar-wayland --ask   ask the desktop anew, save its answer and exit\n"
                            "       laminar-wayland --pair CODE [NUMBER]   the 4 digits that a new device shows\n"), 1;
@@ -234,6 +309,13 @@ int main(int argc, char **argv) try {
     std::string_view a = argv[i];
     if (a == "--output" && i + 1 < argc) output = argv[++i];
     else if (a == "--lan") reach.lan = true;
+    else if (a == "--beside" && i + 1 < argc) beside = argv[++i];
+    else if (a == "--page" && i + 1 < argc) {
+      char *end;
+      long port = strtol(argv[++i], &end, 10);
+      if (!*argv[i] || *end || port < 0 || port > 65535) return usage();
+      page = port;
+    }
     else if (a == "--list-viewers") list = true;
     else if (a == "--remove-viewer" && i + 1 < argc) remove = argv[++i];
     else if (a == "--portal") portal = true;
@@ -250,10 +332,10 @@ int main(int argc, char **argv) try {
     return !desk.lacks().empty();
   }
   if (!given && !reach.lan) return usage();
-  const std::string addr = Reach::address(given ? argv[1] : "", reach.lan);
+  const std::string addr = Reach::address(given ? argv[1] : "", reach.lan, beside);
   Vault vault("wayland", addr);
   Settings settings{};
-  vault.load(settings);
+  if (!beside) vault.load(settings);
   if (list || remove) return Reach::viewers(vault, settings, remove);
   int av1 = getenv("LAMINAR_NO_HARDWARE") ? -1 : Video::av1();
   if (av1 < 0) {
@@ -269,12 +351,27 @@ int main(int argc, char **argv) try {
     }
   }
   // A desktop that asks each time would wait for somebody at the computer.
-  Renew::watch([] { return Portal::asks.load(); });
+  if (!beside) Renew::watch([] { return Portal::asks.load(); });
+  Screens home(portal, output);
+  if (!beside) {
+    Programs::share(home.apps = new StartIn);
+    live_monitors(Screens::tell);
+  }
   std::unique_ptr<Live, decltype(&live_free)> live{live_new(1), live_free};
-  int result;
+  if (!further(live.get(), settings, vault, beside, "%at\n--beside\n%monitor" + std::string(portal ? "\n--portal" : ""))) return 1;
+  int result = 1;
   do {
-    result = Host(live.get()).run(addr.c_str(), vault, reach, settings, output, portal, std::exchange(own, false) && automatic, av1);
-    if (result == REFUSED) break;
+    if (!home.timer.joinable() && !home.physical(live.get())) {
+      if (home.own && home.own->refused) return REFUSED;
+      if (!live_listening(live.get()) || beside) return 1;
+      home.own.reset();
+      sleep(1);
+      continue;
+    }
+    result = Host(live.get()).run(addr.c_str(), vault, reach, settings, home, std::exchange(own, false) && automatic, av1);
+    if (beside && !live_listening(live.get())) break;
+    if (home.own && home.own->refused) return REFUSED;
+    if (!beside) home.depart();
     if (result && !once) sleep(1);
   } while (!once && !stopping && Renew::state != Renew::Ending);
   return result;

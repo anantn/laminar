@@ -36,7 +36,7 @@ struct Shown : Pages {
     return shots->settled && w && h;
   }
   bool prepare() {
-    // One of these has the bytes in our order. A monitor with 10 bits a colour offers neither yet.
+    // Use the formats offered for capture. Even a 10-bit output can give 8 bits a colour.
     uint32_t format = 0; // also the number of one of them
     bool known = false;
     for (uint32_t f : {uint32_t(WL_SHM_FORMAT_XRGB8888), uint32_t(WL_SHM_FORMAT_ARGB8888), uint32_t(WL_SHM_FORMAT_XBGR8888), uint32_t(WL_SHM_FORMAT_ABGR8888)})

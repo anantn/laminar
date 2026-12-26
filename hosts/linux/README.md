@@ -111,7 +111,7 @@ After a new size, windows larger than the screen or partly outside are brought i
 `laminar-wayland` is a program of its own, for the desktop you are signed in to. It uses parts of the X11 host, so [build that](#build-it) first, with all its packages. Then:
 
 ```sh
-sudo apt install libwayland-dev libwayland-bin libxkbcommon-dev libpipewire-0.3-dev libsystemd-dev
+sudo apt install libwayland-dev libwayland-bin libxkbcommon-dev libpipewire-0.3-dev libei-dev libsystemd-dev
 bash hosts/linux/wayland/build.sh
 ```
 
@@ -127,21 +127,33 @@ Over Tailscale give the computer's own Tailscale IPv4 address instead. A new dev
 target/linux/wayland/laminar-wayland --pair 1234
 ```
 
-`--lan`, `--pair CODE`, `--pair`, `--list-viewers` and `--remove-viewer ID` do the same as in the X11 host. Without `--lan` nothing on the home network can reach it. With it the host is found there by its name, and a new device still has to show its four digits: type them with `laminar-wayland --pair CODE`. It never listens on a public address.
+`--lan`, `--pair CODE`, `--pair`, `--list-viewers`, `--remove-viewer ID` and [`--page PORT`](../../docs/connecting.md) do the same as in the X11 host. Without `--lan` nothing on the home network can reach it. With it the host is found there by its name, and a new device still has to show its four digits: type them with `laminar-wayland --pair CODE`. It never listens on a public address.
 
-`laminar-wayland --lan --check` says which of the two ways your desktop takes, and lists its monitors. It ends with an error code on KDE and GNOME, which is no fault. **Hyprland** gives the screen, mouse and keyboard directly. **KDE** and **GNOME** need their portal (`xdg-desktop-portal-kde` or `-gnome`) and PipeWire, which they bring along. They ask you once, in their own window, whether Laminar may share the screen and control it. On GNOME switch "Allow Remote Interaction" on there. `--output NAME` picks the monitor on Hyprland, on the others you pick it in that window. `--portal` takes the second way everywhere.
+`laminar-wayland --lan --check` says which of the two ways your desktop takes, and lists its monitors. It ends with an error code on KDE and GNOME, which is no fault. **Hyprland** gives the screen, mouse and keyboard directly. **KDE** and **GNOME** need their portal (`xdg-desktop-portal-kde` or `-gnome`) and PipeWire, which they bring along. They ask you once, in their own window, whether Laminar may share the screen and control it. On GNOME switch "Allow Remote Interaction" on there. In the picker, choose all the monitors you want to share. `--portal` takes the second way everywhere.
 
-Tried on 23 and 24 December 2026 with Hyprland 0.57.2, KDE Plasma 6.8.4 and GNOME 51.2, each on a hidden 1080p screen with an RTX 2080 Super: scrolling text came at 58 to 60 pictures a second, half of them encoded within 9 to 16 ms of the desktop drawing them. Clicks, typed text and the pointer were right on all three. `--lan` was tried on Hyprland, from a second computer on a network inside the test's container. Intel, AMD and a desktop on a real monitor weren't tried.
+**The computer’s own screen** is shared at its current size. If that changes, the session ends. Connect again to see the new size. On KDE and GNOME, Laminar can use your saved permission again after you stop sharing or the portal restarts. Locking GNOME stops sharing until you unlock it.
 
-Sound comes from the default output. With the viewer's microphone switched on, programs here can record from **Laminar-Mic**. It becomes the default input while the switch is on. The viewer opens its microphone only while a program records. Tried both ways with Chromium on all three desktops, with PipeWire-Pulse and PulseAudio.
+**Extended display** adds a screen at the viewer’s size. Hyprland needs the Lua monitor controls in `hyprctl eval`. Laminar leaves the configuration file alone. On KDE and GNOME run `laminar ask` once at the computer and let the desktop remember the second answer too. Both need libei 1.1 or later. KDE uses `kscreen-doctor` for scale and GNOME uses `gjs` for the layout. Without the controls or permission the viewer gets the computer’s screen.
 
-[Controllers](#games) use the same Linux drivers as on X11. On all three desktops a test program read the buttons and sticks of an Xbox pad and a DualSense, sent rumble back to the viewer and saw both devices go away when the viewer left.
+**Exclusive display** also turns off the computer’s monitor. Hyprland and GNOME offer it with one monitor. KDE keeps the monitor on. Disconnect removes the viewer’s screen at once. After a lost connection it stays for about 30 seconds from the viewer’s last sign of life. On Hyprland the monitor’s mode, position, rotation and 150% scale came back even after the host was killed.
 
-Text, pictures and files can be copied both ways while a viewer controls the computer. Tried on hidden desktops with Chromium on Hyprland, KDE and GNOME, and with Thunar on KDE and Files (Nautilus) on GNOME.
+**Several monitors.** Pick one by name in the viewer or open a second one in another window. `--output NAME` sets the first monitor. On KDE and GNOME the viewer sees the monitors you picked in the portal.
 
-On GNOME, if you already gave permission to share the screen without the clipboard, sharing goes on that way. To include the clipboard, run `laminar ask` on that desktop. It asks again and starts the service after a yes. If you start the host by hand, run `laminar-wayland --ask` once before starting it. Saying no keeps your previous permission.
+**Sound** comes from the default output. Turn on the viewer’s microphone to make **Laminar-Mic** the default input here. The viewer opens its microphone only while a program records.
 
-It shows one monitor at the size it has. Not there yet: the viewer's own size and extra screens, "Start in", locking the pointer for games, and 10-bit monitors on Hyprland. Sway should work like Hyprland, and wasn't tried either.
+[Controllers](#games) work as on X11. A test program read the buttons and sticks of an Xbox pad and a DualSense, sent rumble back and saw both devices go away when the viewer left.
+
+**Clipboard.** Copy text, pictures and files both ways while controlling the computer. If you gave GNOME permission before clipboard sharing was added, run `laminar ask` on that desktop, or `laminar-wayland --ask` if you start the host by hand. Saying no keeps your previous permission.
+
+**“Start in”** lists open programs on Hyprland and KDE. Pick one and the host brings its window to the viewer’s screen and maximizes it. It opens the program again if you closed it. On Disconnect the window goes back to its monitor, size and state.
+
+On GNOME the list starts with open programs, then favourites in dash order, then the rest of the applications menu by name. The host uses `gtk-launch`. The viewer’s separate display becomes primary. Foot and Files opened there. If a program is already open, it decides what to do. With Extended, Files kept its existing window on the computer’s monitor.
+
+**Games** get relative mouse movement. When a game hides the pointer and holds it in place through several moves, the viewer locks its mouse. After a second and a half without movement it lets go and checks again on the next move. Choose “Lock mouse” for a steady lock from the first move.
+
+**10-bit colour.** A hidden 10-bit output on Hyprland gave 8 bits per colour. Red, green and blue arrived unchanged.
+
+Tried on hidden screens with Hyprland 0.57.2, KDE Plasma 6.8.4 and GNOME 51.2 on an RTX 2080 Super. Physical monitors, HDR, 10-bit output on KDE and GNOME, Intel, AMD, Sway and Steam were not tried.
 
 ## Tier 2 test, for developers
 

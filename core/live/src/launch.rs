@@ -390,6 +390,12 @@ fn show(l: &Launcher, close: bool, apps: &Apps) -> bool {
         eprintln!("back {}", l.id);
         return true;
     }
+    // GNOME only lets the program itself bring its window forward. GTK
+    // supplies the activation token and honours DBusActivatable.
+    #[cfg(target_os = "linux")]
+    if let Some(id) = l.find[0].strip_prefix("desktop:") {
+        return start("gtk-launch".into(), &["--", id]);
+    }
     let path = path(l);
     let file = PathBuf::from(l.find[0]); // gone after an update, or inside a sandbox
     let ok = (apps.show)(path.as_ptr(), 0)

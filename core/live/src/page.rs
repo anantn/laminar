@@ -520,6 +520,12 @@ esac
         let page = next()?;
         assert_eq!((page.url, page.why), (format!("https://desk.example.ts.net:{port}"), String::new()));
         assert!(served.exists());
+        let mut local = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+        local.set_read_timeout(Some(Duration::from_secs(3)))?;
+        std::io::Write::write_all(&mut local, format!("GET / HTTP/1.1\r\nHost: desk.example.ts.net:{port}\r\nTailscale-User-Login: me@example\r\n\r\n").as_bytes())?;
+        let mut body = String::new();
+        local.read_to_string(&mut body)?;
+        assert!(body.starts_with("HTTP/1.1 200") && body.contains("<title>"));
         bound.lock().unwrap().pop();
         assert_eq!(next()?.why, "tailscale");
         gone("the address went");

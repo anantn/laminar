@@ -2101,9 +2101,8 @@ mod pairing_tests {
         within(Duration::from_secs(30), a_host_offers_only_the_screens_it_has_body)
     }
     fn a_host_offers_only_the_screens_it_has_body() -> Result<()> {
-        let usual = if cfg!(target_os = "linux") { 0b001 } else { 0b111 };
         // (display at the viewer's size, what the host sets) and what comes of it.
-        for (own, set, screens) in [(0, 0, 0b010), (1, 0, usual), (0, 0b111, 0b111), (1, 0b111, 0b111)] {
+        for (own, set, screens) in [(0, 0, 0b010), (1, 0, 0b111), (0, 0b111, 0b111), (1, 0b111, 0b111), (1, 0b011, 0b011)] {
             let (listener, addr, mut hs, mut vs) = pair_viewers(1)?;
             thread::scope(|scope| -> Result<()> {
                 let host = scope.spawn(|| -> Result<u32> {
@@ -2126,8 +2125,8 @@ mod pairing_tests {
                 let size = if own == 1 { (320, 240) } else { (640, 400) };
                 assert_eq!((vs[0].width, vs[0].height), size);
                 live_close(&mut v);
-                // Dark only when the host has a display for the viewer.
-                assert_eq!(host.join().unwrap()?, 2 * own);
+                // Dark only when the host offers Exclusive.
+                assert_eq!(host.join().unwrap()?, if screens & 4 != 0 { 2 * own } else { own });
                 Ok(())
             })?;
         }

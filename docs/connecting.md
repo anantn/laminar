@@ -34,7 +34,7 @@ With a Windows host, the viewer needs hardware that decodes HEVC or AV1. If the 
 
 **Mac and Windows hosts:** choose *This Mac* or *This PC* in Laminar and turn on *Use this Mac from a browser* or *Use this PC from a browser*. Then open the address shown below it on the viewer.
 
-**Linux hosts with X11:** allow Laminar to use Tailscale once, then stop normal sharing and start it with the page:
+**Linux hosts:** allow Laminar to use Tailscale once, then stop normal sharing and start it with the page:
 
 ```sh
 sudo tailscale set --operator=$USER

@@ -1343,10 +1343,10 @@ impl Pair {
             response
         };
         // Only-this-screen is a request: a host that cannot turn its own
-        // monitors dark (Linux) still serves a separate display.
+        // monitors dark still serves a separate display.
         if !host
             && hello.only_phone
-            && !((remote.windows || remote.mac) && remote.only_phone && remote.phone_session)
+            && !((remote.windows || remote.mac || remote.screens.is_some_and(|s| s & 4 != 0)) && remote.only_phone && remote.phone_session)
         {
             eprintln!("host keeps its own monitors on: separate display");
         }
@@ -1894,6 +1894,12 @@ impl Hello {
         self.session == offer.session && (self.width, self.height) != (width, height)
     }
     fn choose_screen(&mut self, offer: &mut Self) -> Result<()> {
+        // An unsupported request may fall back to a separate display or a
+        // mirror. Never turn off monitors unless both sides asked for it.
+        if let Some(screens) = self.screens {
+            offer.only_phone &= screens & 4 != 0;
+            offer.pc_screen |= !offer.only_phone && screens & 3 == 2;
+        }
         if let Some(size) = self.primary_size {
             self.mirror = offer.pc_screen.then_some(size);
             self.phone_session = !offer.pc_screen;
@@ -2063,6 +2069,19 @@ fn windows_screen_choice() -> Result<()> {
             [offer.width, offer.height],
             if pc_screen { [2560, 1440] } else { [1398, 2034] }
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn no_display_beside_the_monitors_leaves_them_on() -> Result<()> {
+    for (screens, only_phone, own) in [(6, false, true), (6, true, false), (7, false, false), (3, true, false), (2, true, true), (1, false, false)] {
+        let mut host = Hello { primary_size: Some([2560, 1440]), screens: Some(screens), ..Default::default() };
+        let mut offer = Hello { width: 1400, height: 900, only_phone, ..Default::default() };
+        host.choose_screen(&mut offer)?;
+        assert_eq!(offer.phone_session, !own, "{screens} {only_phone}");
+        assert_eq!(host.only_phone, only_phone && screens & 4 != 0);
+        assert_eq!([offer.width, offer.height], if own { [2560, 1440] } else { [1400, 900] });
     }
     Ok(())
 }

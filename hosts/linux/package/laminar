@@ -17,6 +17,7 @@ Laminar shares this computer's screen with your own devices.
   laminar viewers         the devices that were let in
   laminar remove ID       forget one of them
   laminar share [OPTIONS] share from this terminal until you close it
+  laminar share --page PORT  also share in a browser over Tailscale
 
 Settings go in ~/.config/laminar.conf, one a line, such as LAMINAR_NO_HARDWARE=1.
 T

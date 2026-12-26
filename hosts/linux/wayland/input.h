@@ -2,6 +2,7 @@
 // desktop takes them like a device of its own, so nothing here needs /dev/uinput or a prompt.
 #pragma once
 #include "desk.h"
+#include "hold.h"
 #include "../input.h"
 #include <linux/input-event-codes.h>
 #include <map>
@@ -150,7 +151,11 @@ struct Hand {
   unsigned w = 1, h = 1;          // the picture, in dots
   int width = 1, height = 1;      // the same in the desktop's units
   double x = -1, y = -1;          // where we last put the pointer, in dots, or -1
-  bool locked = false;            // a program holds the pointer
+  Hold hold;
+  void output(const Desk::Output &o) {
+    bool hypr = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    if (hypr || strstr(getenv("XDG_CURRENT_DESKTOP") ?: "", "KDE")) hold.check(hypr, o.x, o.y);
+  }
   std::vector<int> tapped{};      // down now, released in reverse. Below 0: a character
   double tappedAt = 0;
 
@@ -207,14 +212,17 @@ struct Hand {
     if (a.kind != 1 && a.kind != 8) untap(); // whatever comes next comes after it
     switch (a.kind) {
     case 1:
+      hold.motion(a.x, a.y);
       step(a.x, a.y);
       if (x >= 0) x = std::clamp(x + a.x, 0., w - 1.), y = std::clamp(y + a.y, 0., h - 1.);
       break;
     case 8: {
       double nx = double(a.x) * (w - 1) / 65535, ny = double(a.y) * (h - 1) / 65535;
       // To a program that holds the pointer only steps mean something.
-      if (locked && x >= 0) step(nx - x, ny - y);
-      else place(nx, ny);
+      if (hold.hidden && x >= 0 && (hold.locked || std::max(std::abs(nx - x), std::abs(ny - y)) < 100)) {
+        hold.motion(nx - x, ny - y);
+        step((nx - x) * width / w, (ny - y) * height / h);
+      } else place(nx, ny);
       x = nx, y = ny;
       break;
     }
@@ -303,7 +311,7 @@ struct Straight : Hand {
     zwlr_virtual_pointer_v1_frame(mouse);
   }
   void step(double dx, double dy) override {
-    zwlr_virtual_pointer_v1_motion(mouse, clock(), wl_fixed_from_double(dx * width / w), wl_fixed_from_double(dy * height / h));
+    zwlr_virtual_pointer_v1_motion(mouse, clock(), wl_fixed_from_double(dx), wl_fixed_from_double(dy));
     zwlr_virtual_pointer_v1_frame(mouse);
   }
   void turn(bool across, int n) override {
