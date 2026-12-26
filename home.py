@@ -55,7 +55,7 @@ def runs():
     targets = ["#mac", "#windows", "#linux", BROWSER, "#deck", "#testflight", "#android"]
     if site.WHEN == "now":
         targets = ["#start", "#start", "#start", BROWSER, "#start", "#testflight", ANDROID_TEST]
-    notes = {"#testflight": "Join the TestFlight waitlist", ANDROID_TEST: "Join the closed beta", "#android": "Join the closed beta"}
+    notes = {"#testflight": "Join the TestFlight waitlist", ANDROID_TEST: "Join the open beta", "#android": "Join the open beta"}
     links = []
     for (name, icon), href in zip(icons.RUNS, targets, strict=True):
         note = f"<small>{notes[href]}</small>" if href in notes else ""
@@ -97,10 +97,10 @@ def gets():
     ]
     viewers = [
         choice("android", "Android", icons.ANDROID, "Viewer",
-               "Android 11 or newer · 64-bit ARM<br>"
+               "Android 11 or newer · 64-bit ARM<br>Open beta, anyone can join.<br>"
                f'1. <a href="{ANDROID_TEST}">Join the testers’ group</a>.<br>'
                f'2. <a href="{ANDROID_APP}">Get the app</a> with the same Google account.'
-               f'<br>Or, <a href="{ANDROID_BUILD}">build it yourself</a> today.',
+               f'<br>Or, <a href="{ANDROID_BUILD}">build it yourself</a>.',
                ANDROID_TEST, "Join the group"),
         ios,
         choice("browser", "Browser", icons.BROWSER, "Viewer",
