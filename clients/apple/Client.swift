@@ -612,6 +612,22 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   /// What locks it is a permission prompt.
   @Published var hostAsks = false
+  private var adminSince: CFTimeInterval?
+  @Published var adminFront = false
+  func reportAdmin(_ on: Bool, at now: CFTimeInterval) {
+    if !on { adminSince = nil }
+    else if adminSince == nil { adminSince = now }
+    let show = adminSince.map { now - $0 >= 1 } ?? false
+    if adminFront != show { adminFront = show }
+  }
+  var adminNotice: String {
+    #if os(iOS)
+    let action = T("Laminar can’t control it. Tap another window or the taskbar to go on.")
+    #else
+    let action = T("Laminar can’t control it. Click another window or the taskbar to go on.")
+    #endif
+    return T("A window at \(hostName) runs as administrator") + "\n" + action
+  }
   enum PermissionNotice { case allowed, connected, retrying }
   func permissionNotice(_ state: PermissionNotice) -> String {
     let title = T("\(hostName) asks for permission")
@@ -1656,6 +1672,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         self.takesCopies = false
         self.macLocked = false
         self.hostAsks = false
+        self.reportAdmin(false, at: 0)
         self.retryAsking = false
         self.consumeModifiers(clearAll: true)
         self.remoteWindows = windows
@@ -3183,6 +3200,7 @@ struct ViewerContent: View {
             }
           }
           link.macLocked = CommandLine.arguments.contains("--ui-mac-locked")
+          link.adminFront = CommandLine.arguments.contains("--ui-admin")
           // --ui-asks: a permission prompt is up there, also with --ui-reconnecting.
           if CommandLine.arguments.contains("--ui-asks") { (link.macLocked, link.hostAsks, link.retryAsking) = (true, true, true) }
           if let text = argument("--ui-copying") { link.copying = text }

@@ -90,7 +90,13 @@ export function panel(rows, feet, onRing) {
       clearTimeout(said);
       $('toast').textContent = text;
       $('toast').hidden = false;
-      said = setTimeout(() => { $('toast').hidden = true; }, ms);
+      const timer = said = setTimeout(() => { $('toast').hidden = true; }, ms);
+      return () => {
+        if (said === timer) {
+          clearTimeout(timer);
+          $('toast').hidden = true;
+        }
+      };
     },
   };
   const pick = (r) => {

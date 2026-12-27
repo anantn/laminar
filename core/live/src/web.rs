@@ -527,6 +527,7 @@ extern "C" fn web_status(w: &mut Web) -> i32 {
             "windows": l.remote_windows, "mac": l.remote_mac,
             "width": l.w, "height": l.h,
             "controlling": t.controlling, "locked": t.locked, "asking": t.locked && t.asking,
+            "admin_front": !t.locked && t.admin_front == Some(true),
             "rtt": rtt, "loss": t.loss, "health": health,
             // More's Screen choices, and the ids behind those from 16 up.
             "screens": crate::monitors::choices(l.screens, &l.monitors, l.computer.to_str()?),

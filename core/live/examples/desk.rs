@@ -18,6 +18,7 @@
 //! an app listens to the microphone: while there is a file OUT/listens.
 //!
 //! It is locked while there is a file OUT/locked, and a permission prompt is up while there is OUT/asks.
+//! OUT/admin_front puts an administrator window in front.
 //! A viewer may only watch while there is a file OUT/watch.
 //!
 //! With MONITORS it starts itself again, `--beside MONITOR` in place of CODE, for one more
@@ -82,6 +83,7 @@ struct Adapter {
     poll: *const c_void,
     surface: *const c_void,
     asking: Option<extern "C" fn() -> bool>,
+    admin_front: Option<extern "C" fn() -> bool>,
 }
 #[repr(C)]
 struct Settings {
@@ -399,6 +401,9 @@ fn there(name: &str) -> bool {
 extern "C" fn locked() -> bool {
     there("locked") || there("asks")
 }
+extern "C" fn admin_front() -> bool {
+    there("admin_front")
+}
 extern "C" fn asks() -> bool {
     there("asks")
 }
@@ -601,6 +606,7 @@ fn main() {
                 poll: null(),
                 surface: null(),
                 asking: Some(asks),
+                admin_front: Some(admin_front),
             };
             live_adapter(live, adapter);
             live_set_computer(live, c("Made-up desktop").as_ptr());

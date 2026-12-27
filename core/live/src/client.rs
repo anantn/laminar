@@ -11,6 +11,7 @@ impl Live {
         let timing = &mut self.timing;
         s.controlling = u32::from(timing.controlling);
         s.locked = if timing.locked { 1 + u32::from(timing.asking) } else { 0 };
+        s.admin_front = u32::from(!timing.locked && timing.admin_front == Some(true));
         s.bytes = timing.bytes;
         s.pointer_seq = timing.pointer_seq;
         s.input_ack = timing.input_ack;

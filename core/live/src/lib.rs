@@ -183,6 +183,8 @@ pub struct Sample {
     pub rough: u32,
     /// 1 while the host takes what is copied or chosen here (clip.rs).
     pub takes_copies: u32,
+    /// 1 while a window running as administrator is in front on the desktop.
+    pub admin_front: u32,
 }
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Stamp {
@@ -275,6 +277,8 @@ enum Message {
     /// Host to a viewer with asking, before the next Locked(true) and whenever
     /// it changes: whether that is a permission prompt.
     Asking(bool),
+    /// Host to viewer with admin_front, initially and on changes.
+    AdminFront(bool),
 }
 
 /// Why a session ended on purpose. A network drop is none of these.
@@ -382,6 +386,8 @@ struct Timing {
     locked: bool,
     /// It is a permission prompt and no lock.
     asking: bool,
+    // None until the first report, even if the first answer is false.
+    admin_front: Option<bool>,
     /// The host said that its controller has no reader.
     pad_idle: bool,
     deskpad: deskpad::DeskPad,

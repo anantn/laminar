@@ -552,6 +552,9 @@ struct LockedSays: View {
           LockedNotice(text: link.hostAsks ? link.permissionNotice(allowed ? .allowed : .connected) : T("\(link.hostName) is locked"),
                        action: !allowed ? nil : link.hostAsks ? T("Answer here") : T("Unlock here"),
                        act: { link.showLocked() }, dismiss: { hidden = true })
+        } else if link.adminFront && !hidden {
+          LockedNotice(text: link.adminNotice, act: {}, dismiss: { hidden = true })
+            .padding(.bottom, 48)  // the taskbar stays free
         }
       }
     }
@@ -561,6 +564,7 @@ struct LockedSays: View {
       if !link.macLocked { locked.says = "" }
     }
     .onChange(of: link.hostAsks) { hidden = false }
+    .onChange(of: link.adminFront) { hidden = false }
   }
 }
 
@@ -594,7 +598,8 @@ struct LockedNotice: View {
     #if os(macOS)
     .modifier(BarGlass(shape: RoundedRectangle(cornerRadius: 24)))
     #else
-    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26))
+    // Its second line has to be readable over a white window, too.
+    .glassEffect(.regular.tint(.black.opacity(0.6)), in: RoundedRectangle(cornerRadius: 26))
     #endif
     .environment(\.colorScheme, .dark)
     .accessibilityElement(children: .contain)

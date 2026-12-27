@@ -60,6 +60,7 @@ The [capability checks](../core/live/src/caps.rs) show what each endpoint offers
 | `mic_on_use` bool | Host: it sends `Listening` when an app there starts or stops using that device. Viewer: it reads that. With it on both sides the viewer sends voice only while an app listens. |
 | `mic_switch` bool | Viewer: it sends `MicSwitch`. Host: it reads that, to make its virtual device the default input meanwhile. Needs `microphone`. |
 | `asking` bool | Host: it can tell a permission prompt from a lock and sends `Asking`. Viewer: it reads that. |
+| `admin_front` bool | Windows can report an administrator window in front. The viewer reads AdminFront. |
 | `dictation` bool | Host: a speech recognizer is ready. Viewer: can send speech for it. |
 | `atomic_refine` bool | Both peers support deferred presentation across refinement chunks and indexed page refinements. Requires `tile_batch`. |
 | `planar_batch` bool | Both peers support predictor 3 for lossless batches. Requires `tile_batch`. |
@@ -109,6 +110,7 @@ A first byte below 32 selects reports. Otherwise use externally tagged JSON, e.g
 | Dictate, Speech, Heard | Need `dictation`. `[run, on]` and `[run, base64 of Opus packets, each after its u16 length]` from the viewer, `[run, state, text]` back. See [dictation](dictation.md#messages). |
 | Controlling, Locked | Host to viewer, bool. Lock changes require lock_status. |
 | Asking | Host to viewer, bool. Requires negotiated `asking`. Whether what Locked reports is a permission prompt (Windows) and no lock. Sent before Locked and whenever it changes while locked. |
+| AdminFront | Host to viewer, bool. Requires negotiated `admin_front`. Sent at session start and on changes. False during a lock or permission prompt. |
 | Focus, Shape, Correction | Host to viewer. Focus is a normalized position, Shape describes the pointer sprite and Correction reconciles predicted motion with host position. |
 | Boundary | Viewer to host. Cumulative motion and optional discrete Action. Modifier bits 1, 2, 4 and 8 select Command, Option, Control and Shift. |
 | Reconfigure, Receipt, Rumble | Display reconfiguration, timing receipt and gamepad feedback. |

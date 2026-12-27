@@ -112,13 +112,17 @@ fn see(viewer: Dialed, seconds: u64, steps: &[&str]) -> Result<()> {
     println!("{w}x{h}, a Windows PC: {}", viewer.windows_host());
     let mut planes = [vec![0; (w * h * 4) as usize], vec![0; (w * h * 4) as usize]];
     let (start, mut told, mut pictures, mut said) = (Instant::now(), 0, 0, None);
-    let mut cursor = None;
+    let (mut cursor, mut admin) = (None, None);
     let mut steps = steps.iter();
     let (mut next, mut acts) = (Instant::now(), std::collections::VecDeque::<Action>::new());
     while start.elapsed() < Duration::from_secs(seconds) {
         viewer.step()?;
         let (mut s, [base, video]) = (Sample::default(), &mut planes);
         pictures += u32::from(viewer.layers(base, video, &mut s)?);
+        if admin != Some(s.admin_front) {
+            admin = Some(s.admin_front);
+            println!("{:.2} s: admin_front={}", start.elapsed().as_secs_f32(), s.admin_front);
+        }
         if s.generation != 0 && said != Some(s.locked) {
             said = Some(s.locked);
             println!("{:.2} s: {}", start.elapsed().as_secs_f32(), ["open", "locked", "asks for permission"][s.locked.min(2) as usize]);

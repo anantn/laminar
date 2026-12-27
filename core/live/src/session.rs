@@ -1030,6 +1030,9 @@ impl Live {
             }
             Message::Controlling(on) if !self.host => self.timing.controlling = on,
             Message::Locked(on) if !self.host => self.timing.locked = on,
+            Message::AdminFront(on) if !self.host && self.negotiated.has(caps::Capability::AdminFront) => {
+                self.timing.admin_front = Some(on);
+            }
             Message::Asking(on) if !self.host => self.timing.asking = on,
             Message::Playing(on) if !self.host => self.timing.pad_idle = !on,
             Message::Listening(on) if !self.host && self.negotiated.has(MicOnUse) => {

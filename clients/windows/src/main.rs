@@ -261,7 +261,9 @@ fn bar_shot(app: &mut App, out: &str) -> Result<()> {
     // --ui-locked=asks|locked|says|prompt|again|signin, and the PC's own
     // screen as a JPEG for the last three.
     let mut locked = locked::Locked::new(&creator, "gamepc:49761", "gamepc");
-    if let Some(what) = std::env::args().find_map(|a| a.strip_prefix("--ui-locked=").map(str::to_owned)) {
+    if std::env::args().any(|a| a == "--ui-admin") {
+        locked.example("admin", None)?;
+    } else if let Some(what) = std::env::args().find_map(|a| a.strip_prefix("--ui-locked=").map(str::to_owned)) {
         locked.example(&what, std::env::args().find_map(|a| a.strip_prefix("--ui-locked-picture=").map(str::to_owned)))?;
     }
     for pass in 0..3 {

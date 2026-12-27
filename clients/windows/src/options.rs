@@ -6,7 +6,7 @@
 /// Options without a value, then those that take one (`--name=value`).
 const PLAIN: &[&str] = &[
     "bridge", "computer", "cpu-video", "ctrl-cmd", "deck", "fullscreen", "paced", "probe-video",
-    "reduce-motion", "strict", "studio", "ui-closed", "ui-linux", "ui-mac", "ui-marks", "ui-mic-none", "ui-mic-on", "ui-mic-waits", "ui-more", "ui-pad",
+    "reduce-motion", "strict", "studio", "ui-admin", "ui-closed", "ui-linux", "ui-mac", "ui-marks", "ui-mic-none", "ui-mic-on", "ui-mic-waits", "ui-more", "ui-pad",
     "ui-toast", "vsync", "win-cmd", "windowed",
 ];
 const VALUED: &[&str] = &[

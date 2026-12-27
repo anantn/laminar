@@ -852,14 +852,31 @@ private final class OffscreenWindow: NSWindow {
     }
     locked.stop()
     for (name, size) in [("", CGSize(width: 960, height: 560)), ("-narrow", CGSize(width: 680, height: 400))] {
-      func over() -> some View {
+      func over(desktop: Bool = false) -> some View {
         ZStack {
           ViewerControls(link: link, menu: link.menu, keyboard: .constant(false), screen: CGRect(origin: .zero, size: size))
           LockedOverlay(link: link, locked: locked)
         }.frame(width: size.width, height: size.height)
-          .background { Image(decorative: signin, scale: 1).resizable().aspectRatio(contentMode: .fill) }.clipped()
+          .background {
+            if desktop, let desk = NSImage(contentsOfFile: "desk.png") {
+              Image(nsImage: desk).resizable().aspectRatio(contentMode: .fill)
+            } else {
+              Image(decorative: signin, scale: 1).resizable().aspectRatio(contentMode: .fill)
+            }
+          }.clipped()
       }
       setenv("LAMINAR_FLAT_GLASS", "1", 1)
+      link.macLocked = false
+      link.reportAdmin(true, at: 0)
+      link.reportAdmin(true, at: 0.99)
+      precondition(!link.adminFront)
+      link.reportAdmin(false, at: 1)
+      link.reportAdmin(true, at: 2)
+      link.reportAdmin(true, at: 3)
+      precondition(link.adminFront)
+      try snapshot("stream-admin" + name, over(desktop: true), size: size)
+      link.reportAdmin(false, at: 4)
+      precondition(!link.adminFront)
       (link.macLocked, link.hostAsks) = (true, true)
       try snapshot("locked-asks" + name, over(), size: size)
       link.selected?.id = "not-let-in"

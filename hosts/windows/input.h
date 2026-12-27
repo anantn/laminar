@@ -271,6 +271,10 @@ public:
     connected.notify_one();
     fprintf(stderr, "Controlling client connected\n");
   }
+  static bool adminFront() {
+    std::lock_guard guard(mutex);
+    return front.blocked();
+  }
   static void shutdown() {
     std::lock_guard guard(mutex);
     if (active) active->stopped = true;

@@ -631,7 +631,8 @@ struct SessionView: View {
           .foregroundStyle(Color.mist).frame(maxWidth: .infinity, maxHeight: .infinity)
           .onAppear { Task { focus = "reconnect" } }
       }
-      if let toast = connected && link.hostAsks ? link.permissionNotice(.connected) : toast {
+      let notice = link.hostAsks ? link.permissionNotice(.connected) : link.adminFront ? link.adminNotice : nil
+      if let toast = connected ? (notice ?? toast) : toast {
         Text(toast).multilineTextAlignment(.center).font(.system(size: 29, weight: .medium)).foregroundStyle(Color.mist)
           .padding(.horizontal, 34).padding(.vertical, 18).background(Color.overlayStrong, in: Capsule())
           .padding(70).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)

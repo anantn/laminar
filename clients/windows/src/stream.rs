@@ -878,6 +878,7 @@ impl App {
                 self.pads.poll(viewer, self.parent.front && input.focused, now, &mut next_poll);
                 let was = locked.open;
                 input.dirty |= locked.poll(Some(s.locked));
+                input.dirty |= locked.admin_front(s.admin_front != 0 && s.controlling != 0 && s.locked == 0, now);
                 if locked.clock() {
                     viewer.combo(&[super::locked::NO_KEY]);
                 }

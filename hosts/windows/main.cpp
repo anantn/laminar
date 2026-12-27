@@ -671,6 +671,7 @@ int main(int argc, char **argv) try {
   // viewers show the computer as locked until someone answers it.
   adapter.locked = [] { return locked() || asking(); };
   adapter.asking = [] { return !locked() && asking(); };
+  adapter.admin_front = DesktopInput::adminFront;
   DesktopInput::promptUp = [] {
     // Also checked on every move. Ask about our desktop without opening another.
     BOOL receives = FALSE;

@@ -4200,6 +4200,60 @@ fn stale_input_cannot_escape_a_closed_channel() {
 }
 
 #[test]
+fn admin_front_requires_both_ends_and_reports_the_first_state() -> Result<()> {
+    use caps::Capability::AdminFront;
+    extern "C" fn high() -> bool { true }
+    extern "C" fn ordinary() -> bool { false }
+    SIM_TIME.set(1);
+    for (reports, reads) in [(true, false), (false, true), (true, true)] {
+        let mut host = Live::new(true);
+        let mut viewer = Live::new(false);
+        host.adapter.locked = Some(ordinary);
+        host.adapter.asking = Some(ordinary);
+        if reports {
+            host.adapter.admin_front = Some(ordinary);
+        }
+        let mut offered = viewer.capabilities(false, false);
+        assert!(offered.has(AdminFront));
+        if !reads {
+            offered.remove(AdminFront);
+        }
+        host.negotiated = host.capabilities(false, false).common(offered);
+        viewer.negotiated = host.negotiated;
+        let both = reports && reads;
+        assert_eq!(host.negotiated.has(AdminFront), both);
+        let mut sample = Sample::default();
+        for (on, changed) in [(false, true), (true, true), (true, false), (false, true)] {
+            if reports {
+                host.adapter.admin_front = Some(if on { high } else { ordinary });
+            }
+            assert_eq!(ffi::live_locked(&mut host, false, Some(false)), 1);
+            assert_eq!(host.timing.pending.len(), usize::from(both && changed));
+            if let Some(msg) = host.timing.pending.pop_front() {
+                assert!(matches!(msg, Message::AdminFront(value) if value == on));
+                viewer.handle(msg)?;
+            }
+            viewer.layers(&mut [], &mut [], &mut sample)?;
+            assert_eq!(sample.admin_front, u32::from(on && both));
+            assert_eq!(sample.locked, 0);
+        }
+        if both {
+            host.adapter.admin_front = Some(high);
+            for (locked, asks, says) in [(false, false, 0), (true, true, 2), (true, false, 1), (false, false, 0)] {
+                assert_eq!(ffi::live_locked(&mut host, locked, Some(asks)), 1);
+                while let Some(msg) = host.timing.pending.pop_front() {
+                    viewer.handle(msg)?;
+                }
+                viewer.layers(&mut [], &mut [], &mut sample)?;
+                assert_eq!((sample.locked, sample.admin_front), (says, u32::from(!locked)));
+            }
+        }
+    }
+    SIM_TIME.set(0);
+    Ok(())
+}
+
+#[test]
 fn lock_updates_are_independent_of_control() -> Result<()> {
     let mut client = Live::new(false);
     let mut host = Live::new(true);

@@ -1,7 +1,7 @@
 // Drive the page in a real browser against the made-up desktop on loopback.
 //   node clients/web/test.mjs
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { browser, desk as start, finish, HOST, opened, out, PAGE, pair, run, wait } from './desk.mjs';
@@ -60,8 +60,43 @@ try {
   results['pair to first picture, ms'] = -await pair(page) + Date.now();
   results['still desktop'] = await settled('start');
 
-  // Input. The host prints what it was asked to do.
   await wait('control', async () => (await state())?.controlling);
+  const admin = join(out, 'admin_front'), watch = join(out, 'watch'), asks = join(out, 'asks');
+  const visible = () => page.evaluate(() => {
+    const toast = document.getElementById('toast');
+    return !toast.hidden && toast.textContent.includes('runs as administrator');
+  });
+  try {
+    await writeFile(watch, '');
+    await wait('watch only', async () => !(await state()).controlling);
+    await writeFile(admin, '');
+    await wait('administrator while watching', async () => (await state()).admin_front);
+    await page.waitForTimeout(1200);
+    if (await visible()) throw new Error('administrator notice while watching');
+    await rm(watch);
+    await wait('control again', async () => (await state()).controlling);
+    for (let i = 0; i < 2; ++i) {
+      if (i) await writeFile(admin, '');
+      await wait('administrator in front', async () => (await state()).admin_front);
+      if (await visible()) throw new Error('administrator notice too soon');
+      await wait('administrator notice', visible);
+      if (i) {
+        await writeFile(asks, '');
+        await wait('permission prompt replaces administrator notice', async () => {
+          const s = await state();
+          return s.asking && !s.admin_front && !(await visible());
+        });
+      }
+      await rm(admin);
+      await wait('administrator gone', async () => !(await state()).admin_front && !(await visible()));
+    }
+  } finally {
+    await rm(admin, { force: true });
+    await rm(watch, { force: true });
+    await rm(asks, { force: true });
+  }
+  await wait('permission prompt gone', async () => !(await state()).locked);
+  // Input. The host prints what it was asked to do.
   const box = await page.locator('#screen').boundingBox();
   await page.mouse.move(box.x + 640, box.y + 400);
   // Playwright's Firefox moves one pixel lower than asked.

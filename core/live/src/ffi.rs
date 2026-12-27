@@ -1338,6 +1338,15 @@ pub(super) extern "C" fn live_controlling(l: &mut Live, enabled: i32) -> i32 {
 pub(super) fn live_locked(l: &mut Live, locked: bool, asking: Option<bool>) -> i32 {
     status(|| {
         ensure!(l.host);
+        if l.negotiated.has(caps::Capability::AdminFront)
+            && let Some(probe) = l.adapter.admin_front
+        {
+            let on = !locked && !asking.unwrap_or(false) && probe();
+            if l.timing.admin_front != Some(on) {
+                l.control(Message::AdminFront(on))?;
+                l.timing.admin_front = Some(on);
+            }
+        }
         if let Some(asking) = asking
             && locked
             && l.timing.asking != asking

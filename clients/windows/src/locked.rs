@@ -415,6 +415,8 @@ pub struct Locked<'a> {
     says: String,
     password: Secret,
     hidden: bool,
+    admin_since: Option<f64>,
+    admin: bool,
     /// What the host says: 0, 1 locked, 2 a permission prompt.
     is: u32,
     hits: Vec<(Hit, FRect)>,
@@ -461,6 +463,8 @@ impl<'a> Locked<'a> {
             says: String::new(),
             password: Secret::default(),
             hidden: false,
+            admin_since: None,
+            admin: false,
             is: 0,
             hits: vec![],
             prompt_top: 0.,
@@ -769,13 +773,35 @@ impl<'a> Locked<'a> {
         self.hits.iter().any(|(_, r)| super::cursor::inside(*r, p))
     }
 
+    /// Time on the ordinary desktop, independent of the lock screen's state.
+    pub fn admin_front(&mut self, on: bool, now: f64) -> bool {
+        let show = if on {
+            now - *self.admin_since.get_or_insert(now) >= 1.
+        } else {
+            self.admin_since = None;
+            false
+        };
+        if self.admin == show {
+            return false;
+        }
+        self.admin = show;
+        self.hidden = false;
+        true
+    }
+
     /// The notice over the picture. `bar` is where the bar is, empty if closed.
     pub fn notice(&mut self, c: &mut WindowCanvas, p: &mut Painter, (w, h): (f32, f32), bar: FRect) -> Result<()> {
         self.hits.clear();
+        let mut low = 16.;
         let (text, action) = if !self.says.is_empty() {
             (self.says.clone(), None)
         } else if self.is != 0 && !self.hidden {
             notice_words(&self.name, self.is, self.allowed)
+        } else if self.admin && !self.hidden {
+            let title = tr!("A window at {name} runs as administrator", name = self.name);
+            let more = tr!("Laminar can’t control it. Click another window or the taskbar to go on.");
+            low = 64.; // the taskbar stays free
+            (format!("{title}\n{more}"), None)
         } else {
             return Ok(());
         };
@@ -788,7 +814,7 @@ impl<'a> Locked<'a> {
         };
         let (tall, gap) = (if more.is_empty() { 48. } else { 58. }, if act > 0. { 14. } else { 0. });
         let wide = 18. + words + gap + act + 6. + 28. + 10.;
-        let mut r = FRect::new((w - wide) / 2., h - 16. - tall, wide, tall);
+        let mut r = FRect::new((w - wide) / 2., h - low - tall, wide, tall);
         // In a narrow window it moves up above the bar.
         if bar.w > 0. && r.x + r.w > bar.x - 8. && r.x < bar.x + bar.w && r.y + r.h > bar.y {
             r.y = bar.y - 10. - tall;
@@ -929,6 +955,10 @@ impl<'a> Locked<'a> {
     /// For the pictures of `bar_shot`.
     pub fn example(&mut self, what: &str, picture: Option<String>) -> Result<()> {
         self.name = "Office PC".into();
+        if what == "admin" {
+            self.admin = true;
+            return Ok(());
+        }
         // The headless sheet can also draw the notice for a device let in by Windows.
         self.allowed = what == "asks-here" || cfg!(windows) && what != "asks-there";
         self.is = if matches!(what, "asks" | "asks-here" | "asks-there") { 2 } else { 1 };

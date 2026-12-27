@@ -26,7 +26,7 @@ capabilities! {
     MouseButtons=>"mouse_buttons", MicOnUse=>"mic_on_use",
     H264=>"h264", FreshDial=>"fresh_dial", MovedText=>"moving_text",
     SparePackets=>"spare_packets", Asking=>"asking", DragOut=>"drag_out", PostQuantum=>"post_quantum",
-    MicSwitch=>"mic_switch", BigCursor=>"big_cursor"
+    MicSwitch=>"mic_switch", BigCursor=>"big_cursor", AdminFront=>"admin_front"
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +103,8 @@ pub(super) struct Adapter {
     pub surface: Encode,
     /// Why `locked` says yes: a permission prompt is up, and nobody has locked it.
     pub asking: LockProbe,
+    /// Whether a window running as administrator is in front on the desktop.
+    pub admin_front: LockProbe,
 }
 
 #[unsafe(no_mangle)]
@@ -227,6 +229,9 @@ impl Live {
             if a.asking.is_some() {
                 caps.insert(Asking)
             }
+            if a.admin_front.is_some() {
+                caps.insert(AdminFront)
+            }
             if a.playing.is_some() {
                 caps.insert(Playing)
             }
@@ -254,6 +259,7 @@ impl Live {
             register!(MouseButtons, live_input);
             register!(LockStatus, Live::layers);
             register!(Asking, Live::layers);
+            register!(AdminFront, Live::layers);
             #[cfg(not(target_family = "wasm"))]
             register!(Playing, viewer::Viewer::pad_idle);
             register!(Microphone, sound::live_microphone);
@@ -353,7 +359,7 @@ fn parity() {
     ) -> usize {
         0
     }
-    live_adapter(&mut pc, Adapter { surface: Some(encode), controller: Some(pad), asking: Some(locked), ..shared });
+    live_adapter(&mut pc, Adapter { surface: Some(encode), controller: Some(pad), asking: Some(locked), admin_front: Some(locked), ..shared });
     live_adapter(&mut viewer, Adapter { poll: Some(poll), ..Default::default() });
     let mut linux = Live::new(true);
     live_adapter(

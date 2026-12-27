@@ -255,6 +255,7 @@ struct Strip {
     without: Vec<&'static str>,
     /// 1 locked, 2 a permission prompt is up.
     locked: u32,
+    admin_front: bool,
     /// The computer has a Laminar microphone, it is switched on, and it is
     /// open: on a computer that can tell, only while an app there listens.
     mic: [bool; 3],
@@ -921,6 +922,7 @@ fn stream(
                 mac: viewer.mac_host(),
                 menu: held.menu.clone(),
                 without: ["windows", "search", "dictate"].into_iter().filter(|&id| if id == "dictate" { !viewer.dictation() } else { !ring::has(id, viewer.mac_host(), viewer.windows_host()) }).collect(),
+                admin_front: s.admin_front != 0 && s.controlling != 0,
                 locked: if viewer.windows_host() { s.locked } else { 0 },
                 mic: [viewer.microphone(), mic, mic && used != Some(false)],
                 dictating: viewer.dictation().then_some(held.dictating),

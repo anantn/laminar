@@ -215,7 +215,23 @@ class Session {
     // it is also the way out of the session.
     else if (!localStorage.getItem(OPENED)) controls.say(T`Press ${key} twice for the menu`, 12000);
   }
+  clearAdmin() {
+    clearTimeout(this.adminTimer);
+    this.adminTimer = undefined;
+    this.dismissAdmin?.();
+    this.dismissAdmin = undefined;
+  }
   status({ status }) {
+    if (!status.admin_front || !status.controlling || status.locked) this.clearAdmin();
+    else if (this.adminTimer === undefined) {
+      this.adminTimer = setTimeout(() => {
+        if (session !== this) return;
+        const title = T`A window at ${this.name} runs as administrator`;
+        const more = touch() ? T`Laminar can’t control it. Tap another window or the taskbar to go on.`
+          : T`Laminar can’t control it. Click another window or the taskbar to go on.`;
+        this.dismissAdmin = controls.say([title, more].join('\n'));
+      }, 1000);
+    }
     if (status.asking && !this.state?.asking) controls.say(T`End the session to answer at ${this.name}.`);
     this.state = status;
     const s = status;
@@ -295,6 +311,7 @@ class Session {
   }
   end({ why, final, lost, resizing, away: gone, asking }) {
     if (session !== this) return;
+    this.clearAdmin();
     // Not there at all. While it was shown, or coming back from a drop, keep
     // trying (a host that restarts is away for a moment); else say so and stop.
     if (gone) {

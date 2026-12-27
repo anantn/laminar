@@ -588,16 +588,29 @@ fun LockedNotice(text: String, action: String?, act: () -> Unit, dismiss: () -> 
 @Composable
 fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedLink, window: Rect, answer: () -> Unit) {
     val locked = state.optInt("locked")
-    var hidden by remember(locked) { mutableStateOf(false) }
+    val admin = locked == 0 && state.optBoolean("admin_front")
+    var hidden by remember(locked, admin) { mutableStateOf(false) }
+    var showAdmin by remember(admin) { mutableStateOf(false) }
+    LaunchedEffect(admin) {
+        if (admin) {
+            delay(1000)
+            showAdmin = true
+        }
+    }
     val context = LocalContext.current
     val allowed = remember(locked) { locked != 0 && Access.of(context, computer) != null }
     LaunchedEffect(locked) { if (locked == 0) link.says = "" }
     if (link.open) return
     Box(
-        Modifier.absoluteOffset(window.left.dp, window.top.dp).size(window.width.dp, window.height.dp).padding(horizontal = 12.dp).padding(bottom = 16.dp),
+        Modifier.absoluteOffset(window.left.dp, window.top.dp).size(window.width.dp, window.height.dp).padding(horizontal = 12.dp)
+            .padding(bottom = if (admin) 64.dp else 16.dp), // the taskbar stays free
         Alignment.BottomCenter,
     ) {
         if (link.says.isNotEmpty()) LockedNotice(link.says, null, {}) { link.says = "" }
+        else if (showAdmin && !hidden) LockedNotice(
+            F("A window at {name} runs as administrator", title) + "\n" +
+                T("Laminar can’t control it. Tap another window or the taskbar to go on."), null, {},
+        ) { hidden = true }
         else if (locked != 0 && !hidden) LockedNotice(
             if (locked == 2) F("{name} asks for permission", title) +
                 (if (allowed) "" else "\n" + F("End the session to answer at {name}.", title))

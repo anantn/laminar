@@ -487,6 +487,10 @@ typedef struct Adapter {
    * Why `locked` says yes: a permission prompt is up, and nobody has locked it.
    */
   LockProbe asking;
+  /**
+   * Whether a window running as administrator is in front on the desktop.
+   */
+  LockProbe admin_front;
 } Adapter;
 
 typedef struct Modifiers {
@@ -546,6 +550,10 @@ typedef struct Sample {
    * 1 while the host takes what is copied or chosen here (clip.rs).
    */
   uint32_t takes_copies;
+  /**
+   * 1 while a window running as administrator is in front on the desktop.
+   */
+  uint32_t admin_front;
 } Sample;
 
 typedef struct Sprite {
