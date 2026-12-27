@@ -2257,7 +2257,7 @@ int32_t live_share_send(struct ShareClient *c, const char *command);
 /**
  * Types `code` for the new device that shows it (`--pair CODE [NUMBER]`;
  * number 0: the only one that asks) and prints how it went. 1 once it is
- * paired. Up to a few seconds.
+ * paired. Waits up to 35 seconds for the result.
  */
 int32_t live_share_type_code(const char *code, uint32_t id);
 

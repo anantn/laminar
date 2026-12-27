@@ -1113,7 +1113,7 @@ pub unsafe extern "C" fn live_share_send(c: &mut ShareClient, command: *const c_
 
 /// Types `code` for the new device that shows it (`--pair CODE [NUMBER]`;
 /// number 0: the only one that asks) and prints how it went. 1 once it is
-/// paired. Up to a few seconds.
+/// paired. Waits up to 35 seconds for the result.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn live_share_type_code(code: *const c_char, id: u32) -> i32 {
     let code = unsafe { CStr::from_ptr(code) }.to_string_lossy();
@@ -1121,7 +1121,7 @@ pub unsafe extern "C" fn live_share_type_code(code: *const c_char, id: u32) -> i
         eprintln!("Enter the four digits the new device shows.");
         return 0;
     }
-    match default_path().and_then(|p| type_code(&p, id, &code, Duration::from_secs(20))) {
+    match default_path().and_then(|p| type_code(&p, id, &code, Duration::from_secs(35))) {
         Ok(name) => {
             println!("{name} is paired.");
             1
