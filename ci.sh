@@ -74,6 +74,10 @@ if part swift; then
   target/ci/layout
   xcrun swiftc -parse-as-library clients/apple/RemotePad.swift clients/apple/RemotePadTests.swift -o target/ci/remote-pad
   target/ci/remote-pad
+  xcrun swiftc -import-objc-header core/live/include/Live.h clients/apple/SteamPad.swift clients/apple/DualSense.swift clients/apple/SteamPadTests.swift -o target/ci/steam-pad
+  target/ci/steam-pad
+  xcrun swiftc -import-objc-header core/live/include/Live.h clients/apple/SteamPad.swift clients/apple/DualSense.swift clients/apple/SteamMenu.swift clients/apple/SteamMenuTests.swift -o target/ci/steam-menu
+  target/ci/steam-menu
 fi
 if part simulator; then
   SIM_ONLY=1 FIXTURE=1 bash clients/apple/ios.sh

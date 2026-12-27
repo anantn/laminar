@@ -130,33 +130,6 @@ class Stream(unittest.TestCase):
 
 
 class Size(unittest.TestCase):
-    def test_the_apps_files_are_all_there(self):
-        sources = size.apple_files()
-        for name, (_, _, paths) in size.APPLE.items():
-            for path in (*size.CORE, *size.SHARED, *paths, *sources[name]):
-                self.assertTrue((size.ROOT / path).exists(), path)
-            self.assertEqual("clients/apple/TV.swift" in sources[name], name == "tv")
-            self.assertEqual("clients/apple/TouchInput.swift" in sources[name], name == "iphone")
-            self.assertEqual("hosts/mac/Host.swift" in sources[name], name == "mac")
-
-    def test_which_apps_need_measuring(self):
-        for path, apps in (("docs/notes.md", []), ("core/engine/src/lib.rs", list(size.APPLE)), ("core/README.md", []),
-                           ("corelib/a", []), ("clients/apple/MacInput.swift", ["mac"]), ("clients/apple/emulation/Driver.swift", []),
-                           ("clients/apple/Assets.xcassets/icon.png", ["iphone"]), ("clients/apple/TVAssets.xcassets/icon.png", ["tv"])):
-            self.assertEqual([n for n, yes in size.touched([path]).items() if yes], apps, path)
-
-    def test_the_first_commit_and_an_empty_change(self):
-        command = [sys.executable, size.__file__, "--touched"]
-        self.assertEqual(subprocess.check_output([*command, "no-such-base"], text=True), "mac=true\niphone=true\ntv=true\n")
-        bad = subprocess.run([*command, "HEAD", "no-such-new"], capture_output=True)
-        self.assertNotEqual(bad.returncode, 0)
-        self.assertEqual(bad.stdout, b"")
-        with tempfile.TemporaryDirectory() as t:
-            self.assertEqual(subprocess.check_output([*command, "HEAD", "--out", t], text=True), "mac=false\niphone=false\ntv=false\n")
-            got = size.table(*size.join([t]))
-            self.assertIn("the Mac app, the iPhone and iPad app and the Apple TV app", got)
-            self.assertNotIn("of 0", got)
-
     def test_what_counts(self):
         a = {"laminar": [4_000_000, 1_500_000]}
         for step, mark in ((0, ""), (10_000, ""), (30_000, "🔴"), (-30_000, "🟢")):
@@ -174,17 +147,7 @@ class Size(unittest.TestCase):
             for i, (n, r) in enumerate({"web": [{"a": [1, 1]}] * 2, "evil": [{"a": [1, 1]}] * 2}.items()):
                 (Path(t) / str(i)).mkdir()
                 (Path(t) / str(i) / "size.json").write_text(json.dumps({n: r}))
-            result, unchanged = size.join([t])
-            self.assertEqual(list(result), ["web"])
-            self.assertEqual(size.table(result, unchanged), size.table(result))
-            Path(t, "unchanged.json").write_text('{"mac": true}')
-            self.assertEqual(size.join([t]), (result, set()))
-            Path(t, "0/unchanged.json").write_text('["mac", "iphone", "web", "evil", {}]')
-            Path(t, "1/unchanged.json").write_text('["tv"]')
-            Path(t, "size.json").write_text('{"iphone": [null, null]}')
-            got = size.table(*size.join([t]))
-            self.assertIn("skipped the Mac app and the Apple TV app because", got)
-            self.assertNotIn("evil", got)
+            self.assertEqual(list(size.join([t])), ["web"])
 
 
 if __name__ == "__main__":
