@@ -16,7 +16,7 @@ pub struct Pair {
     pub typed: Arc<Mutex<Vec<crate::Action>>>,
     /// What the viewer's person is to do.
     pub does: Arc<Mutex<Vec<crate::Action>>>,
-    stop: Arc<AtomicBool>,
+    pub(super) stop: Arc<AtomicBool>,
     threads: Vec<thread::JoinHandle<()>>,
 }
 pub fn pair(controlled: bool, net: fn(f64) -> (bool, u32)) -> Pair {
@@ -1123,6 +1123,8 @@ fn two_windows_share_one_pasteboard() {
                 while !done.load(SeqCst) && begun.elapsed() < LONG {
                     pass(&z, &a);
                     pass(&a, &z);
+                    pass(&y, &b);
+                    pass(&b, &y);
                     thread::sleep(Duration::from_millis(1));
                 }
             });
@@ -1130,21 +1132,71 @@ fn two_windows_share_one_pasteboard() {
             done.store(true, SeqCst);
         });
     };
-    // Looking at B doesn't fetch an image. Pasting it here does.
+    // Before or after the switch, B gets the promise and A gets no questions.
+    let kind = unsafe { NSPasteboardTypeFileURL };
+    let files = tree(folder.path());
+    let picture = noise(1_500_000);
+    for late in [false, true] {
+        for image in [true, false] {
+            front(1);
+            let offer = if image {
+                Copied { image: Some(picture.clone()), ..text("also text") }
+            } else {
+                copied(files.clone())
+            };
+            a.copied(offer);
+            let id = a.state().copy;
+            if late {
+                front(2);
+            }
+            pass(&a, &z);
+            until(&|| z.state().given == id);
+            assert!(promised(if image { png } else { kind }));
+            if !late {
+                assert!(y.message(PART).unwrap().is_none());
+                front(2);
+            }
+            let t = receive(&y, &b);
+            assert!(z.state().out.is_empty());
+            assert!(z.state().getting.is_empty());
+            assert!(a.state().mine[0].list.get().is_none());
+            if image {
+                assert_eq!((t.text.as_deref(), t.image), (Some("also text"), Some(picture.len())));
+                paste(&|| assert!(b.image(&t).unwrap() == picture));
+            } else {
+                assert_eq!(t.files, ["album", "notes.txt"]);
+                assert_eq!(t.count, 2);
+                let to = tempfile::tempdir().unwrap();
+                paste(&|| { b.save(&t, to.path(), |_, _| true).unwrap(); });
+                assert!(fs::read(to.path().join("album/one.bin")).unwrap() == noise(3_000_000));
+                assert_eq!(fs::read(to.path().join("notes.txt")).unwrap(), b"hello");
+                assert!(to.path().join("album/empty").is_dir());
+            }
+            front(1);
+            assert!(said(&z).iter().all(|m| m[0] == MORE));
+        }
+    }
+    // A locally pasted picture can still be read after its session ends.
     a.copied(Copied { image: Some(noise(100)), ..Default::default() });
     pass(&a, &z);
     until(&|| promised(png));
     front(2);
-    assert!(said(&y).is_empty() && z.state().out.is_empty());
+    let cached = receive(&y, &b);
     paste(&|| assert_eq!(board.dataForType(png).unwrap().to_vec(), noise(100)));
-    assert_eq!(receive(&y, &b).image, Some(100));
+    z.open(2, true, false);
+    until(&|| !promised(png));
+    paste(&|| assert_eq!(b.image(&cached).unwrap(), noise(100)));
+    z.open(1, true, false);
+    front(1);
+    assert!(said(&z).is_empty());
+    front(2);
 
     // A's promise stays on the pasteboard while B is in front and when B ends.
     a.copied(copied(vec![file]));
     pass(&a, &z);
-    let kind = unsafe { NSPasteboardTypeFileURL };
     until(&|| promised(kind));
-    assert!(said(&y).is_empty());
+    assert_eq!(receive(&y, &b).files, ["here"]);
+    assert!(z.state().out.is_empty());
     paste(&|| {
         let url = board.stringForType(kind).unwrap();
         let path = NSURL::URLWithString(&url).unwrap().path().unwrap();
@@ -1615,4 +1667,124 @@ fn a_web_page_gives_and_saves_files() {
     assert_eq!(page.clip.page_files(vec![entry("a", u64::MAX, false), entry("b", 1, false)], false), None);
     assert_eq!(page::name(vec![entry("some/where/notes.txt", 5, false)]), "notes.txt");
     p.end();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+static PUBLISH: Mutex<()> = Mutex::new(());
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn a_paused_paste_between_processes_can_resume_or_stop() {
+    let _lock = PUBLISH.lock().unwrap();
+    let (a, b) = (pair(true, calm).ready(), pair(true, calm).ready());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("long");
+    let bytes = noise(5 * WINDOW);
+    fs::write(&file, &bytes).unwrap();
+    a.host.copied(copied(vec![file]));
+    let t = theirs(&a.viewer);
+    let p = between::publish(&a.viewer, &t).unwrap();
+    a.viewer.given(&t);
+    b.viewer.local((Copied::default(), p.bytes.clone()), None);
+    let t = theirs(&b.host);
+    let until = |done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let paused = || {
+        let mut get = b.host.files(&t, 0, bytes.len() as u64).unwrap();
+        let mut first = vec![0; 100_000];
+        get.read_exact(&mut first).unwrap();
+        assert!(first == bytes[..first.len()]);
+        until(&|| {
+            let full = b.viewer.state().sending.values().any(|t| t.credit == 0 && t.queued >= WINDOW / 2);
+            full && a.viewer.state().getting.values().any(|g| g.credit == 0)
+        });
+        get
+    };
+    let stopped = || a.viewer.state().getting.is_empty() && a.host.progress().is_none();
+    let mut get = paused();
+    thread::sleep(between::REQUEST * 3);
+    let mut rest = vec![];
+    get.read_to_end(&mut rest).unwrap();
+    assert!(rest == bytes[100_000..]);
+    drop(get);
+
+    drop(paused());
+    until(&stopped);
+    for close in [false, true] {
+        let mut get = paused();
+        if close {
+            a.stop.store(true, SeqCst);
+        } else {
+            a.viewer.cancel();
+        }
+        until(&stopped);
+        assert!(io::copy(&mut get, &mut io::sink()).is_err());
+    }
+    a.end();
+    b.end();
+}
+
+/// Only the small private format passes through the system clipboard.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn a_promise_between_processes_is_for_one_copy_and_one_other_computer() {
+    let _lock = PUBLISH.lock().unwrap();
+    let (a, b) = (pair(true, calm).ready(), pair(true, calm).ready());
+    let from = tempfile::tempdir().unwrap();
+    let to = tempfile::tempdir().unwrap();
+    let files = tree(from.path());
+    let at = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    for f in &files {
+        fs::set_times(f, fs::FileTimes::new().set_modified(at)).unwrap();
+    }
+    let offer = |c| {
+        a.host.copied(c);
+        let t = theirs(&a.viewer);
+        let p = between::publish(&a.viewer, &t).unwrap();
+        a.viewer.given(&t);
+        assert!(p.bytes.len() < between::MOST);
+        let copy = || (Copied::default(), p.bytes.clone());
+        let again = Clip::default();
+        again.local(copy(), None);
+        let source = a.viewer.state().peer;
+        again.state().peer = source;
+        for live in [1, 2] {
+            again.open(live, true, false);
+            assert!(again.message(PART).unwrap().is_none());
+        }
+        b.viewer.local(copy(), None);
+        p
+    };
+    b.viewer.front(false);
+    let p = offer(copied(files));
+    assert_eq!(b.host.next(SHORT), None);
+    b.viewer.front(true);
+    let t = theirs(&b.host);
+    assert_eq!(t.files, ["album", "notes.txt"]);
+    assert_eq!(t.count, 2);
+    assert!(a.host.state().mine[0].list.get().is_none());
+    let mut bytes = vec![];
+    b.host.files(&t, 2_999_990, 15).unwrap().read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, [&noise(3_000_000)[2_999_990..], b"hello"].concat());
+    b.host.save(&t, to.path(), |_, _| true).unwrap();
+    assert!(fs::read(to.path().join("album/one.bin")).unwrap() == noise(3_000_000));
+    for name in ["album", "notes.txt"] {
+        assert_eq!(fs::metadata(to.path().join(name)).unwrap().modified().unwrap(), at);
+    }
+    drop(p);
+    let image = noise(1_200_000);
+    let p = offer(Copied { image: Some(image.clone()), ..Default::default() });
+    let picture = theirs(&b.host);
+    assert_eq!(picture.image, Some(image.len()));
+    assert!(b.host.list(&t).is_err()); // never substitute the latest
+    assert!(b.host.image(&picture).unwrap() == image);
+    drop(p);
+    assert!(b.host.image(&picture).is_err());
+    a.end();
+    b.end();
 }

@@ -1,8 +1,8 @@
 //! The Mac's clipboard, for the host and the viewer, on a thread of its own.
 //! macOS tells nobody when something is copied, so it is asked four times a
 //! second. An image and files are promises: they cross when a program pastes.
-use super::{Clip, Copied, IMAGE_LIMIT, News, TEXT_LIMIT, Theirs};
-use anyhow::Result;
+use super::{Clip, Copied, IMAGE_LIMIT, News, Relay, TEXT_LIMIT, Theirs};
+use anyhow::{Context, Result};
 use objc2::{
     AnyThread, ClassType, DefinedClass, define_class, msg_send,
     rc::{Retained, autoreleasepool},
@@ -32,8 +32,28 @@ enum Coming<T> {
 struct Pasted {
     clip: Clip,
     theirs: Theirs,
-    image: Mutex<Coming<Vec<u8>>>,
+    image: Arc<Mutex<Coming<Arc<[u8]>>>>,
     files: Mutex<Coming<(Vec<PathBuf>, tempfile::TempDir)>>,
+}
+impl Pasted {
+    fn relay(&self) -> Relay {
+        let (clip, image) = (Arc::downgrade(&self.clip.0), self.image.clone());
+        let mut t = self.theirs.clone();
+        t.text = None;
+        Relay {
+            peer: self.clip.state().peer,
+            offer: t.promise(),
+            read: Box::new(move |want, active| {
+                if want.what == super::What::Image
+                    && let Coming::Here(bytes) = &*image.lock().unwrap_or_else(|e| e.into_inner())
+                {
+                    return Ok(Box::new(std::io::Cursor::new(bytes.clone())));
+                }
+                let clip = Clip(clip.upgrade().context(super::ENDED)?);
+                Ok(Box::new(clip.onward(&t, want, move || active.strong_count() == 0)?))
+            }),
+        }
+    }
 }
 /// macOS asks on the main thread, whichever wrote the promise, and the program
 /// that pastes waits for as long as it takes. So a thread fetches, and this one
@@ -66,8 +86,8 @@ fn wait<T: Send + 'static, R>(
         }
     }
 }
-fn image(p: &Pasted) -> Result<Vec<u8>> {
-    p.clip.image(&p.theirs)
+fn image(p: &Pasted) -> Result<Arc<[u8]>> {
+    p.clip.image(&p.theirs).map(Into::into)
 }
 fn files(p: &Pasted) -> Result<(Vec<PathBuf>, tempfile::TempDir)> {
     let folder = tempfile::Builder::new().prefix("laminar-paste-").tempdir()?;
@@ -398,20 +418,18 @@ impl Board {
             }
             (watch.window, s.session)
         };
+        let mut relay = None;
         let copied = if count == self.seen {
             // Never read back a promise: that would fetch the files.
             let Some((from, text)) = &self.from else { return };
-            if id == *from || self.given.as_ref().is_some_and(|p| p.theirs.count > 0) {
+            if id == *from {
                 return;
             }
-            let image = self.given.as_ref().and_then(|p| match &*p.image.lock().unwrap_or_else(|e| e.into_inner()) {
-                Coming::Here(image) => Some(image.clone()),
-                _ => None,
-            });
-            if image.is_none() && text.is_none() {
+            relay = self.given.as_ref().map(|p| p.relay());
+            if relay.is_none() && text.is_none() {
                 return;
             }
-            Copied { text: text.clone(), image, files: vec![] }
+            Copied { text: text.clone(), ..Default::default() }
         } else {
             self.given = None;
             self.from = None;
@@ -444,7 +462,7 @@ impl Board {
             return;
         }
         s.board.as_mut().unwrap().seen = Some(count);
-        Clip::offer_locked(s, copied, false, None);
+        Clip::offer_locked(s, copied, false, None, relay);
     }
     fn private(board: &NSPasteboard) -> bool {
         let types = board.types().map(|t| t.to_vec()).unwrap_or_default();
@@ -498,7 +516,7 @@ impl Board {
         let board = self.clear();
         let (text, image, count) = (theirs.text.clone(), theirs.image, theirs.count);
         let pasted =
-            Arc::new(Pasted { clip: clip.clone(), theirs, image: Mutex::new(Coming::Unasked), files: Mutex::new(Coming::Unasked) });
+            Arc::new(Pasted { clip: clip.clone(), theirs, image: Arc::new(Mutex::new(Coming::Unasked)), files: Mutex::new(Coming::Unasked) });
         let promise = |i: usize, kind: &NSPasteboardType| {
             let provider = Provider::alloc().set_ivars(Promise(pasted.clone(), i));
             let provider: Retained<Provider> = unsafe { msg_send![super(provider), init] };

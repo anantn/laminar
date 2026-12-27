@@ -811,6 +811,8 @@ impl Live {
         }
         if self.host {
             crate::beside::here(serde_json::from_slice::<pair::Vault>(&link.saved)?.viewer_id());
+        } else if let Some(clip) = &self.clip {
+            clip.paired(&serde_json::from_slice::<pair::Vault>(&link.saved)?.current.pin);
         }
         self.link = Some(link);
         // A new session, not one back from an outage (heard() would take the

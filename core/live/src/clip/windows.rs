@@ -2,10 +2,10 @@
 //! thread of its own. What was copied on the other side is an OLE data
 //! object: a program that pastes reads an image or files straight from the
 //! session, and Explorer shows its own progress.
-use super::{Clip, Copied, Entry, Get, IMAGE_LIMIT, News, TEXT_LIMIT, Theirs};
+use super::{between, Clip, Copied, Entry, Get, IMAGE_LIMIT, News, TEXT_LIMIT, Theirs};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     ffi::c_void,
     io::Read,
@@ -32,6 +32,7 @@ use windows::{
 /// In the order of preference.
 #[derive(Clone, Copy)]
 struct Formats {
+    promise: u16,
     png: u16,
     descriptor: u16,
     contents: u16,
@@ -48,6 +49,7 @@ const DIB: u16 = CF_DIB.0;
 fn formats() -> Formats {
     let f = |name| unsafe { RegisterClipboardFormatW(name) as u16 };
     Formats {
+        promise: f(w!("Laminar.Copy")),
         png: f(w!("PNG")),
         descriptor: f(CFSTR_FILEDESCRIPTORW),
         contents: f(CFSTR_FILECONTENTS),
@@ -66,6 +68,8 @@ struct Board {
     news: Arc<Mutex<VecDeque<News>>>,
     /// What this side gave, while it is still there.
     given: Option<(IDataObject, Arc<Fetched>)>,
+    /// How often this copy may still be read, if another program is in the way.
+    tries: Cell<u32>,
 }
 thread_local! { static BOARD: RefCell<Option<Board>> = const { RefCell::new(None) } }
 
@@ -81,7 +85,7 @@ pub fn watch(clip: Clip) -> Result<()> {
             let window = (|| -> Result<HWND> {
                 unsafe { OleInitialize(None)? };
                 let window = window()?;
-                let board = Board { clip, window, f: formats(), news, given: None };
+                let board = Board { clip, window, f: formats(), news, given: None, tries: Cell::new(TRIES) };
                 board.copied(); // What is there already belongs to this side.
                 BOARD.set(Some(board));
                 unsafe { AddClipboardFormatListener(window)? };
@@ -121,9 +125,13 @@ fn window() -> Result<HWND> {
 extern "system" fn handle(window: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         // Neither can come while the other is handled, but a paste can.
-        WM_CLIPBOARDUPDATE | WM_APP => BOARD.with(|b| {
+        WM_CLIPBOARDUPDATE | WM_APP | WM_TIMER => BOARD.with(|b| {
             let Some(mut board) = b.borrow_mut().take() else { return };
-            if m == WM_APP { board.woken() } else { board.changed() }
+            match m {
+                WM_APP => board.woken(),
+                WM_TIMER => board.again(),
+                _ => board.changed(),
+            }
             *b.borrow_mut() = Some(board);
         }),
         _ => return unsafe { DefWindowProcW(window, m, w, l) },
@@ -131,6 +139,8 @@ extern "system" fn handle(window: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     LRESULT(0)
 }
 
+/// Five seconds in all: a paste of a slow program may hold the clipboard.
+const TRIES: u32 = 20;
 /// The open clipboard, closed when dropped.
 struct Open;
 impl Open {
@@ -184,22 +194,45 @@ fn has(format: u16) -> bool {
 impl Board {
     // What is copied here.
 
+    /// What is there came from the other side.
+    fn ours(&self) -> bool {
+        self.given.as_ref().is_some_and(|g| current(&g.0)) || unsafe { GetClipboardOwner() }.is_ok_and(|w| w == self.window)
+    }
     fn changed(&mut self) {
-        if self.given.as_ref().is_some_and(|g| current(&g.0)) || unsafe { GetClipboardOwner() }.is_ok_and(|w| w == self.window) {
+        if self.ours() {
             return;
         }
         self.given = None;
+        self.tries.set(TRIES);
         self.copied();
     }
     fn copied(&self) {
-        self.clip.copied(self.read_all().unwrap_or_default());
+        let copied = self.read_all();
+        // Nobody says when the other program is done, so look again: without
+        // this the other computer would go on pasting an older copy.
+        let left = self.tries.get();
+        if copied.is_err() && left > 0 {
+            self.tries.set(left - 1);
+            unsafe { SetTimer(Some(self.window), 1, 250, None) };
+        }
+        self.clip.local(copied.unwrap_or_default(), None);
     }
-    fn read_all(&self) -> Result<Copied> {
+    fn again(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.window), 1) };
+        if !self.ours() {
+            self.copied();
+        }
+    }
+    fn read_all(&self) -> Result<(Copied, Vec<u8>)> {
         let (f, mut c) = (self.f, Copied::default());
         let open = Open::new(self.window)?;
         let no = |format| has(format) && open.read(format, 64).is_ok_and(|b| b.iter().all(|b| *b == 0));
-        if has(f.exclude) || has(f.ignore) || no(f.history) || no(f.cloud) {
-            return Ok(c);
+        if has(f.ignore) || no(f.history) || no(f.cloud) {
+            return Ok((c, vec![]));
+        }
+        if has(f.exclude) || has(f.promise) {
+            let marker = if has(f.exclude) && has(f.promise) { open.read(f.promise, between::MOST)? } else { vec![] };
+            return Ok((c, marker));
         }
         if has(CF_HDROP.0) {
             let drop = HDROP(unsafe { GetClipboardData(CF_HDROP.0.into())? }.0);
@@ -208,7 +241,7 @@ impl Board {
                 let n = unsafe { DragQueryFileW(drop, i, Some(&mut name)) } as usize;
                 c.files.push(PathBuf::from(std::ffi::OsString::from_wide(&name[..n])));
             }
-            return Ok(c);
+            return Ok((c, vec![]));
         }
         if has(f.png) {
             c.image = open.read(f.png, IMAGE_LIMIT).ok();
@@ -218,10 +251,10 @@ impl Board {
             c.text = self.text(&open);
             drop(open);
             c.image = dib.and_then(|d| to_png(&d)).ok();
-            return Ok(c);
+            return Ok((c, vec![]));
         }
         c.text = self.text(&open);
-        Ok(c)
+        Ok((c, vec![]))
     }
     fn text(&self, open: &Open) -> Option<String> {
         let text = open.read(TEXT, 2 * TEXT_LIMIT + 2).ok().filter(|_| has(TEXT))?;
@@ -260,8 +293,13 @@ impl Board {
             list: Mutex::default(),
             files: Mutex::default(),
         });
-        let object: IDataObject =
-            Object { fetched: fetched.clone(), f: self.f, reader, busy: Mutex::new(false) }.into();
+        let object: IDataObject = Object {
+            promise: between::publish(&self.clip, &theirs),
+            fetched: fetched.clone(),
+            f: self.f,
+            reader,
+            busy: Mutex::new(false),
+        }.into();
         let mut tries = 0;
         while let Err(e) = unsafe { OleSetClipboard(&object) } {
             tries += 1;
@@ -393,6 +431,7 @@ fn size(list: &[(Entry, u64)]) -> u64 {
 
 #[implement(IDataObject, IDataObjectAsyncCapability)]
 struct Object {
+    promise: Option<Arc<between::Published>>,
     fetched: Arc<Fetched>,
     f: Formats,
     reader: Arc<Mutex<Reader>>,
@@ -417,6 +456,9 @@ impl Object {
         }
         // A clipboard history would fetch an image nobody pasted.
         all.push((f.exclude, memory));
+        if self.promise.is_some() {
+            all.push((f.promise, memory));
+        }
         all
     }
     /// Where the files are, as Explorer says it.
@@ -474,6 +516,7 @@ impl Object {
             }
             _ if format == f.descriptor => self.descriptors()?,
             _ if format == f.effect => DROPEFFECT_COPY.0.to_le_bytes().to_vec(),
+            _ if format == f.promise => self.promise.as_ref().context("no promise")?.bytes.clone(),
             _ if format == f.exclude => vec![0; 4],
             _ if format == f.png => self.fetched.image()?.to_vec(),
             _ if format == CF_HDROP.0 => self.drop()?,

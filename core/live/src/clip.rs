@@ -13,7 +13,7 @@ use std::{
     fs::{self, File},
     io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak},
     time::Duration,
 };
 
@@ -133,11 +133,19 @@ pub struct Copied {
     pub image: Option<Vec<u8>>,
     pub files: Vec<PathBuf>,
 }
+/// Another viewer window owns the promise. Opening it may wait for that
+/// window, so only feed calls this, with neither clipboard locked.
+struct Relay {
+    peer: Option<u64>,
+    offer: Offer,
+    read: Box<dyn Fn(&Want, Weak<()>) -> Result<Box<dyn Read>> + Send + Sync>,
+}
 struct Mine {
     id: u32,
     text: Option<Arc<[u8]>>,
     image: Option<Arc<[u8]>>,
     files: Vec<PathBuf>,
+    relay: Option<Relay>,
     /// Dropped or pasted into this session, and for no other.
     paste: bool,
     /// Only a web page can read the files: page.rs. Their list is known then.
@@ -159,6 +167,15 @@ pub struct Theirs {
     session: u32,
 }
 impl Theirs {
+    fn promise(&self) -> Offer {
+        Offer {
+            image: self.image.filter(|n| self.count == 0 && (1..=IMAGE_LIMIT).contains(n)),
+            files: self.files.iter().take(NAMES).map(|n| clean(n)).collect(),
+            count: self.count,
+            ..Default::default()
+        }
+    }
+
     /// What a viewer shows beside its Save button.
     pub fn says(&self, host: &str) -> String {
         match (self.count, self.files.first()) {
@@ -228,6 +245,8 @@ struct Sending {
     /// This side's own number. The other side's may come again, and in the
     /// next session from somebody else.
     mark: u32,
+    /// Dropping this also interrupts a read waiting on the other session.
+    relay: Option<Arc<()>>,
     queue: VecDeque<Vec<u8>>,
     queued: usize,
     credit: usize,
@@ -247,6 +266,8 @@ pub(crate) struct Ask {
 #[derive(Default)]
 struct Getting {
     queue: VecDeque<Vec<u8>>,
+    /// Also cancellable while the other window waits for a list or an open-ended stream.
+    relay: bool,
     /// How much of the first is read.
     read: usize,
     /// Read since the last MORE.
@@ -260,6 +281,8 @@ struct State {
     /// The session both sides may share a clipboard in. When a viewer dials
     /// again, the next one begins before the last is closed.
     open: Option<u64>,
+    /// A hash of the paired computer's pin, stable across windows and redials.
+    peer: Option<u64>,
     session: u32,
     /// What this session's other side was offered, and may ask for.
     offered: VecDeque<u32>,
@@ -379,13 +402,20 @@ impl State {
         self.text = None;
         let unsent = self.unsent.take();
         let Some(m) = self.mine.iter().find(|m| Some(m.id) == unsent).cloned() else { return Ok(()) };
-        let offer = Offer {
-            text: m.text.as_ref().map(|t| t.len()),
-            image: m.image.as_ref().map(|i| i.len()),
-            files: m.files.iter().take(NAMES).map(|f| clean(&name(f))).collect(),
-            count: m.files.len().min(ENTRIES),
-            drag: None,
+        let mut offer = if let Some(r) = &m.relay {
+            if r.peer.is_some() && (self.peer.is_none() || r.peer == self.peer) {
+                return Ok(());
+            }
+            r.offer.clone()
+        } else {
+            Offer {
+                image: m.image.as_ref().map(|i| i.len()),
+                files: m.files.iter().take(NAMES).map(|f| clean(&name(f))).collect(),
+                count: m.files.len().min(ENTRIES),
+                ..Default::default()
+            }
         };
+        offer.text = m.text.as_ref().map(|t| t.len());
         self.offered.push_front(m.id);
         self.offered.truncate(4);
         self.out.push_back(message(OFFER, m.id, &serde_json::to_vec(&offer)?));
@@ -476,6 +506,9 @@ impl Clip {
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.state.lock().unwrap_or_else(|e| e.into_inner())
     }
+    pub(crate) fn paired(&self, pin: &str) {
+        self.state().peer = (!pin.is_empty()).then(|| hashed(pin.as_bytes()));
+    }
     pub(crate) fn front(&self, front: bool) {
         self.state().front = front;
     }
@@ -496,25 +529,18 @@ impl Clip {
     }
     /// `page`: the files are a web page's, and this is their list.
     fn offer(&self, c: Copied, paste: bool, page: Option<Vec<Entry>>) -> Option<u32> {
-        self.offer_in(c, paste, page, None)
+        Self::offer_locked(self.state(), c, paste, page, None)
     }
-    // A host may have started reading in an earlier session.
-    fn offer_in(
-        &self,
+    fn offer_locked(
+        mut s: MutexGuard<'_, State>,
         c: Copied,
         paste: bool,
         page: Option<Vec<Entry>>,
-        session: Option<u32>,
+        relay: Option<Relay>,
     ) -> Option<u32> {
-        let s = self.state();
-        if session.is_some_and(|id| s.open.is_none() || s.session != id) {
-            return None;
-        }
-        Self::offer_locked(s, c, paste, page)
-    }
-    fn offer_locked(mut s: MutexGuard<'_, State>, c: Copied, paste: bool, page: Option<Vec<Entry>>) -> Option<u32> {
+        let relay = relay.filter(|r| r.offer.count > 0 || r.offer.image.is_some());
         // With files, text is only their names here and an image their icon.
-        let alone = c.files.is_empty();
+        let alone = c.files.is_empty() && relay.as_ref().is_none_or(|r| r.offer.count == 0);
         let text = c.text.filter(|t| alone && !t.is_empty() && t.len() <= TEXT_LIMIT);
         let image = c.image.filter(|i| alone && !i.is_empty() && i.len() <= IMAGE_LIMIT);
         if !paste {
@@ -526,6 +552,7 @@ impl Clip {
         if let (Some(text), Some((hash, until))) = (&text, s.passed)
             && hash == hashed(text.as_bytes())
             && uptime() < until
+            && relay.is_none()
             && !paste
         {
             // This text replaced whatever was waiting for the window to come forward.
@@ -547,13 +574,14 @@ impl Clip {
         // Nothing of an older copy stays here, but its files may still be read.
         let (copy, mut older) = (s.copy, 0);
         s.mine.retain(|m| {
-            older += usize::from(!m.files.is_empty());
-            Some(m.id) == copy || keep_drop && m.paste || !m.files.is_empty() && older <= 3
+            let files = !m.files.is_empty() || m.relay.as_ref().is_some_and(|r| r.offer.count > 0);
+            older += usize::from(files);
+            Some(m.id) == copy || keep_drop && m.paste || files && older <= 3
         });
         if !keep_drop {
             (s.unsent, s.text, s.press) = (None, None, None);
         }
-        if text.is_none() && image.is_none() && c.files.is_empty() {
+        if relay.is_none() && text.is_none() && image.is_none() && c.files.is_empty() {
             // What is here now is private, so not even the last one is offered.
             s.mine.retain(|m| keep_drop && m.paste);
             return None;
@@ -564,6 +592,7 @@ impl Clip {
             text: text.map(|t| t.into_bytes().into()),
             image: image.map(Into::into),
             files: c.files,
+            relay,
             paste,
             page: page.is_some(),
             list: page.map_or_else(OnceLock::new, |l| {
@@ -690,7 +719,7 @@ impl Clip {
         s.out.push_back(message(WANT, id, &want));
         let way = Way { total, since: uptime(), done: 0 };
         s.getting.insert(id, Getting { credit: WINDOW, way, ..Default::default() });
-        Ok(Get { clip: self.clone(), id })
+        Ok(Get { clip: self.clone(), id, stopped: None })
     }
     /// Put the files into `folder`, under names that are free there. They
     /// appear when all of them are complete, or not at all. `progress` gets
@@ -731,6 +760,12 @@ impl Clip {
         }
         // A file that changed under way is only known at the end.
         ensure!(from.read(&mut buffer)? == 0, "more than announced");
+        // Writing a child changes its folder's time.
+        for e in list.iter().filter(|e| e.folder && e.modified > 0) {
+            if let Some(at) = std::time::UNIX_EPOCH.checked_add(Duration::from_secs(e.modified)) {
+                let _ = fs::set_times(staging.files.join(&e.path), fs::FileTimes::new().set_modified(at));
+            }
+        }
         list.iter()
             .filter(|e| !e.path.contains('/'))
             .map(|e| place(&staging.files.join(&e.path), folder, &e.path, e.folder))
@@ -764,12 +799,12 @@ impl Clip {
     /// leaves nothing. The clipboards keep what they offer.
     pub fn cancel(&self) {
         let mut s = self.state();
-        for t in s.sending.values_mut().filter(|t| t.way.total > 0) {
+        for t in s.sending.values_mut().filter(|t| t.way.total > 0 || t.relay.is_some()) {
             // Its reader sees the new mark and ends.
             *t = Sending { ended: Some(CANCELLED.into()), ..Default::default() };
         }
         let mut stopped = vec![];
-        for (id, g) in s.getting.iter_mut().filter(|(_, g)| g.way.total > 0 && g.ended.is_none()) {
+        for (id, g) in s.getting.iter_mut().filter(|(_, g)| (g.way.total > 0 || g.relay) && g.ended.is_none()) {
             (g.queue, g.read) = (VecDeque::new(), 0);
             g.ended = Some(CANCELLED.into());
             stopped.push(message(STOP, *id, b""));
@@ -869,7 +904,7 @@ impl Clip {
             return true;
         }
         let id = s.number();
-        s.mine.push_front(Arc::new(Mine { id, text: None, image: None, files, paste: true, page: false, list: OnceLock::new() }));
+        s.mine.push_front(Arc::new(Mine { id, text: None, image: None, files, relay: None, paste: true, page: false, list: OnceLock::new() }));
         s.offered.push_front(id);
         s.offered.truncate(4);
         let offered = s.offered.clone();
@@ -1025,6 +1060,9 @@ impl Clip {
                     s.sending.insert(id, t);
                     return Ok(());
                 }
+                if mine.relay.is_some() {
+                    t.relay = Some(Arc::new(()));
+                }
                 s.sending.insert(id, t);
                 if cfg!(target_family = "wasm") {
                     drop(s);
@@ -1079,14 +1117,22 @@ impl Clip {
     /// Reads what a transfer sends, on a thread of its own, a little ahead.
     fn feed(&self, id: u32, mark: u32, mine: &Mine, want: &Want) {
         let result = (|| -> Result<()> {
-            let mut from = mine.read(want)?;
             let total = mine.size(want)?;
-            if let Some(t) = self.state().sending.get_mut(&id).filter(|t| t.mark == mark) {
+            let active = {
+                let mut s = self.state();
+                let Some(t) = s.sending.get_mut(&id).filter(|t| t.mark == mark) else { return Ok(()) };
                 t.way = Way { total, since: uptime(), done: 0 };
-            }
+                t.relay.as_ref().map(Arc::downgrade)
+            };
+            let mut from = mine.read(want, active)?;
+            let mut left = total;
             loop {
                 let mut part = vec![0; 64 << 10];
                 let n = from.read(&mut part)?;
+                if want.what == What::Image {
+                    left = left.checked_sub(n as u64).context("more than announced")?;
+                    ensure!(n > 0 || left == 0, "the image ended early");
+                }
                 if n == 0 {
                     return Ok(());
                 }
@@ -1122,15 +1168,55 @@ fn reason(e: &anyhow::Error) -> String {
     }
 }
 
+impl Offer {
+    fn size(&self, want: &Want) -> Result<u64> {
+        match want.what {
+            What::Image => Ok((self.image.context("no image")? as u64).saturating_sub(want.from).min(want.length)),
+            What::List if self.count > 0 => Ok(0),
+            What::Files if self.count > 0 => Ok(if want.length == u64::MAX { 0 } else { want.length }),
+            _ => bail!("no files"),
+        }
+    }
+}
+impl Clip {
+    fn onward(&self, t: &Theirs, want: &Want, stopped: impl Fn() -> bool + Send + Sync + 'static) -> Result<Get> {
+        let mut from = match want.what {
+            What::Files => self.files(t, want.from, want.length)?,
+            What::List => self.get(t, What::List, 0, u64::MAX, 0)?,
+            What::Image => self.get(t, What::Image, 0, u64::MAX, t.image.context("no image")? as u64)?,
+        };
+        self.state().getting.get_mut(&from.id).unwrap().relay = true;
+        from.stopped = Some(Box::new(stopped));
+        Ok(from)
+    }
+}
+
 impl Mine {
-    fn read(&self, want: &Want) -> Result<Box<dyn Read>> {
-        let mut all: Box<dyn Read> = match want.what {
-            What::Image => Box::new(Cursor::new(self.image.clone().context("no image")?)),
-            What::List => {
+    fn read(&self, want: &Want, active: Option<Weak<()>>) -> Result<Box<dyn Read>> {
+        let mut all: Box<dyn Read> = match (&self.relay, want.what) {
+            (Some(r), what) => {
+                let from = (r.read)(want, active.context(CANCELLED)?)?;
+                match what {
+                    What::Files => return Ok(from),
+                    // Stream even a slow picture. Its size is checked in feed.
+                    What::Image => Box::new(from.take(r.offer.image.context("no image")? as u64 + 1)),
+                    What::List => {
+                        // Clean every name before giving even a range of the list.
+                        let mut bytes = vec![];
+                        from.take(IMAGE_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+                        ensure!(bytes.len() <= IMAGE_LIMIT, "list too large");
+                        let json = serde_json::to_vec(&entries(&bytes)?)?;
+                        ensure!(json.len() <= IMAGE_LIMIT, "list too large");
+                        Box::new(Cursor::new(json))
+                    }
+                }
+            }
+            (None, What::Image) => Box::new(Cursor::new(self.image.clone().context("no image")?)),
+            (None, What::List) => {
                 let entries: Vec<_> = self.list()?.iter().map(|(_, e)| e).collect();
                 Box::new(Cursor::new(serde_json::to_vec(&entries)?))
             }
-            What::Files => {
+            (None, What::Files) => {
                 let (mut skip, mut parts) = (want.from, VecDeque::new());
                 for (path, e) in self.list()?.iter().filter(|(_, e)| e.size > 0) {
                     if skip < e.size {
@@ -1146,6 +1232,9 @@ impl Mine {
     }
     /// How much `read` gives, 0 for a list.
     fn size(&self, want: &Want) -> Result<u64> {
+        if let Some(r) = &self.relay {
+            return r.offer.size(want);
+        }
         let all = match want.what {
             What::Image => self.image.as_ref().map_or(0, |i| i.len() as u64),
             What::List => 0,
@@ -1235,24 +1324,31 @@ impl Read for Joined {
 pub struct Get {
     clip: Clip,
     id: u32,
+    stopped: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 impl Read for Get {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if out.is_empty() {
             return Ok(0);
         }
-        let s = self.clip.state();
-        let (mut s, wait) = self
-            .clip
-            .0
-            .changed
-            .wait_timeout_while(s, STALL, |s| {
+        let begun = std::time::Instant::now();
+        let mut s = loop {
+            if self.stopped.as_ref().is_some_and(|stop| stop()) {
+                return Err(io::Error::other(CANCELLED));
+            }
+            let s = self.clip.state();
+            let left = STALL.saturating_sub(begun.elapsed());
+            let wait = if self.stopped.is_some() { left.min(Duration::from_millis(50)) } else { left };
+            let (s, result) = self.clip.0.changed.wait_timeout_while(s, wait, |s| {
                 s.getting.get(&self.id).is_some_and(|g| g.queue.is_empty() && g.ended.is_none())
-            })
-            .unwrap_or_else(|e| e.into_inner());
-        if wait.timed_out() {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "the other computer stopped answering"));
-        }
+            }).unwrap_or_else(|e| e.into_inner());
+            if !result.timed_out() {
+                break s;
+            }
+            if begun.elapsed() >= STALL {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "the other computer stopped answering"));
+            }
+        };
         let g = s.getting.get_mut(&self.id).ok_or_else(|| io::Error::other(ENDED))?;
         let mut n = 0;
         while n < out.len()
@@ -1541,6 +1637,8 @@ fn place(from: &Path, folder: &Path, name: &str, directory: bool) -> Result<Path
 
 #[cfg(any(target_family = "wasm", test))]
 pub(crate) mod page;
+#[cfg(any(target_os = "linux", windows, all(target_os = "macos", test)))]
+mod between;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 #[cfg(target_os = "linux")]
