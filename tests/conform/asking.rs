@@ -219,6 +219,169 @@ fn a_typed_code_pairs_during_a_session() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Hold the host's half for ten seconds, as if the device slept through it.
+fn sleeping(addr: &str, desk: Desk, typed: &'static str) -> (String, thread::JoinHandle<u32>) {
+    let relay = TcpListener::bind("127.0.0.1:0").unwrap();
+    let via = relay.local_addr().unwrap().to_string();
+    let at = addr.to_owned();
+    let run = person(addr, move || {
+        let mut tv = relay.accept().unwrap().0;
+        let mut host = TcpStream::connect(at).unwrap();
+        let (mut from, mut to) = (tv.try_clone().unwrap(), host.try_clone().unwrap());
+        let send = thread::spawn(move || std::io::copy(&mut from, &mut to));
+        let mut shown = [0];
+        host.read_exact(&mut shown).unwrap();
+        assert_eq!(shown, [SHOWN]);
+        tv.write_all(&shown).unwrap();
+        let id = card(&desk, 0).id;
+        assert!(desk.type_code(id, typed));
+        let mut half = [0; 33];
+        host.read_exact(&mut half).unwrap();
+        thread::sleep(Duration::from_secs(10));
+        tv.write_all(&half).unwrap();
+        std::io::copy(&mut host, &mut tv).unwrap();
+        tv.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = send.join().unwrap(); // The host may have closed before the hello.
+        id
+    });
+    (via, run)
+}
+
+#[test]
+fn asking_after_sleep_pairs_on_an_idle_host() -> anyhow::Result<()> {
+    let (mut host, addr, desk) = host();
+    let (via, typed) = sleeping(&addr, desk.clone(), "1234");
+    let tv = thread::spawn(move || {
+        let mut s = settings(320, 240);
+        let mut live = Live::new(false);
+        live.gate.asks.stops = pair::STOPS.load(std::sync::atomic::Ordering::SeqCst);
+        live.connect(&via, "1234", "", "", &mut s)?;
+        Ok::<_, anyhow::Error>(s.length)
+    });
+    let mut hs = settings(320, 240);
+    let opened = host.connect(&addr, "", "", "", &mut hs);
+    let saved = tv.join().unwrap();
+    let id = typed.join().unwrap();
+    opened?;
+    assert!(saved? > 0 && hs.length > 0);
+    assert_eq!(desk.tried(), Some((id, true)));
+    assert_eq!(wrong(&host), 0);
+    Ok(())
+}
+
+fn paired(host: &mut Live, addr: &str, hs: &mut Settings) -> anyhow::Result<Box<Settings>> {
+    let (first, codes) = device(addr);
+    let typing = host.gate.asks.desk.clone();
+    let typed = person(addr, move || {
+        let code = shown(&codes);
+        assert!(typing.type_code(card(&typing, 0).id, &code));
+    });
+    host.connect(addr, "", "", "", hs)?;
+    typed.join().unwrap();
+    let (opened, _, saved) = first.join().unwrap();
+    opened.unwrap();
+    Ok(saved)
+}
+
+/// Stop before the device dials again, whether paired while busy or refused.
+fn one_dial(via: String) -> thread::JoinHandle<anyhow::Error> {
+    thread::spawn(move || {
+        let mut live = Live::new(false);
+        live.gate.asks.stops = pair::STOPS.load(std::sync::atomic::Ordering::SeqCst);
+        live.open(&via, "1234", "", "", &mut settings(320, 240)).unwrap_err()
+    })
+}
+
+#[test]
+fn asking_after_sleep_pairs_during_a_session() -> anyhow::Result<()> {
+    let (mut host, addr, desk) = host();
+    let mut hs = settings(320, 240);
+    paired(&mut host, &addr, &mut hs)?;
+    let session = host.session;
+    let (via, typed) = sleeping(&addr, desk.clone(), "1234");
+    let second = one_dial(via);
+    let start = Instant::now();
+    while !second.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        host.step()?;
+        thread::sleep(Duration::from_millis(2));
+    }
+    let paired = second.join().unwrap();
+    assert!(paired.downcast_ref::<pair::PairedWhileBusy>().is_some(), "{paired:#}");
+    assert_eq!(desk.tried(), Some((typed.join().unwrap(), true)));
+    assert_eq!((host.session, wrong(&host)), (session, 0));
+    Ok(())
+}
+
+#[test]
+fn asking_without_answering_still_counts() -> anyhow::Result<()> {
+    let (mut host, addr, desk) = host();
+    let typing = desk.clone();
+    let typed = person(&addr, move || {
+        let id = card(&typing, 0).id;
+        assert!(typing.type_code(id, "1234"));
+        id
+    });
+    let mut tv = TcpStream::connect(&addr)?;
+    tv.write_all(&pair::Dial::start(&[], "1234", false)?.1)?;
+    let start = Instant::now();
+    let mut hs = settings(320, 240);
+    assert!(host.connect(&addr, "", "", "", &mut hs).is_err());
+    let took = start.elapsed();
+    assert!((29..35).contains(&took.as_secs()), "{took:?}");
+    let mut reply = [0; 34];
+    tv.read_exact(&mut reply)?;
+    assert_eq!(reply[0], SHOWN);
+    assert_eq!(tv.read(&mut [0])?, 0);
+    assert_eq!(desk.tried(), Some((typed.join().unwrap(), false)));
+    assert_eq!((wrong(&host), hs.length), (1, 0));
+    // The timeout used one of the three free tries.
+    for n in 2..=4 {
+        let now = Instant::now();
+        let (_tv, _) = asks(&mut host.gate, "192.168.1.5", "TV", now);
+        assert!(desk.type_code(0, "1234"));
+        host.gate.typed(now).unwrap();
+        host.gate.typed_wrong();
+        assert_eq!(wrong(&host), n);
+    }
+    let _next = asks(&mut host.gate, "100.100.1.2", "Duo", Instant::now());
+    assert!((9..=10).contains(&desk.wait()) && !desk.type_code(0, "1234"));
+    Ok(())
+}
+
+#[test]
+fn asking_after_sleep_with_a_wrong_code_uses_up_the_request() {
+    let (mut host, addr, desk) = host();
+    let (via, typed) = sleeping(&addr, desk.clone(), "4321");
+    let tv = one_dial(via);
+    let mut hs = settings(320, 240);
+    let e = host.connect(&addr, "", "", "", &mut hs).unwrap_err();
+    assert!(e.downcast_ref::<pair::WrongCode>().is_some(), "{e:#}");
+    assert!(tv.join().unwrap().downcast_ref::<pair::Mistyped>().is_some());
+    let id = typed.join().unwrap();
+    assert_eq!(desk.tried(), Some((id, false)));
+    assert_eq!((wrong(&host), hs.length), (1, 0));
+    assert!(desk.list().is_empty() && !desk.type_code(id, "1234"));
+}
+
+#[test]
+fn a_paired_viewer_is_not_asking_and_still_has_three_seconds() -> anyhow::Result<()> {
+    let (mut host, addr, _) = host();
+    let mut hs = settings(320, 240);
+    let saved = paired(&mut host, &addr, &mut hs)?;
+    live_close(&mut host);
+    let mut tv = TcpStream::connect(&addr)?;
+    tv.write_all(&pair::Dial::start(saved.credentials()?, "", false)?.1)?;
+    let start = Instant::now();
+    assert!(host.connect(&addr, "", "", "", &mut hs).is_err());
+    let took = start.elapsed();
+    assert!((2800..5000).contains(&took.as_millis()), "{took:?}");
+    tv.read_exact(&mut [0; 33])?;
+    assert_eq!(tv.read(&mut [0])?, 0);
+    assert_eq!(wrong(&host), 0);
+    Ok(())
+}
+
 #[test]
 fn an_older_host_needs_its_own_code() {
     // One that hangs up at once, and one that is busy.

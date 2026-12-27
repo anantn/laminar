@@ -1073,7 +1073,8 @@ pub fn pair_busy(
     saved: &[u8],
     expires: Instant,
 ) -> Result<BusyPaired> {
-    let deadline = (Instant::now() + Duration::from_secs(3)).min(expires);
+    let timeout = Duration::from_secs(if asked.is_some() { 30 } else { 3 });
+    let deadline = (Instant::now() + timeout).min(expires);
     tcp.set_write_timeout(Some(Duration::from_secs(3)))?;
     tcp.set_nodelay(true)?;
     ensure!(
@@ -1140,7 +1141,8 @@ impl Pair {
         } else {
             15
         });
-        let mut deadline = Instant::now() + timeout;
+        // Waiting for a sleeping device after typing its code keeps an idle host's accepting thread busy.
+        let mut deadline = Instant::now() + if asked.is_some() { Duration::from_secs(30) } else { timeout };
         if let Some(t) = expiry {
             deadline = deadline.min(t);
         }
