@@ -56,7 +56,7 @@ cat > "$stage/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>$(bash tools/version.sh)</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LaminarBuild</key><string>$(git rev-parse --short HEAD 2>/dev/null || echo 1)</string>
-<key>LSMinimumSystemVersion</key><string>27.0</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST

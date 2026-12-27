@@ -8,12 +8,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 app=target/full-screen/Trial.app; rm -rf "$app"; mkdir -p "$app/Contents/MacOS" target/swift-cache
-export MACOSX_DEPLOYMENT_TARGET=27.0
+export MACOSX_DEPLOYMENT_TARGET=26.0
 lib=${LIVE_LIB:-target/aarch64-apple-darwin/release/liblaminar_live.a}
 [[ -n ${LIVE_LIB:-} ]] || cargo build --lib --release -p laminar-live --target aarch64-apple-darwin
 a=clients/apple c=core/apple
 xcrun swiftc -D UI_TEST -D FULL_SCREEN_TEST -D VIEWER -parse-as-library -module-cache-path target/swift-cache \
-  -target arm64-apple-macos27.0 -import-objc-header core/live/include/Live.h -suppress-warnings \
+  -target arm64-apple-macos26.0 -import-objc-header core/live/include/Live.h -suppress-warnings \
   $c/{Session,Look,Say,FlowShape}.swift $a/{Computers,Pairing,Share,Guide,Client,Layout,DualSense,Surface,ClientAudio,Viewport,MacInput,Locked,Controls,OwnBar,Ring,BarIcon,History,Flight,Dictation,FullScreenTests}.swift \
   "$lib" -o "$app/Contents/MacOS/Trial"
 p=$app/Contents/Info.plist; plutil -create xml1 "$p"

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eu
 # Without a version the compilers take this Mac's own, and the host starts on no older one.
-export MACOSX_DEPLOYMENT_TARGET=27.0
+export MACOSX_DEPLOYMENT_TARGET=26.0
 target=arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET
 libs=()
 files=(core/apple/Session.swift hosts/mac/Host.swift hosts/mac/HostAudio.swift hosts/mac/Microphone.swift hosts/mac/Speakers.swift hosts/mac/DefaultInput.swift hosts/mac/Screen.swift hosts/mac/Apps.swift hosts/mac/Monitors.swift hosts/mac/Desktop.swift hosts/mac/KeyFilter.swift hosts/mac/Ahead.swift core/apple/Look.swift core/apple/Say.swift core/apple/FlowShape.swift hosts/mac/HostMenu.swift hosts/mac/ShareEngine.swift)

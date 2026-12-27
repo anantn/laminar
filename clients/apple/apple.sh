@@ -39,7 +39,6 @@ case ${1:-ios} in
       if [[ ${DEVICE_ONLY:-0} == 1 ]]; then sdks=(appletvos); fi
     fi;;
   macos)
-    minimum=27.0
     export MACOSX_DEPLOYMENT_TARGET=$minimum
     sdks=(macosx)
     cargo build --locked --lib --release -p laminar-live --target aarch64-apple-darwin;;

@@ -217,6 +217,7 @@ private final class OffscreenWindow: NSWindow {
     }
     precondition(area.contains(PermissionGuide.spot(size, avoiding: [area], in: area)))
     let guide = PermissionGuide(app: ShareFiles(environment: [:]).engine)
+    guide.version = now
     guide.begin("control")
     let start = Date()
     guide.take(GuideScene(sheets: [warnings]), now: start)
