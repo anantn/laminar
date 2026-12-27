@@ -374,9 +374,9 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
     for item in result as? [[String: Any]] ?? [] {
       guard let account = item[kSecAttrAccount as String] as? String else { continue }
       #if os(macOS)
-      // A Mac refuses to give several secrets at once (errSecParam), and may
-      // ask for a password for each. So only what isn't known yet is read,
-      // and pairings outside the list only when the list itself is gone.
+      // A Mac refuses to give several secrets at once (errSecParam). So only
+      // what isn't known yet is read, and pairings outside the list only when
+      // the list itself is gone.
       guard lost || known[account] != nil else { continue }
       guard let id = (known[account] ?? nil) ?? Session.secret(account).flatMap({ Session.savedID($0) }) else { continue }
       #else

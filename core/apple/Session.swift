@@ -50,10 +50,19 @@ final class Session {
     item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
   }
+  /// Never raises a question. On a Mac a pairing that a differently signed
+  /// Laminar saved is one that macOS gives only for the keychain's password.
   static func secret(_ account: String) -> Data? {
     var query = key(account)
     query[kSecReturnData as String] = true
     var value: CFTypeRef?
+    #if os(macOS)
+    // kSecUseAuthenticationUI and an LAContext don't stop this question (tried on macOS 27.3).
+    var ask: DarwinBoolean = true
+    SecKeychainGetUserInteractionAllowed(&ask)
+    SecKeychainSetUserInteractionAllowed(false)
+    defer { SecKeychainSetUserInteractionAllowed(ask.boolValue) }
+    #endif
     guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
     return value as? Data
   }
