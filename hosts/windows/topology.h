@@ -429,8 +429,9 @@ struct System {
 // The lease (or driver watchdog) has already been released. Do not write
 // anything if Windows has restored the original configuration itself.
 template <class Backend> void restore(const Journal &j, Backend &system) {
-  if (!j.exists()) {
-    desktop_icons::putBack(); // the monitors came back, but the icons were not yet put back
+  const bool journal = j.exists();
+  if (!journal) {
+    desktop_icons::putBack(desktop_icons::location(), journal);
     return;
   }
   Desktop desktop;
@@ -464,8 +465,9 @@ template <class Backend> void restore(const Journal &j, Backend &system) {
   final.log("Restored");
   require(final.matches(saved), "Restore changed before commit");
   desktop.restore(saved, final);
+  // A long session's note must be fresh before a crash can leave it on its own.
+  desktop_icons::putBack(desktop_icons::location(), journal);
   require(DeleteFileW(j.file.c_str()), "Cannot clear journal");
-  desktop_icons::putBack(); // icons Explorer reflowed while the monitors were away
 }
 
 struct Lock {

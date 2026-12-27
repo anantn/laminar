@@ -1,6 +1,8 @@
 // The displays through changes of size, without a viewer: handover_test OUT.txt [SESSIONS]
 // Interactive test for a PC nobody uses, with laminar-guard.exe beside it. Writes each change
 // of the active displays with its time, and at the end whether all is as before.
+// --die MS stops in a session (0) or MS after it. --recover runs the next host's startup.
+#define LAMINAR_NOTE_STDERR
 #define _WIN32_WINNT 0x0A00
 #define NOMINMAX
 #include <winsock2.h>
@@ -10,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <future>
 #include <map>
@@ -88,10 +91,50 @@ static void say(const char *what, const std::wstring &more = L"") {
   fprintf(out, "%llu %s%ls\n", clock0(), what, more.c_str());
   fflush(out);
 }
+static void die() {
+  say("terminating", displays());
+  TerminateProcess(GetCurrentProcess(), 0);
+  throw std::runtime_error("TerminateProcess failed");
+}
 int main(int n, char **v) {
   if (n < 2 || !(out = fopen(v[1], "w"))) return 2;
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  if (n == 3 && !strcmp(v[2], "--recover")) {
+    bool ok = ccd::attempt([] {
+      ccd::recover();
+      auto worker = desktop_icons::watch(ccd::Journal::location());
+      if (worker.joinable()) worker.join();
+    });
+    bool left = GetFileAttributesW(desktop_icons::location().c_str()) != INVALID_FILE_ATTRIBUTES;
+    say(left ? "icon note left" : "no icon note left", displays());
+    return ok && !left ? 0 : 1;
+  }
+  if (n > 2 && !strcmp(v[2], "--die")) {
+    if (n != 4 || !*v[3] || strspn(v[3], "0123456789") != strlen(v[3])) return 2;
+    auto ms = strtoul(v[3], nullptr, 10);
+    if (ms == INFINITE) return 2;
+    ccd::attempt([&] {
+      say("before", displays());
+      {
+        ccd::Transaction t;
+        GUID id;
+        ccd::require(SUCCEEDED(CoCreateGuid(&id)), "GUID");
+        t.attach(id, 1280, 762, 120, true, true);
+        say("attached", displays());
+        Sleep(ms ? 1500 : 750);
+        if (!ms) die();
+        ccd::require(t.finish(), "Restore failed");
+      }
+      auto worker = desktop_icons::watch(ccd::Journal::location());
+      if (worker.joinable()) worker.detach();
+      Sleep(ms);
+      die();
+    });
+    return 1;
+  }
   const auto was = displays(), stood = windows();
+  const auto icons = desktop_icons::read();
+  std::vector<std::thread> settling;
   say("before", was);
   say("the shell's windows before:", stood);
   std::atomic<bool> stop = false;
@@ -135,6 +178,9 @@ int main(int n, char **v) {
   // The number of calls that put a display alone: one at a session's start and at each change,
   // one more where Windows answers a display's removal: at a third size, or from there back to the first.
   const struct { const char *what; Refusals no; std::vector<Step> steps; bool ends, beside = false; } plan[] = {
+      {"two sizes, then off", {}, {{1280, 762, 700}, {1440, 900, 300}}, false},
+      {"one size for 1.5 s", {}, {{1280, 762, 1500}}, false},
+      {"back to the second size", {}, {{1440, 900, 700}}, false},
       {"changes seconds apart", {}, {a, b, a, b, a}, false},
       {"three sizes in turn", {}, {a, b, c, a, b}, false},
       {"three sizes within a second each", {}, {{1280, 762, 700}, {1000, 700, 700}, c}, false},
@@ -190,7 +236,9 @@ int main(int n, char **v) {
     } catch (const std::exception &e) {
       say((std::string("STOPPED: ") + e.what()).c_str());
     }
-    Sleep(3000);
+    if (ended)
+      settling.push_back(desktop_icons::watch(ccd::Journal::location()));
+    if (session.steps.back().rest >= 3000) Sleep(3000);
     const bool back = displays() == was;
     if (stopped != session.ends || !ended || !back) ++wrong;
     say(("the session ended, " + std::to_string(refusals.refused) + " of " + std::to_string(refusals.asked) + " calls refused, monitors " + (ended && back ? "as before" : "NOT AS BEFORE")).c_str(), displays());
@@ -199,6 +247,8 @@ int main(int n, char **v) {
   Sleep(1500);
   stop = true, watch.join();
   for (auto &t : asks) t.join();
+  for (auto &t : settling)
+    if (t.joinable()) t.join();
   const auto is = displays();
   auto stand = windows();
   // The shell tidies its taskbars seconds later (one twice at a place, gone after 4 s, 24 Dec 2026).
@@ -210,6 +260,18 @@ int main(int n, char **v) {
   say(is == was ? "monitors as before" : "MONITORS DIFFER", is);
   wrong += stand != stood;
   say(stand == stood ? "windows as before" : "windows differ, before:", stand == stood ? L"" : stood + L"\n  after:" + stand);
+  const auto now = desktop_icons::read();
+  bool same = !icons.empty() && icons.size() == now.size();
+  for (auto &icon : icons) {
+    if (std::none_of(now.begin(), now.end(), [&](auto &other) {
+          return *icon.name && !wcscmp(icon.name, other.name) && !desktop_icons::apart(icon.at, other.at);
+        })) {
+      say("icon moved or missing: ", icon.name);
+      same = false;
+    }
+  }
+  wrong += !same;
+  say(same ? "icons as before" : "ICONS DIFFER");
   say(wrong ? "FAILED" : "PASSED");
   return wrong ? 1 : 0;
 }
