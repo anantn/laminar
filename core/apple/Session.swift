@@ -50,13 +50,14 @@ final class Session {
     item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
   }
-  static func saved(_ account: String) -> Settings? {
+  static func secret(_ account: String) -> Data? {
     var query = key(account)
     query[kSecReturnData as String] = true
     var value: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess, let data = value as? Data else { return nil }
-    return credentials(data)
+    guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
+    return value as? Data
   }
+  static func saved(_ account: String) -> Settings? { secret(account).flatMap { credentials($0) } }
   static func credentials(_ data: Data) -> Settings? {
     guard !data.isEmpty, data.count <= 8192 else { return nil }
     var settings = Settings()
