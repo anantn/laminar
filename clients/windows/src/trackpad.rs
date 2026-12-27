@@ -232,7 +232,7 @@ impl Steady {
 #[derive(Default)]
 struct Scroll {
     last: Option<(i16, i16)>,
-    /// Where the thumb landed, and once it has left there, which way it went.
+    /// Where the thumb last had gone far enough to say which way it goes.
     from: (i16, i16),
     sideways: Option<bool>,
     /// Notches per report, kept up for a while after the thumb lifts.
@@ -256,8 +256,14 @@ impl Scroll {
             };
             let far = |a: (i16, i16)| (f32::from(p.0) - f32::from(a.0), f32::from(p.1) - f32::from(a.1));
             let (x, y) = far(self.from);
-            if self.sideways.is_none() && x.hypot(y) > 2000. {
-                self.sideways = Some(x.abs() > y.abs());
+            if x.hypot(y) > 2000. {
+                let (sideways, most, least) = (x.abs() > y.abs(), x.abs().max(y.abs()), x.abs().min(y.abs()));
+                // A thumb can slip aside as it lands, so the first guess isn't for good.
+                if self.sideways.is_some_and(|s| s != sideways) && most > 2. * least {
+                    (self.sideways, self.speed) = (None, 0.);
+                }
+                self.sideways.get_or_insert(sideways);
+                self.from = p;
             }
             if let Some(sideways) = self.sideways {
                 let d = far(l);
@@ -881,6 +887,31 @@ mod tests {
         // The D-pad that Steam makes of the left pad is not one.
         send(&mut p, 0, 0);
         assert!(send(&mut p, up, LEFT_TOUCH).is_empty());
+    }
+    #[test]
+    fn a_thumb_that_lands_sideways_still_scrolls_down() {
+        let turns = |places: &[(i16, i16)]| {
+            let mut d = Deck::new(Some(false));
+            d.0.desktop = true;
+            let mut e = vec![];
+            for p in places.windows(2) {
+                for i in 0..10 {
+                    let on = |a: i16, b: i16| (i32::from(a) + (i32::from(b) - i32::from(a)) * i / 10) as i16;
+                    d.3 = (on(p[0].0, p[1].0), on(p[0].1, p[1].1));
+                    e.extend(d.send(LEFT_TOUCH, 0, 0));
+                }
+            }
+            e.iter().fold((0f32, 0f32), |s, e| match e {
+                Event::MouseWheel { x, y, .. } => (s.0 + x.abs(), s.1 + y.abs()),
+                _ => s,
+            })
+        };
+        // The slip is one of a 2026 Steam Controller, whose pads are like these.
+        let (x, y) = turns(&[(3410, -17126), (5668, -17064), (3582, -30000)]);
+        assert!(x < 0.2 && y > 1.8, "{x} {y}");
+        let (x, y) = turns(&[(0, 0), (0, -9000), (14000, -9300)]);
+        assert!(x > 1.8 && y < 1.8, "{x} {y}");
+        assert_eq!(turns(&[(0, 0), (11000, -16500)]).0, 0.);
     }
     #[test]
     fn the_left_pad_scrolls_and_right_clicks_on_a_desktop() {
