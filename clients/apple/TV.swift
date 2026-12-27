@@ -611,7 +611,7 @@ struct SessionView: View {
           let n = Int(Date().timeIntervalSince(link.reconnecting ?? Date()))
           HStack(spacing: 18) {
             FlowMark(state: .reconnecting, height: 28)
-            Text(T("Reconnecting to \(link.hostName)… \(n) s")).font(.system(size: 29))
+            Text(link.retryAsking ? link.permissionNotice(.retrying) : T("Reconnecting to \(link.hostName)… \(n) s")).font(.system(size: 29))
           }.padding(.horizontal, 34).padding(.vertical, 20)
             .background(Color.overlayStrong, in: Capsule()).foregroundStyle(Color.mist)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -631,8 +631,8 @@ struct SessionView: View {
           .foregroundStyle(Color.mist).frame(maxWidth: .infinity, maxHeight: .infinity)
           .onAppear { Task { focus = "reconnect" } }
       }
-      if let toast {
-        Text(toast).font(.system(size: 29, weight: .medium)).foregroundStyle(Color.mist)
+      if let toast = connected && link.hostAsks ? link.permissionNotice(.connected) : toast {
+        Text(toast).multilineTextAlignment(.center).font(.system(size: 29, weight: .medium)).foregroundStyle(Color.mist)
           .padding(.horizontal, 34).padding(.vertical, 18).background(Color.overlayStrong, in: Capsule())
           .padding(70).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
           .allowsHitTesting(false).transition(.opacity)

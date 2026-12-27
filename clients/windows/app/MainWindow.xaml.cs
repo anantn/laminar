@@ -199,6 +199,7 @@ public sealed partial class MainWindow : Window
                 Show();
                 break;
             case "share-refused": Nav.SelectedItem = thisPc; share.Refuse(Refused); break;
+            case "share-permission": Nav.SelectedItem = thisPc; _ = AskAtThisPC(); break;
             case "share-more": reachMore = true; Nav.SelectedItem = thisPc; break;
             case { } s when s.StartsWith("share-"): Nav.SelectedItem = thisPc; break;
             case "sessions" when selected is not null: ShowSessions(); break;
@@ -548,7 +549,7 @@ public sealed partial class MainWindow : Window
                 code.Text = digits.GetString()!;
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(code, F($"Code {string.Join(' ', code.Text.ToCharArray())}"));
                 code.Visibility = Visibility.Visible;
-                note.Text = F($"On {name}, open Laminar, choose Let a device in when locked, and type these digits.");
+                note.Text = F($"At {name} itself, open Laminar, choose Let a device in when locked, and type these digits.");
                 bridge.MayComeForward();
                 return;
             }
@@ -591,22 +592,12 @@ public sealed partial class MainWindow : Window
         letIn = now;
         list.Children.Clear();
         var add = new Button { Content = T("Let in…") };
-        add.Click += async (_, _) =>
-        {
-            add.IsEnabled = false;
-            using (Busy(Asking)) await RunLetIn("let");
-            letInAgain++;
-            ShowLetIn();
-        };
-        if (on) list.Children.Add(Row("\uE72E", T("Let a device in when locked"), "", add, false));
+        add.Click += async (_, _) => await RunLetIn("let", add);
+        if (on) list.Children.Add(Row("\uE72E", T("Let a device in when locked"), T("Do this at this PC. Windows asks first."), add, false));
         if (devices is null)
         {
             var all = new Button { Content = T("Remove all") };
-            all.Click += async (_, _) =>
-            {
-                all.IsEnabled = false;
-                await RemoveAllLetIn();
-            };
+            all.Click += async (_, _) => await RunLetIn("remove", all);
             list.Children.Add(Row("\uE7BA", T("Laminar can’t read who is let in"), "", all, false));
         }
         foreach (var d in devices ?? [])
@@ -614,8 +605,9 @@ public sealed partial class MainWindow : Window
             var remove = new Button { Content = T("Remove"), Margin = new Thickness(0, 0, -11, 0), Style = (Style)Application.Current.Resources["SubtleButtonStyle"] };
             remove.Click += async (_, _) =>
             {
-                remove.IsEnabled = false;
-                await RemoveLetIn(d);
+                // With the last one goes the service itself, in one question of Windows'.
+                var last = LetIn.Devices() is [var only] && only.Id == d.Id;
+                await RunLetIn(last ? "remove" : $"off {d.Id}", remove);
             };
             list.Children.Add(Row("\uE8EA", d.Name, "", remove, false));
         }
@@ -623,35 +615,48 @@ public sealed partial class MainWindow : Window
         // Last, since this starts a program: who is let in never waits for it.
         if (!await LetIn.Old() || now != letIn) return;
         var renew = new Button { Content = T("Update") };
-        renew.Click += async (_, _) =>
-        {
-            renew.IsEnabled = false;
-            using (Busy(Asking)) await RunLetIn("setup");
-            letInAgain++;
-            ShowLetIn();
-        };
+        renew.Click += async (_, _) => await RunLetIn("setup", renew);
         list.Children.Insert(on ? 1 : 0, Row("\uE895", T("An update waits"), "", renew, false));
         Lines(list);
     }
-    async Task RunLetIn(string words)
+    async Task<bool> AskAtThisPC()
     {
-        if (!await LetIn.Run(words)) return;
-        var changed = Dialog(T("Laminar’s files on this PC have changed"),
-            new TextBlock { Text = T("Nothing was done. Install Laminar again."), TextWrapping = TextWrapping.Wrap }, T("OK"));
-        changed.CloseButtonText = "";
-        await changed.ShowAsync();
+        if (share.Status?.Viewer is not { } viewer || LetIn.Devices() is not { Count: 0 }) return true;
+        var text = new TextBlock
+        {
+            Text = F($"{viewer} can’t answer Windows’ question, and it may not show on this PC’s monitor while {viewer} is connected. Continue only if someone is at this PC to click Yes."),
+            TextWrapping = TextWrapping.Wrap,
+        };
+        var dialog = Dialog(T("Windows asks at this PC"), text, T("Disconnect and continue"));
+        dialog.DefaultButton = ContentDialogButton.Close;
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return false;
+        if (share.Status is { Viewer: null }) return true;
+        if (share.Status?.Viewer != viewer) return false;
+
+        share.Send(new { cmd = "disconnect" });
+        var until = Environment.TickCount64 + 5000;
+        while (share.Status is not { Viewer: null })
+        {
+            var left = until - Environment.TickCount64;
+            if (left <= 0) return false;
+            await Task.Delay((int)Math.Min(100, left));
+        }
+        return true;
     }
-    /// With the last one goes the service itself, in one question of Windows'.
-    async Task RemoveLetIn(LetIn.Device gone)
+    async Task RunLetIn(string words, Button? button = null)
     {
-        if (LetIn.Devices() is [var last] && last.Id == gone.Id) { await RemoveAllLetIn(); return; }
-        using (Busy(Asking)) await RunLetIn($"off {gone.Id}");
-        letInAgain++;
-        ShowLetIn();
-    }
-    async Task RemoveAllLetIn()
-    {
-        using (Busy(Asking)) await RunLetIn("remove");
+        if (!await AskAtThisPC()) return;
+        if (button is not null) button.IsEnabled = false;
+        using (Busy(Asking))
+        {
+            if (await LetIn.Run(words))
+            {
+                var changed = Dialog(T("Laminar’s files on this PC have changed"),
+                    new TextBlock { Text = T("Nothing was done. Install Laminar again."), TextWrapping = TextWrapping.Wrap }, T("OK"));
+                changed.CloseButtonText = "";
+                await changed.ShowAsync();
+            }
+        }
         letInAgain++;
         ShowLetIn();
     }
@@ -670,7 +675,7 @@ public sealed partial class MainWindow : Window
         still.CloseButtonText = names is null ? T("Cancel") : T("Keep");
         still.DefaultButton = ContentDialogButton.None;
         if (await still.ShowAsync() != ContentDialogResult.Primary) return;
-        await RemoveAllLetIn();
+        await RunLetIn("remove");
         await SayStillLetIn(); // declined, or it didn't work
     }
 
@@ -1053,7 +1058,7 @@ public sealed partial class MainWindow : Window
     {
         var status = JsonSerializer.Deserialize<ShareStatus>(File.ReadAllText(file))!;
         var screen = Environment.GetCommandLineArgs().FirstOrDefault(a => a.StartsWith("--screen="))?[9..];
-        if (screen != "share-streaming")
+        if (screen is not ("share-streaming" or "share-permission"))
         {
             status.Viewer = null;
             status.State = "ready";
@@ -1253,6 +1258,7 @@ public sealed partial class MainWindow : Window
         var button = new Button { Content = text };
         button.Click += async (_, _) =>
         {
+            if (!await AskAtThisPC()) return;
             button.IsEnabled = false;
             string? error;
             using (Busy(Asking)) error = await run();

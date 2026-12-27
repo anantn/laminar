@@ -47,7 +47,7 @@ form button:hover { color: var(--abyss); filter: brightness(1.08); }
 /* Only a browser that can't run the page's script ever gets to read it. */
 #note i { font-style: normal; opacity: 0; animation: told 0s 8s forwards; }
 @keyframes told { to { opacity: 1; } }
-#note.bad { color: var(--coral); }
+#note.bad { color: var(--coral); white-space: pre-line; }
 #note b { display: block; margin-top: .3rem; font-size: 1.1rem; color: var(--mist); }
 #view {
   position: fixed; inset: 0; display: grid; place-items: center; overflow: hidden; background: #000;
@@ -197,7 +197,7 @@ kbd { display: inline-grid; place-items: center; min-width: 1.6em; height: 1.6em
 #stop { background: none; font-size: 1.2rem; line-height: 1; }
 #away { position: fixed; top: 2.5rem; padding: .5rem 1rem; background: var(--surface); border-radius: 10px; }
 #away b { font-weight: 600; }
-#away:not(.lost) :is(p, button) { display: none; }
+#away:not(.lost) :is(p:empty, button) { display: none; }
 #away.lost { top: auto; width: min(24rem, 100% - 2rem); padding: 1.2rem 1.4rem; }
 #away.lost b { font-size: 1.15rem; color: var(--coral); }
 #away p { margin: .4rem 0 1rem; color: var(--haze); }

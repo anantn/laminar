@@ -835,6 +835,9 @@ private final class OffscreenWindow: NSWindow {
       setenv("LAMINAR_FLAT_GLASS", "1", 1)
       (link.macLocked, link.hostAsks) = (true, true)
       try snapshot("locked-asks" + name, over(), size: size)
+      link.selected?.id = "not-let-in"
+      try snapshot("locked-asks-there" + name, over(), size: size)
+      link.selected = pc
       link.hostAsks = false
       try snapshot("locked-is" + name, over(), size: size)
       locked.says = "Office PC can’t show this screen\nSomeone at Office PC has to answer."
@@ -848,6 +851,11 @@ private final class OffscreenWindow: NSWindow {
       try snapshot("locked-signin" + name, over(), size: size)
       locked.stop()
       link.macLocked = false
+      link.reconnecting = Date()
+      link.retryAsking = true
+      try snapshot("locked-retry" + name, over(), size: size)
+      link.retryAsking = false
+      link.reconnecting = nil
     }
     for each in [ColorScheme.dark, .light] {
       scheme = each

@@ -216,6 +216,7 @@ class Session {
     else if (!localStorage.getItem(OPENED)) controls.say(T`Press ${key} twice for the menu`, 12000);
   }
   status({ status }) {
+    if (status.asking && !this.state?.asking) controls.say(T`End the session to answer at ${this.name}.`);
     this.state = status;
     const s = status;
     // Something copied there, that this clipboard can't hold, is still the newest.
@@ -292,7 +293,7 @@ class Session {
     this.end({ resizing });
     session = new Session(this.index, this.name, this.known, undefined, false, true);
   }
-  end({ why, final, lost, resizing, away: gone }) {
+  end({ why, final, lost, resizing, away: gone, asking }) {
     if (session !== this) return;
     // Not there at all. While it was shown, or coming back from a drop, keep
     // trying (a host that restarts is away for a moment); else say so and stop.
@@ -314,21 +315,25 @@ class Session {
     document.exitPointerLock?.(); // iPhones and iPads have none.
     // A picture that ran ends by itself only when the host went away, unless
     // someone chose to end it.
-    if (why && !final && this.known && (this.shown || away)) return retry(this, why);
-    if (resizing === undefined) leave(why);
+    if (why && !final && this.known && (this.shown || away)) return retry(this, why, asking);
+    if (resizing === undefined) leave(asking ? permissionNotice(this.name).join('\n') : why);
   }
   input(kind, x = 0, y = 0, phase = 0, key = 0, mods = 0) {
     this.worker.postMessage({ do: 'input', a: [kind, x, y, phase, 0, key, mods] });
   }
 }
 
+function permissionNotice(name) {
+  return [T`${name} asks for permission`, T`Someone at ${name} has to answer.`];
+}
+
 // After a drop: keep the last picture, try again at growing intervals, and
 // after ten seconds say so, still trying. The native viewers do the same.
 let away;
-function retry({ index, name, known }, why) {
+function retry({ index, name, known }, why, asking) {
   away ??= { since: Date.now(), tries: 0 };
   clearTimeout(away.timer);
-  Object.assign(away, { index, name, known, why });
+  Object.assign(away, { index, name, known, why, asking });
   away.timer = setTimeout(again, 250 * 2 ** Math.min(5, ++away.tries));
   away.tick ??= setInterval(waiting, 500);
   waiting();
@@ -342,6 +347,10 @@ function waiting() {
   const lost = Date.now() - away.since > 10000;
   $('away').hidden = false;
   $('away').className = lost ? 'lost' : '';
+  if (away.asking) {
+    [$('trying').textContent, $('why').textContent] = permissionNotice(away.name);
+    return;
+  }
   $('trying').textContent = lost ? T`Lost connection to ${away.name}` : T`Reconnecting to ${away.name}…`;
   $('why').textContent = lost ? `${away.why === LOST ? '' : `${away.why} `}${T`Still trying.`}` : '';
 }

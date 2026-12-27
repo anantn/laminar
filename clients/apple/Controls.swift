@@ -909,10 +909,19 @@ struct ViewerControls: View {
           let n = Int(Date().timeIntervalSince(link.reconnecting ?? Date()))
           HStack(spacing: 10) {
             FlowMark(state: .reconnecting, height: 16)
-            Text(T("Reconnecting to \(link.hostName)…"))
-            if n >= 3 { Text(T("\(max(0, 10 - n)) s")).monospacedDigit().foregroundStyle(.secondary) }
+            if link.retryAsking {
+              Text(link.permissionNotice(.retrying))
+            } else {
+              Text(T("Reconnecting to \(link.hostName)…"))
+              if n >= 3 { Text(T("\(max(0, 10 - n)) s")).monospacedDigit().foregroundStyle(.secondary) }
+            }
           }.padding(.horizontal, 18).padding(.vertical, 11)
-            .glassEffect(.regular, in: Capsule()).environment(\.colorScheme, .dark)
+            #if os(macOS)
+            .modifier(BarGlass(shape: Capsule()))
+            #else
+            .glassEffect(.regular, in: Capsule())
+            #endif
+            .environment(\.colorScheme, .dark)
         }.position(x: screen.midX, y: screen.midY)
       }
       #if os(iOS)

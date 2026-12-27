@@ -169,6 +169,7 @@ fn over_shot(app: &mut App, what: &str, out: &str) -> Result<()> {
     let cause = match what {
         "taken" => laminar_live::TAKEN_OVER,
         "ended" => laminar_live::DISCONNECTED,
+        "asking" => laminar_live::ASKING,
         "removed" => laminar_live::REMOVED,
         "busy" => laminar_live::BUSY,
         _ => "timed out",
@@ -1272,7 +1273,7 @@ impl App {
             let address = self.v1_address.clone();
             hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, again, false)?;
         } else if again {
-            hud::chip(&mut self.canvas, &mut p, w, h, &host, secs)?;
+            hud::chip(&mut self.canvas, &mut p, w, h, &host, secs, cause)?;
         } else {
             p.t = 0.4;
             self.v1_connecting_mark(&mut p, w, h, &host)?;
@@ -1503,7 +1504,7 @@ impl App {
             }
             if !lost(since) && !away {
                 if streamed {
-                    hud::chip(&mut self.canvas, &mut p, w, h, &host, since.elapsed().as_secs_f64())?;
+                    hud::chip(&mut self.canvas, &mut p, w, h, &host, since.elapsed().as_secs_f64(), cause)?;
                 } else {
                     self.v1_connecting_mark(&mut p, w, h, &host)?;
                 }
