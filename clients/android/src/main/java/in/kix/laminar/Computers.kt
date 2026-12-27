@@ -450,7 +450,7 @@ private fun Settings() {
             }
         }
         // Google Play wants it in the app too, not only on the app's page there. Without a browser the row does nothing.
-        Row({ runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/anantn/laminar/blob/main/docs/privacy.md"))) } }, T("Privacy policy")) {} // English
+        Row({ runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://laminardesktop.org/privacy/"))) } }, T("Privacy policy")) {} // English
     }
     val app = context.packageManager.getPackageInfo(context.packageName, 0)
     Text(F("Laminar {version} (build {build}), Android {android}", app.versionName ?: "", app.longVersionCode, Build.VERSION.RELEASE), color = haze, fontSize = 13.sp)
