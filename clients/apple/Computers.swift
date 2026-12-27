@@ -350,24 +350,38 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
       let old = Computer(id: Computer.endpoint(address), address: address)
       saved = [old]
     }
+    #if os(macOS)
+    let lost = saved.isEmpty
+    #endif
     // Import every previous address, including ones other than the last used.
     var query = Session.key("")
     query.removeValue(forKey: kSecAttrAccount as String)
     query[kSecMatchLimit as String] = kSecMatchLimitAll
     query[kSecReturnAttributes as String] = true
+    #if !os(macOS)
     query[kSecReturnData as String] = true
+    #endif
     var result: CFTypeRef?
     let rc = SecItemCopyMatching(query as CFDictionary, &result)
     guard rc == errSecSuccess || rc == errSecItemNotFound else {
       problem = T("Couldn’t read pairings. Unlock and reopen Laminar.")
       return
     }
+    #if os(macOS)
+    let known = Dictionary(saved.map { ($0.id, $0.pinID) }) { first, _ in first }
+    #endif
     for i in saved.indices { saved[i].pinID = nil }
     for item in result as? [[String: Any]] ?? [] {
-      guard let account = item[kSecAttrAccount as String] as? String,
-        let bytes = item[kSecValueData as String] as? Data,
-        let id = Session.savedID(bytes)
-      else { continue }
+      guard let account = item[kSecAttrAccount as String] as? String else { continue }
+      #if os(macOS)
+      // A Mac refuses to give several secrets at once (errSecParam), and may
+      // ask for a password for each. So only what isn't known yet is read,
+      // and pairings outside the list only when the list itself is gone.
+      guard lost || known[account] != nil else { continue }
+      guard let id = (known[account] ?? nil) ?? Session.secret(account).flatMap({ Session.savedID($0) }) else { continue }
+      #else
+      guard let bytes = item[kSecValueData as String] as? Data, let id = Session.savedID(bytes) else { continue }
+      #endif
       if let i = saved.firstIndex(where: { $0.id == account }) {
         saved[i].pinID = id
       } else {
@@ -1306,7 +1320,9 @@ struct ComputerList: View {
         .frame(minWidth: 220)
         .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 320)
         .toolbar(removing: .sidebarToggle)
-        .safeAreaInset(edge: .bottom) {
+        // A longer list ends above it, not under its text.
+        .scrollEdgeEffectStyle(.hard, for: .bottom)
+        .safeAreaBar(edge: .bottom) {
           VStack(alignment: .leading, spacing: 0) {
             // In the computers' columns: icon, then text.
             if computers.local == .notAsked {
