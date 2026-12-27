@@ -129,11 +129,7 @@ impl Web {
 }
 
 fn offers(live: &Live, hevc: bool) -> caps::Caps {
-    let mut caps = live.capabilities(true, live.decoder.as_ref().is_some_and(|d| d.av1()));
-    if !hevc {
-        caps.insert(caps::Capability::H264);
-    }
-    caps
+    live.offers(true, live.decoder.as_ref().is_some_and(|d| d.av1()), hevc)
 }
 /// `screen`: 0 a separate display of this size, 1 the host's own, 2 only this one.
 #[unsafe(no_mangle)]

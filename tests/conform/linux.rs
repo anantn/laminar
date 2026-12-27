@@ -276,9 +276,11 @@ fn drawn_host() -> Result<()> {
         std::process::exit(0);
     });
     // DRAWN_TONE=1: a quiet 400 Hz tone, so a viewer's sound can be checked.
+    // DRAWN_LOUD=0.001: one that nobody hears (0.1 without it).
     let tone_on = std::env::var("DRAWN_TONE").is_ok_and(|v| v == "1");
+    let loud = std::env::var("DRAWN_LOUD").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1f32);
     let tone: Vec<f32> =
-        (0..960).map(|i| 0.1 * ((i / 2) as f32 * std::f32::consts::TAU * 400. / 48_000.).sin()).collect();
+        (0..960).map(|i| loud * ((i / 2) as f32 * std::f32::consts::TAU * 400. / 48_000.).sin()).collect();
     let mut settings = tests::settings(W as _, H as _);
     // DRAWN_PAIRING=FILE keeps the pairings there, so a host started again
     // (a restart test) knows the viewer.

@@ -165,6 +165,18 @@ impl Timing {
     }
 }
 
+#[test]
+fn only_missing_hevc_hardware_ends_the_session() {
+    let mut viewer = Live::new(false);
+    for error in [-1, -4] {
+        assert!(viewer.received(Err(error)).is_err());
+        assert_eq!(ffi::live_end(&mut viewer, -1), 0);
+    }
+    assert!(viewer.received(Err(laminar_laminar::api::NO_HEVC)).is_err());
+    assert_eq!(ffi::live_end(&mut viewer, -1), 6);
+    assert!(serde_json::to_string(&Ended::NoHevc).is_err());
+}
+
 /// Keys go up after this long without any packet from the viewer.
 const SILENT_KEYS: u64 = 3_000_000_000;
 impl Live {
@@ -735,10 +747,14 @@ impl Live {
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_micros() as u64,
         };
-        let av1 = !self.host && laminar_laminar::av1_supported();
+        #[cfg(target_vendor = "apple")]
+        let hevc = self.host || laminar_laminar::hevc_supported();
+        #[cfg(not(target_vendor = "apple"))]
+        let hevc = true;
+        let av1 = !self.host && hevc && laminar_laminar::av1_supported();
         #[cfg(not(target_vendor = "apple"))]
         let av1 = av1 || self.decoder_av1 || self.decoder.as_ref().is_some_and(|d| d.av1());
-        let caps = self.capabilities(reports != 0, av1);
+        let caps = self.offers(reports != 0, av1, hevc);
         let hello = self.hello(settings, reports, caps)?;
         let typed = asked.as_ref().map(|a| a.1.as_str());
         let result = Pair::open(
@@ -1061,22 +1077,30 @@ impl Live {
         }
         Ok(())
     }
+    fn received(&mut self, result: laminar_laminar::api::Result<usize>) -> Result<usize> {
+        if result == Err(laminar_laminar::api::NO_HEVC) {
+            self.ended = Some(Ended::NoHevc);
+            self.path = Ended::NoHevc.text();
+            anyhow::bail!(self.path);
+        }
+        engine(result)
+    }
     pub(super) fn endpoint(&mut self, data: Option<&[u8]>, buf: &mut [u8]) -> Result<usize> {
         fn run(
             e: &mut impl Endpoint,
             t: u64,
             data: Option<&[u8]>,
             buf: &mut [u8],
-        ) -> Result<usize> {
+        ) -> laminar_laminar::api::Result<usize> {
             let c = &mut Costs::default();
             if let Some(b) = data {
-                engine(e.packet(t, b, 0, c))?;
+                e.packet(t, b, 0, c)?;
                 return Ok(0);
             }
             if e.next_wakeup(c) > t {
                 return Ok(0);
             }
-            engine(e.poll(t, buf, c))
+            e.poll(t, buf, c)
         }
         let t = clock();
         if self.host {
@@ -1160,7 +1184,8 @@ impl Live {
             // time a decode let this loop reach them.
             let at =
                 if data.is_some() && self.timing.read_at != 0 { self.timing.read_at } else { t };
-            let n = run(&mut self.rx, at, data, buf)?;
+            let result = run(&mut self.rx, at, data, buf);
+            let n = self.received(result)?;
             if let Some(header) = self.rx.frame_header.take() {
                 let (g, stamp) = Stamp::parse(header);
                 if let Some(p) = stamp.cursor {

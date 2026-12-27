@@ -272,7 +272,7 @@ enum Message {
     Asking(bool),
 }
 
-/// Why a host ended a session on purpose. A network drop is none of these.
+/// Why a session ended on purpose. A network drop is none of these.
 /// Takeover keeps its own message, which viewers from before this know.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ended {
@@ -285,6 +285,9 @@ pub enum Ended {
     /// A permission prompt on the host's screen blocks the session: dial
     /// again later. Hosts before this sent nothing, viewers read it as Other.
     Asking,
+    /// Local to the viewer. A host cannot send this reason.
+    #[serde(skip)]
+    NoHevc,
     /// A reason from a newer host: final.
     #[serde(other)]
     Other,
@@ -297,6 +300,7 @@ impl Ended {
             Ended::Removed => pair::REMOVED,
             Ended::Restarting => pair::RESTARTING,
             Ended::Asking => pair::ASKING,
+            Ended::NoHevc => "no HEVC decoder",
         }
     }
     fn code(self) -> i32 {
@@ -305,6 +309,7 @@ impl Ended {
             Ended::Removed => 3,
             Ended::Restarting => 4,
             Ended::Asking => 5,
+            Ended::NoHevc => 6,
         }
     }
 }
@@ -499,7 +504,7 @@ pub struct Live {
     /// Viewer: nothing answered the last connect (`wake::silent`).
     silent: bool,
     /// Host: why live_close ends this session (live_end); None sends Leave.
-    /// Viewer: why the host ended the last session on purpose.
+    /// Viewer: why the last session ended on purpose.
     ended: Option<Ended>,
     /// Host: the viewer has left, and its last words are typed until then.
     leaving: Option<u64>,

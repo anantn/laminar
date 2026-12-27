@@ -1,7 +1,8 @@
 #!/bin/bash
 # One viewer. tvOS needs rustup component add rust-src (no prebuilt std).
 set -euo pipefail
-export IPHONEOS_DEPLOYMENT_TARGET=27.0 TVOS_DEPLOYMENT_TARGET=27.0
+minimum=26.0
+export IPHONEOS_DEPLOYMENT_TARGET=$minimum TVOS_DEPLOYMENT_TARGET=$minimum
 out=${IOS_OUT:-target/live}
 # clients/apple/check.sh only asks whether the Swift files compile.
 if [[ ${CHECK:-} == 1 ]]; then
@@ -38,7 +39,8 @@ case ${1:-ios} in
       if [[ ${DEVICE_ONLY:-0} == 1 ]]; then sdks=(appletvos); fi
     fi;;
   macos)
-    export MACOSX_DEPLOYMENT_TARGET=27.0
+    minimum=27.0
+    export MACOSX_DEPLOYMENT_TARGET=$minimum
     sdks=(macosx)
     cargo build --locked --lib --release -p laminar-live --target aarch64-apple-darwin;;
   *) exit 2;;
@@ -85,7 +87,7 @@ for sdk in "${sdks[@]}"; do
   esac
   if [[ ${CHECK:-} == 1 ]]; then
     if [[ $os == macos && ${UPDATES:-} == 1 ]]; then test+=(-D UPDATES -F "$(bash tools/updates/fetch.sh sparkle)"); fi
-    xcrun --sdk "$sdk" swiftc -wmo -typecheck -D VIEWER -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" -target "arm64-apple-${os}27.0$suffix" \
+    xcrun --sdk "$sdk" swiftc -wmo -typecheck -D VIEWER -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" -target "arm64-apple-${os}$minimum$suffix" \
       -module-cache-path target/swift-cache -parse-as-library -import-objc-header core/live/include/Live.h "${files[@]}" ${test[@]+"${test[@]}"}
     continue
   fi
@@ -109,7 +111,7 @@ for sdk in "${sdks[@]}"; do
       plutil -insert CFBundleIconFile -string Laminar.icns "$info"
       exe=$bundle/MacOS/Laminar
       for key in UIDeviceFamily UILaunchScreen MinimumOSVersion; do plutil -remove "$key" "$info"; done
-      plutil -insert LSMinimumSystemVersion -string 27.0 "$info"
+      plutil -insert LSMinimumSystemVersion -string "$minimum" "$info"
     else
       plutil -replace UIDeviceFamily -json '[3]' "$info"
       plutil -insert GCSupportedGameControllers -json '[{"ProfileName":"ExtendedGamepad"},{"ProfileName":"MicroGamepad"}]' "$info"
@@ -117,14 +119,14 @@ for sdk in "${sdks[@]}"; do
     fi
   fi
   if [[ $os == ios ]]; then
-    xcrun actool clients/apple/Assets.xcassets --compile "$bundle" --platform "$sdk" --minimum-deployment-target 27.0 \
+    xcrun actool clients/apple/Assets.xcassets --compile "$bundle" --platform "$sdk" --minimum-deployment-target "$minimum" \
       --target-device iphone --target-device ipad --app-icon AppIcon --output-partial-info-plist "$out/icons.plist" >/dev/null
     for key in CFBundleIcons CFBundleIcons~ipad; do
       plutil -replace "$key" -json "$(plutil -extract "$key" json -o - "$out/icons.plist")" "$info"
     done
   fi
   if [[ $os == tvos ]]; then
-    xcrun actool clients/apple/TVAssets.xcassets --compile "$bundle" --platform "$sdk" --minimum-deployment-target 27.0 \
+    xcrun actool clients/apple/TVAssets.xcassets --compile "$bundle" --platform "$sdk" --minimum-deployment-target "$minimum" \
       --target-device tv --app-icon "App Icon & Top Shelf Image" --output-partial-info-plist "$out/icons.plist" >/dev/null
     for key in CFBundleIcons TVTopShelfImage; do
       plutil -replace "$key" -json "$(plutil -extract "$key" json -o - "$out/icons.plist")" "$info"
@@ -158,7 +160,7 @@ for sdk in "${sdks[@]}"; do
     rm -rf "$bundle/Frameworks/Sparkle.framework"/{XPCServices,Headers,PrivateHeaders,Modules} "$bundle/Frameworks/Sparkle.framework"/Versions/B/{XPCServices,Headers,PrivateHeaders,Modules}
     for part in Autoupdate Updater.app ''; do codesign --force --sign "${IDENTITY:-Apple Development}" "$bundle/Frameworks/Sparkle.framework/Versions/B/$part"; done
   fi
-  xcrun --sdk "$sdk" swiftc "${flags[@]-}" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" -target "arm64-apple-${os}27.0$suffix" \
+  xcrun --sdk "$sdk" swiftc "${flags[@]-}" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" -target "arm64-apple-${os}$minimum$suffix" \
     -module-cache-path target/swift-cache -parse-as-library -import-objc-header core/live/include/Live.h \
     "${files[@]}" "$dir/release/liblaminar_live.a" -o "$exe"
   if [[ -z $sim ]]; then tools/strip.sh "$exe"; fi

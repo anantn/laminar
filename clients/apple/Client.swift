@@ -926,8 +926,8 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   // Another device took over the session: Lost offers Reconnect, no retry.
   @Published var takenOver = false
-  // The host ended the session on purpose (live_end): 2 Disconnect, 3 this
-  // device removed. Final like takenOver: Lost says why and nothing retries.
+  // Final reasons (live_end): 2 Disconnect, 3 this device removed, 6 no
+  // HEVC decoder. Like takenOver, Lost says why and nothing retries.
   @Published var endedWhy: Int32 = 0
   // The host said it is restarting (an install): keep dialling for 30 s.
   private var restarting: Date?
@@ -972,13 +972,21 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// Why a session is over, in the same words on every viewer (`lost` in
   /// clients/windows/src/hud.rs, Main.kt on Android): the title and the line under it.
   var lostTitle: String {
-    takenOver ? T("Another device took over") : endedWhy == 2 ? T("\(hostName) ended the session")
+    if endedWhy == 6 {
+      #if os(tvOS)
+      return T("This Apple TV can’t show the video")
+      #else
+      return T("This device can’t show the video")
+      #endif
+    }
+    return takenOver ? T("Another device took over") : endedWhy == 2 ? T("\(hostName) ended the session")
       : endedWhy == 3 || forgotten ? T("Removed from \(hostName)") : busyElsewhere ? T("\(hostName) is in use")
       : away ? T("\(hostName) is locked")
       : T("Lost connection to \(hostName)")
   }
   var lostNote: String {
-    takenOver ? T("Reconnect to take \(hostName) back.") : endedWhy == 2 ? T("Someone pressed Disconnect there.")
+    if endedWhy == 6 { return T("\(hostName) sends HEVC video, which this device can’t decode.") }
+    return takenOver ? T("Reconnect to take \(hostName) back.") : endedWhy == 2 ? T("Someone pressed Disconnect there.")
       : endedWhy == 3 || forgotten ? T("Pair again to connect.") : busyElsewhere ? busyText : lostText
   }
   @MainActor func lostChosen() {
@@ -1842,8 +1850,9 @@ final class Link: ObservableObject, @unchecked Sendable {
       DispatchQueue.main.async {
         self.stop(drain: false, switching: switching)
         self.leftCleanly = false
-        if taken || why == 2 || why == 3 {
+        if taken || why == 2 || why == 3 || why == 6 {
           self.worker.async { self.endFresh() }
+          if why == 6 { self.desired = false }
           self.person = false
           self.takenOver = taken
           self.endedWhy = taken ? 0 : why
@@ -1915,6 +1924,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// own and takes over; a Take over still on offer stays an offer.
   @MainActor func resume(wasShowing: Bool) {
     suspended = false
+    if endedWhy == 6 { return }
     if !wasShowing && !lost && !busyElsewhere { person = true }
     connect()
   }
@@ -3033,9 +3043,9 @@ struct ViewerContent: View {
           if let text = argument("--ui-copying") { link.copying = text }
           if CommandLine.arguments.contains("--ui-reconnecting") { link.reconnecting = Date() }
           if CommandLine.arguments.contains("--ui-lost") { link.lost = true }
-          // --ui-over taken|ended|busy|old|away: the other ways a session ends.
+          // --ui-over taken|ended|hevc|busy|old|away: the other ways a session ends.
           if let why = argument("--ui-over") {
-            (link.takenOver, link.endedWhy, link.busyElsewhere, link.mustPair) = (why == "taken", why == "ended" ? 2 : 0, why == "busy" || why == "old", why == "old")
+            (link.takenOver, link.endedWhy, link.busyElsewhere, link.mustPair) = (why == "taken", why == "ended" ? 2 : why == "hevc" ? 6 : 0, why == "busy" || why == "old", why == "old")
             #if os(iOS)
             // After the look that a lost session starts by itself.
             if why == "away" { Task { try? await Task.sleep(for: .seconds(1)); link.signedOut = true } }

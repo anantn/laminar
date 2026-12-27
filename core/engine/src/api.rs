@@ -92,6 +92,8 @@ pub struct Capture<'a> {
     pub dirty: &'a [Rect],
 }
 pub type Result<T> = std::result::Result<T, i32>;
+/// An HEVC decoder could not be opened because the hardware lacks one.
+pub const NO_HEVC: i32 = -5;
 pub trait Endpoint {
     fn packet(&mut self, _t: u64, _data: &[u8], _ecn: u8, _cost: &mut Costs) -> Result<()> {
         Ok(())
