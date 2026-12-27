@@ -5,11 +5,13 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
 permissions:
   contents: read
+# A new push to a pull request ends its older run. On main one run is let finish, and the newest commit goes next.
 concurrency:
-  group: check-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 defaults:
   run:
     shell: bash

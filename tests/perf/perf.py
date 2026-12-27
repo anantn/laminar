@@ -383,7 +383,7 @@ def table(rows):
 
 
 def report(result):
-    """The comment on a pull request."""
+    """For the run's summary page, and the comment on a pull request."""
     out = ["### What this change does to the stream", ""]
     if result.get("same"):
         return "\n".join([*out, "**Nothing.** It changes no file that the stream is made of, so nothing was measured.", ""])
@@ -464,7 +464,7 @@ def main():
     if a.read:
         result = join(a.read)
         print(report(result))
-        return 0
+        return verdict(result)
     begin = time.monotonic()
     new = commit(a.new) if a.new else None
     if a.new and not new:
