@@ -274,6 +274,7 @@
  {"text": "High delay for {time}, up to {ms} ms.", "apps": ["core"]},
  {"text": "Hold and drag to change the order", "apps": ["android", "apple"]},
  {"text": "Hold and release or tap with two fingers to right-click.", "apps": ["android", "apple"]},
+ {"text": "Hold the click and let go to right-click. Press and slide to drag.", "apps": ["apple"]},
  {"text": "Home", "apps": ["android", "apple"]},
  {"text": "How do I set up a computer?", "apps": ["apple"]},
  {"text": "How fast your input lands", "apps": ["apple"]},

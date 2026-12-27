@@ -37,6 +37,7 @@ struct TVHoldStyle: ButtonStyle {
 
 extension Surface {
   @objc func cancelInput() {
+    sendRemote(remotePad.cancel())
     releaseButtons()
     link.letGo()
   }
@@ -102,9 +103,11 @@ extension Surface {
     #endif
     for controller in GCController.controllers() where controller.extendedGamepad == nil {
       controller.microGamepad?.buttonA.pressedChangedHandler = { [weak self] _, _, pressed in
+        let time = CACurrentMediaTime()
         DispatchQueue.main.async {
           guard let self, self.isFocused, self.link.surface === self else { return }
-          self.press(0, down: pressed)
+          self.sendRemote(self.remotePad.button(pressed, at: time))
+          if pressed { DispatchQueue.main.asyncAfter(deadline: .now() + RemotePad.hold) { [weak self] in self?.showReady() } }
         }
       }
       // Back, told apart from a game controller's B.
@@ -119,22 +122,75 @@ extension Surface {
     // delta at the same boundary as a real indirect touch.
     let seq = inputSequence
     let installed = gestureRecognizers?.contains { $0 is UIPanGestureRecognizer } == true
-    press(0)
-    moveRemote(CGPoint(x: 12, y: -6))
+    sendRemote(remotePad.button(true, at: 0))
+    moveRemote(CGPoint(x: 12, y: -6), at: 0.01)
+    let pending = buttons.isEmpty && inputSequence == seq
+    moveRemote(CGPoint(x: bounds.width * 0.06, y: 0), at: 0.5)
     let dragged = buttons == [0] && inputSequence == seq + 1
     cancelInput()
-    let ok = isFocused && installed && dragged && buttons.isEmpty
+    let ok = isFocused && installed && pending && dragged && buttons.isEmpty
     let message = ok ? "trackpad focus, drag and release" :
-      "trackpad failed focus=\(isFocused) installed=\(installed) drag=\(dragged)"
+      "trackpad failed focus=\(isFocused) installed=\(installed) pending=\(pending) drag=\(dragged)"
     FileHandle.standardError.write(Data("\n\(message)\n".utf8))
   }
   #endif
   @objc private func slide(_ pan: UIPanGestureRecognizer) {
     let d = pan.translation(in: self)
     pan.setTranslation(.zero, in: self)
-    moveRemote(d)
+    guard isFocused, link.surface === self else {
+      sendRemote(remotePad.cancel())
+      return
+    }
+    moveRemote(d, at: CACurrentMediaTime())
+    // A drag goes on until the clickpad comes up.
+    if pan.state == .ended || pan.state == .cancelled { remotePad.lift() }
   }
-  private func moveRemote(_ d: CGPoint) {
-    if d != .zero { action(1, CGPoint(x: d.x * 2, y: d.y * 2)) }
+  private func moveRemote(_ d: CGPoint, at time: Double) {
+    sendRemote(remotePad.slide(d, at: time, view: bounds.width, desktop: desktopWidth))
+  }
+  private func sendRemote(_ effects: [RemotePad.Effect]) {
+    for effect in effects {
+      switch effect {
+      case .down(let key): press(key)
+      case .up(let key): press(key, down: false)
+      case .move(let step): action(1, step)
+      }
+    }
+    if !ring.isHidden && !remotePad.ready(at: CACurrentMediaTime()) { hideReady(clicked: effects.contains(.down(1))) }
+  }
+  /// The iPhone's sign of a right-click, here from when letting go makes one.
+  private func showReady() {
+    guard ring.isHidden, !pointer.isHidden, remotePad.ready(at: CACurrentMediaTime()) else { return }
+    draw(ring, at: hotspot)
+    ring.alpha = 1
+    ring.transform = CGAffineTransform(scaleX: 0.32, y: 0.32)
+    UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.55, initialSpringVelocity: 0) {
+      self.ring.transform = .identity
+    }
+  }
+  private func draw(_ halo: UIView, at center: CGPoint) {
+    halo.isUserInteractionEnabled = false
+    halo.transform = .identity
+    halo.bounds = CGRect(x: 0, y: 0, width: 72, height: 72)
+    halo.center = center
+    halo.layer.cornerRadius = 36
+    halo.layer.borderWidth = 5
+    halo.layer.borderColor = UIColor.systemBlue.cgColor
+    halo.layer.shadowOpacity = 0.8
+    halo.layer.shadowRadius = 3
+    halo.layer.shadowOffset = .zero
+    halo.backgroundColor = .systemBlue.withAlphaComponent(0.12)
+    halo.isHidden = false
+  }
+  private func hideReady(clicked: Bool) {
+    ring.isHidden = true
+    guard clicked else { return }
+    let last = UIView()
+    draw(last, at: ring.center)
+    addSubview(last)
+    UIView.animate(withDuration: 0.25, animations: {
+      last.transform = CGAffineTransform(scaleX: 1.45, y: 1.45)
+      last.alpha = 0
+    }, completion: { _ in last.removeFromSuperview() })
   }
 }
