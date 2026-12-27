@@ -335,6 +335,9 @@ struct PairSheet: View {
   @State var until: Date?
   /// Codes shown so far: from the second on, the last one was typed wrong.
   @State var codes = 0
+  #if os(iOS)
+  @Environment(\.scenePhase) private var phase
+  #endif
   @State private var help = false
   @State private var ssh = false
   @State private var start = Date()
@@ -399,6 +402,10 @@ struct PairSheet: View {
         ask()
         #endif
       }
+      #if os(iOS)
+      // A code replaced while asleep needn't have been typed wrong.
+      .onChange(of: phase) { if phase == .background { codes = 0 } }
+      #endif
       .onChange(of: link.shownCode) {
         guard link.shownCode != nil else { return }
         codes += 1
