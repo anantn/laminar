@@ -26,6 +26,8 @@ bash clients/windows/windows.sh
 
 The last line is for the viewer, and can be left out if you only share this PC. The host is `out/win/laminar.exe` with its helpers beside it, and the viewer `out/runs/desk2/laminar-viewer.exe`. [The app around both](../../clients/windows/app/README.md) is built on Windows and is the easiest to use.
 
+Always replace `laminar-host.exe`, `laminar-allow.exe` and `Laminar Setup.exe` in the app's folder together, from one build. Setup starts the other two as administrator, and only those that it was built with. With others it ends with -7.
+
 ## Share without the app
 
 Copy `laminar.exe` and `laminar-guard.exe` together into a folder of your own on the PC. `laminar-guard.exe` puts your screens back if the host ends badly. From WSL:

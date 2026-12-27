@@ -9,15 +9,10 @@
 // Nothing names another program or a path. The program is held open, so that
 // it can't be written, renamed or deleted, from before it starts until it ends.
 //
-// laminar-allow.exe sets up a service that runs as Windows itself. So it is started
-// only if it is the one built with this program (ALLOW_SHA256, hosts/windows/build.sh),
-// and it has that service inside instead of copying it from this folder.
-//
-// The day the launcher is signed, Windows will call it "Laminar", verified, and
-// these must come with it, or it starts whatever lies beside it:
-// - check each program's signature while holding it;
-// - laminar-host.exe needs the System32-only DLL flag too, or it loads DLLs
-//   from this folder, which the user can write (speech and DirectML first).
+// Both programs must match the ones built with Setup. The publisher alone
+// can't tell us that. Both link with the System32-only flag for imports, and have
+// their manifest inside. This is about the two programs only: Windows itself checks
+// the signatures of the drivers that laminar-host.exe installs from this folder.
 #include <windows.h>
 #include <bcrypt.h>
 #include <string>
@@ -48,24 +43,56 @@ const wchar_t *program(const std::vector<std::wstring> &w) {
   return nullptr;
 }
 
-// Whether the open file is the program that was built with this one.
-bool ours(HANDLE file) {
-  const char *want = ALLOW_SHA256;
+// pe.py takes these offsets from the original. Nothing in the file we open
+// can move the holes in the hash, or tell us where the program ends.
+struct Image {
+  DWORD checksum, entry, size;
+  const char *digest;
+};
+constexpr Image host = HOST_IMAGE, allow = ALLOW_IMAGE;
+
+bool ours(HANDLE file, const Image &want) {
+  LARGE_INTEGER size;
+  if (!GetFileSizeEx(file, &size) || size.QuadPart < want.size) return false;
+  auto extra = size.QuadPart - want.size;
+  if (extra && (extra <= 8 || extra > (1 << 20) || extra % 8)) return false;
+
   BCRYPT_ALG_HANDLE sha = nullptr;
   BCRYPT_HASH_HANDLE hash = nullptr;
   if (BCryptOpenAlgorithmProvider(&sha, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) return false;
-  if (BCryptCreateHash(sha, &hash, nullptr, 0, nullptr, 0, 0)) return false;
-  static BYTE part[1 << 16];
-  DWORD n = 0;
-  bool good = true;
-  while ((good = ReadFile(file, part, sizeof part, &n, nullptr)) && n)
-    if (!(good = !BCryptHashData(hash, part, n, 0))) break;
+  if (BCryptCreateHash(sha, &hash, nullptr, 0, nullptr, 0, 0)) {
+    BCryptCloseAlgorithmProvider(sha, 0);
+    return false;
+  }
+  auto read = [&](void *data, DWORD bytes) {
+    DWORD n;
+    return ReadFile(file, data, bytes, &n, nullptr) && n == bytes;
+  };
+  auto take = [&](DWORD bytes) {
+    BYTE part[1 << 16];
+    while (bytes) {
+      DWORD n = bytes < sizeof part ? bytes : sizeof part;
+      if (!read(part, n) || BCryptHashData(hash, part, n, 0)) return false;
+      bytes -= n;
+    }
+    return true;
+  };
+  DWORD checksum, entry[2];
+  struct { DWORD length; WORD revision, type; } certificate;
   BYTE is[32]{};
-  good = good && !BCryptFinishHash(hash, is, sizeof is, 0);
+  // Either no signature, or one WIN_CERTIFICATE right up to EOF.
+  bool good = take(want.checksum) && read(&checksum, 4) &&
+              take(want.entry - want.checksum - 4) && read(entry, 8) &&
+              entry[0] == (extra ? want.size : 0) && entry[1] == extra &&
+              take(want.size - want.entry - 8) &&
+              (!extra || (read(&certificate, sizeof certificate) && certificate.length == extra &&
+                          certificate.revision == 0x200 && certificate.type == 2)) &&
+              !BCryptFinishHash(hash, is, sizeof is, 0);
   BCryptDestroyHash(hash);
+  BCryptCloseAlgorithmProvider(sha, 0);
   std::string text;
   for (BYTE b : is) text += "0123456789abcdef"[b >> 4], text += "0123456789abcdef"[b & 15];
-  return good && text == want;
+  return good && text == want.digest;
 }
 
 }  // namespace
@@ -85,14 +112,16 @@ int wmain(int argc, wchar_t **argv) {
   // Read only for others, from now until it ends.
   HANDLE held = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
   if (held == INVALID_HANDLE_VALUE) return -4;
-  if (!wcscmp(name, L"laminar-allow.exe") && !ours(held)) return -7;
+  if (!ours(held, !wcscmp(name, L"laminar-allow.exe") ? allow : host)) { CloseHandle(held); return -7; }
   // Where the open file really is: a folder on the way may be a link that is turned now.
   wchar_t real[32768];
   n = GetFinalPathNameByHandleW(held, real, 32768, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
   if (!n || n >= 32768) { CloseHandle(held); return -4; }
   path = real;
+  // A server could give one program to the check and another to the start.
+  if (path.rfind(L"\\\\?\\UNC\\", 0) == 0) { CloseHandle(held); return -4; }
   // The usual form for the program itself, which looks for things beside it.
-  if (path.rfind(L"\\\\?\\", 0) == 0 && path.rfind(L"\\\\?\\UNC\\", 0) != 0) path.erase(0, 4);
+  if (path.rfind(L"\\\\?\\", 0) == 0) path.erase(0, 4);
   folder = path.substr(0, path.rfind(L'\\') + 1);
   std::wstring line = L"\"" + path + L"\"";
   for (auto &w : words) line += L" " + w;  // the allowed words have no spaces or quotes
