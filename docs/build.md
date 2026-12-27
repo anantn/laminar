@@ -38,7 +38,7 @@ You need a Mac with an Apple chip and macOS 27 or later.
 
 ## On your iPhone, iPad or Apple TV
 
-You need a device with iOS, iPadOS, or tvOS 27 or later, and everything from [the Mac section](#on-a-mac). Apple also requires a profile that names you, your device, and the app. Xcode creates one when you run an empty app once. Without a profile, `apple.sh ios` and `apple.sh tvos` build apps for the simulator only.
+You need a device with iOS, iPadOS, or tvOS 26 or later, and everything from [the Mac section](#on-a-mac). Apple also requires a profile that names you, your device, and the app. Xcode creates one when you run an empty app once. Without a profile, `apple.sh ios` and `apple.sh tvos` build apps for the simulator only.
 
 1. Connect an iPhone or iPad to the Mac and open Xcode, which pairs with it. An Apple TV pairs over the network in Xcode's Device Hub. On an iPhone or iPad, turn on Developer Mode in Settings under Privacy & Security.
 2. In Xcode, create an empty project of the kind iOS App or tvOS App. Name it Laminar and use an organization identifier of your own, such as `com.example`. Select your team and your device, and run it once.

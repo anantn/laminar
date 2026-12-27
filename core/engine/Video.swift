@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import os
 import VideoToolbox
 
 // Each handle belongs to one endpoint. Drain callbacks before returning
@@ -497,6 +498,24 @@ func layerAV1Supported() -> Bool {
   VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
 }
 
+/// Once a device has said it has HEVC hardware, it keeps that answer: a passing
+/// fault must not end a session for good.
+private let hevcSeen = OSAllocatedUnfairLock(initialState: false)
+@_cdecl("layer_hevc_supported")
+func layerHEVCSupported() -> Bool {
+  #if targetEnvironment(simulator)
+  #if FIXTURE
+  if CommandLine.arguments.contains("--no-hevc") { return false }
+  #endif
+  return true
+  #else
+  return hevcSeen.withLock { seen in
+    if !seen { seen = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) }
+    return seen
+  }
+  #endif
+}
+
 /// The same hvcC, and its picture without the last rows: every decoder leaves
 /// out what the sequence parameters call outside.
 private func cropped(_ hvcC: Data, _ rows: Int) -> Data? {
@@ -609,7 +628,7 @@ private class Decoding {
 private final class Decoder: Decoding {
   let session: VTDecompressionSession
   let format: CMVideoFormatDescription
-  init?(_ w: Int32, _ h: Int32, _ tag: UInt8, _ config: Data, _ metal: Bool) {
+  init?(_ w: Int32, _ h: Int32, _ tag: UInt8, _ config: Data, _ metal: Bool, _ noHEVC: UnsafeMutablePointer<Bool>?) {
     let atom = tag == 3 ? "av1C" : tag == 2 ? "hvcC" : "avcC"
     let codec = tag == 3 ? kCMVideoCodecType_AV1 : tag == 2 ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
     // Every host codes BT.709. Unnamed, VideoToolbox takes a small picture for BT.601.
@@ -631,6 +650,7 @@ private final class Decoder: Decoding {
     format = d
     var candidate: VTDecompressionSession?
     #if targetEnvironment(simulator)
+    if tag == 2 && !layerHEVCSupported() { noHEVC?.pointee = true; return nil }
     let spec: CFDictionary? = nil
     #else
     let spec = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true] as CFDictionary
@@ -646,19 +666,25 @@ private final class Decoder: Decoding {
         decoderSpecification: spec, imageBufferAttributes: attrs,
         outputCallback: nil, decompressionSessionOut: &candidate) == 0,
       let s = candidate
-    else { return nil }
+    else {
+      // iOS can take a working decoder away in the background. Only missing
+      // hardware is final, never a busy decoder or a failed picture.
+      if tag == 2 && !layerHEVCSupported() { noHEVC?.pointee = true }
+      return nil
+    }
     session = s
     VTSessionSetProperty(s, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
   }
   deinit { VTDecompressionSessionInvalidate(session) }
 
   /// The decoder a unit brings along, if any, and where its picture begins.
-  static func open(_ bytes: UnsafePointer<UInt8>, _ n: Int, _ w: Int32, _ h: Int32, _ metal: Bool) -> (Decoder?, Int)? {
+  static func open(_ bytes: UnsafePointer<UInt8>, _ n: Int, _ w: Int32, _ h: Int32, _ metal: Bool,
+                   _ noHEVC: UnsafeMutablePointer<Bool>? = nil) -> (Decoder?, Int)? {
     guard n > 1 else { return nil }
     if bytes[0] == 0 { return (nil, 1) }
     guard n > 3, bytes[0] <= 3 else { return nil }
     let offset = 3 + Int(bytes[1]) * 256 + Int(bytes[2])
-    guard offset < n, let s = Decoder(w, h, bytes[0], Data(bytes: bytes + 3, count: offset - 3), metal)
+    guard offset < n, let s = Decoder(w, h, bytes[0], Data(bytes: bytes + 3, count: offset - 3), metal, noHEVC)
     else { return nil }
     return (s, offset)
   }
@@ -844,6 +870,14 @@ func layerDecode(
   _ ptr: UnsafeMutablePointer<UnsafeMutableRawPointer?>, _ w: Int32, _ h: Int32,
   _ bytes: UnsafePointer<UInt8>, _ n: Int, _ out: UnsafeMutableRawPointer?
 ) -> Bool {
+  layerDecodeChecked(ptr, w, h, bytes, n, out, nil)
+}
+
+@_cdecl("layer_decode_checked")
+func layerDecodeChecked(
+  _ ptr: UnsafeMutablePointer<UnsafeMutableRawPointer?>, _ w: Int32, _ h: Int32,
+  _ bytes: UnsafePointer<UInt8>, _ n: Int, _ out: UnsafeMutableRawPointer?, _ noHEVC: UnsafeMutablePointer<Bool>?
+) -> Bool {
   autoreleasepool {
     func replace(_ s: Decoding) {
       if let old = ptr.pointee { releaseLayer(old) }
@@ -863,7 +897,7 @@ func layerDecode(
         UnsafeBufferPointer(start: bytes + 7 + first, count: n - 7 - first),
       ], out)
     }
-    guard let (new, offset) = Decoder.open(bytes, n, w, h, out == nil) else { return false }
+    guard let (new, offset) = Decoder.open(bytes, n, w, h, out == nil, noHEVC) else { return false }
     if let new { replace(new) }
     guard let s = current() as? Decoder else { return false }
     return s.decode(Data(bytes: bytes + offset, count: n - offset), out, Int(w), Int(h))

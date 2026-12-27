@@ -129,6 +129,14 @@ thread_local! {
 }
 
 impl Live {
+    pub(super) fn offers(&self, reports: bool, av1: bool, hevc: bool) -> Caps {
+        let mut caps = self.capabilities(reports, av1);
+        if !self.host && !hevc {
+            caps.insert(H264);
+        }
+        caps
+    }
+
     pub(super) fn capabilities(&self, reports: bool, av1: bool) -> Caps {
         let mut caps = Caps::default();
         let a = self.adapter;
@@ -293,6 +301,22 @@ impl Live {
 }
 
 #[test]
+fn hevc_offer_changes_only_h264() -> Result<()> {
+    let viewer = Live::new(false);
+    let hello = |caps| viewer.hello(&tests::settings(1920, 1080), 1, caps);
+    for av1 in [false, true] {
+        let before = hello(viewer.capabilities(true, av1))?;
+        let now = hello(viewer.offers(true, av1, true))?;
+        assert_eq!(serde_json::to_vec(&before)?, serde_json::to_vec(&now)?);
+        assert!(!now.caps.has(H264));
+    }
+    let mut expected = serde_json::to_value(hello(viewer.capabilities(true, false))?)?;
+    expected["h264"] = true.into();
+    assert_eq!(serde_json::to_value(hello(viewer.offers(true, false, false))?)?, expected);
+    Ok(())
+}
+
+#[test]
 fn parity() {
     extern "C" fn inject(_: *mut c_void, _: Action) -> bool {
         true
@@ -368,7 +392,7 @@ fn parity() {
     // taps that games never see.
     assert!(viewer.capabilities(true, true).has(PhysicalKeys), "every viewer holds keys");
     assert!(desktop.capabilities(true, true).has(PhysicalKeys), "the desktop viewer holds keys");
-    let mut apple_caps = viewer.capabilities(true, true);
+    let mut apple_caps = viewer.offers(true, true, false);
     apple_caps.insert(TwoParts);
     apple_caps.insert(DragOut); // macOS: live_can_drag
     let mut desktop_caps = desktop.capabilities(true, true);

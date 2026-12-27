@@ -118,13 +118,14 @@ mod hardware {
         fn layer_first_of_two(ptr: *const c_void) -> usize;
         #[cfg(target_vendor = "apple")]
         fn layer_picture(ptr: *mut c_void) -> *mut c_void;
-        fn layer_decode(
+        fn layer_decode_checked(
             ptr: *mut *mut c_void,
             w: i32,
             h: i32,
             data: *const u8,
             n: usize,
             out: *mut u8,
+            no_hevc: *mut bool,
         ) -> bool;
         fn layer_planes(ptr: *mut c_void, out: *mut isize) -> bool;
         fn layer_planes_done(ptr: *mut c_void);
@@ -243,17 +244,19 @@ mod hardware {
         }
         fn decode_into(&mut self, g: Grid, data: &[u8], out: *mut u8) -> Result<()> {
             // A null destination selects a retained IOSurface in the VT shim.
+            let mut no_hevc = false;
             let ok = unsafe {
-                layer_decode(
+                layer_decode_checked(
                     &mut self.0,
                     g.w as _,
                     g.h as _,
                     data.as_ptr(),
                     data.len(),
                     out,
+                    &mut no_hevc,
                 )
             };
-            ok.then_some(()).ok_or(-4)
+            ok.then_some(()).ok_or(if no_hevc { crate::api::NO_HEVC } else { -4 })
         }
         #[cfg(target_vendor = "apple")]
         pub fn decode_surface(&mut self, g: Grid, data: &[u8]) -> Result<()> {

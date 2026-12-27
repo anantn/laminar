@@ -90,6 +90,16 @@ private final class AudioQueue: @unchecked Sendable {
   }
 }
 
+private extension AVAudioEngine {
+  func wire(_ source: AVAudioNode, to destination: AVAudioNode, format: AVAudioFormat) throws {
+    if #available(iOS 27, tvOS 27, macOS 27, *) {
+      try connectNode(source, to: destination, format: format)
+    } else {
+      connect(source, to: destination, format: format)
+    }
+  }
+}
+
 final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
   /// The person's switch. See `live` for whether the microphone is open.
   @Published var mic = false { didSet { tellSwitch() } }
@@ -292,12 +302,17 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
     let center = NotificationCenter.default
     center.addObserver(
       self, selector: #selector(route), name: AVAudioSession.routeChangeNotification, object: nil)
-    center.addObserver(
-      self, selector: #selector(inactive), name: AVAudioSession.didBecomeInactiveNotification,
-      object: nil)
-    center.addObserver(
-      self, selector: #selector(resume), name: AVAudioSession.resumptionRecommendationNotification,
-      object: nil)
+    if #available(iOS 27, tvOS 27, *) {
+      center.addObserver(
+        self, selector: #selector(inactive), name: AVAudioSession.didBecomeInactiveNotification,
+        object: nil)
+      center.addObserver(
+        self, selector: #selector(resume), name: AVAudioSession.resumptionRecommendationNotification,
+        object: nil)
+    } else {
+      center.addObserver(
+        self, selector: #selector(interruption), name: AVAudioSession.interruptionNotification, object: nil)
+    }
     center.addObserver(
       self, selector: #selector(reset), name: AVAudioSession.mediaServicesWereResetNotification,
       object: nil)
@@ -324,12 +339,28 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
     else { return }
     DispatchQueue.main.async { if self.engine != nil { self.configure() } }
   }
+  @objc private func interruption(_ note: Notification) {
+    guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+    switch AVAudioSession.InterruptionType(rawValue: type) {
+    case .began:
+      // Only system interruptions. Suspension hasn't sent one since iOS 16.
+      beginInterruption()
+    case .ended:
+      let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+      endInterruption(AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume))
+    default: break
+    }
+  }
+  @available(iOS 27, tvOS 27, *)
   @objc private func inactive(_ note: Notification) {
     guard
       let context = note.userInfo?[AVAudioSession.deactivationContextKey]
         as? AVAudioSession.DeactivationContext,
       context.source == .system
     else { return }
+    beginInterruption()
+  }
+  private func beginInterruption() {
     DispatchQueue.main.async {
       self.interrupted = true
       self.talk = false
@@ -337,16 +368,20 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
       self.configure()
     }
   }
+  @available(iOS 27, tvOS 27, *)
   @objc private func resume(_ note: Notification) {
     guard
       let context = note.userInfo?[AVAudioSession.resumptionContextKey]
         as? AVAudioSession.ResumptionContext
     else { return }
+    endInterruption(context.recommendation == .shouldResume)
+  }
+  private func endInterruption(_ shouldResume: Bool) {
     DispatchQueue.main.async {
       self.interrupted = false
       // Without the system's go-ahead another app keeps the sound for now:
       // try again when Laminar is in front (foreground), never give it up.
-      if context.recommendation == .shouldResume { self.configure() }
+      if shouldResume { self.configure() }
     }
   }
 
@@ -472,7 +507,7 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
             return noErr
           }
           audio.attach(sink)
-          try audio.connectNode(node, to: sink, format: format)
+          try audio.wire(node, to: sink, format: format)
         }
         if listen {
           let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
@@ -481,7 +516,10 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
             return noErr
           }
           audio.attach(source)
-          try audio.connectNode(source, to: audio.mainMixerNode, format: fmt)
+          try audio.wire(source, to: audio.mainMixerNode, format: fmt)
+          #if FIXTURE && targetEnvironment(simulator)
+          if CommandLine.arguments.contains("--sound-log") { soundLog(audio.mainMixerNode) }
+          #endif
         }
         try audio.start()
         DispatchQueue.main.async {
@@ -663,6 +701,14 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
 }
 
   #if FIXTURE && targetEnvironment(simulator)
+  /// What goes to the speaker, for sound_test.sh: the loudest sample of each buffer.
+  private func soundLog(_ mixer: AVAudioMixerNode) {
+    mixer.installTap(onBus: 0, bufferSize: 4800, format: nil) { buffer, _ in
+      guard let data = buffer.floatChannelData else { return }
+      let loudest = (0..<Int(buffer.frameLength)).reduce(Float(0)) { max($0, abs(data[0][$1])) }
+      fputs("sound,\(buffer.frameLength),\(loudest)\n", stderr)
+    }
+  }
   // A file clock replaces the ADC and DAC. Never activate an audio session.
   private final class Fixture {
     var epoch: UInt64 = 0

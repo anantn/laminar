@@ -67,10 +67,10 @@ fn main() {
     println!("cargo:rerun-if-changed=Video.h");
     println!("cargo:rerun-if-changed=../live/include/Live.h");
     let (platform, target) = match env::var("TARGET").unwrap().as_str() {
-        "aarch64-apple-ios" => ("iphoneos", Some("arm64-apple-ios27.0")),
-        "aarch64-apple-ios-sim" => ("iphonesimulator", Some("arm64-apple-ios27.0-simulator")),
-        "aarch64-apple-tvos" => ("appletvos", Some("arm64-apple-tvos27.0")),
-        "aarch64-apple-tvos-sim" => ("appletvsimulator", Some("arm64-apple-tvos27.0-simulator")),
+        "aarch64-apple-ios" => ("iphoneos", Some("arm64-apple-ios26.0")),
+        "aarch64-apple-ios-sim" => ("iphonesimulator", Some("arm64-apple-ios26.0-simulator")),
+        "aarch64-apple-tvos" => ("appletvos", Some("arm64-apple-tvos26.0")),
+        "aarch64-apple-tvos-sim" => ("appletvsimulator", Some("arm64-apple-tvos26.0-simulator")),
         _ if env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" => ("macosx", None),
         _ => return,
     };
@@ -81,6 +81,12 @@ fn main() {
     let sdk = String::from_utf8(sdk.stdout).unwrap();
     let sdk = sdk.trim();
     let mut compiler = Command::new("swiftc");
+    if platform.ends_with("simulator") {
+        println!("cargo:rerun-if-env-changed=FIXTURE");
+        if env::var("FIXTURE").as_deref() == Ok("1") {
+            compiler.args(["-D", "FIXTURE"]);
+        }
+    }
     if let Some(target) = target {
         compiler.args(["-sdk", sdk, "-target", target]);
     } else {

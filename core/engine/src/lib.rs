@@ -14,6 +14,13 @@ pub fn av1_supported() -> bool {
         false
     }
 }
+#[cfg(target_vendor = "apple")]
+pub fn hevc_supported() -> bool {
+    unsafe extern "C" {
+        fn layer_hevc_supported() -> bool;
+    }
+    unsafe { layer_hevc_supported() }
+}
 mod background;
 pub mod beside;
 pub mod diag;

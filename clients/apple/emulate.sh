@@ -98,7 +98,7 @@ if [[ $scenario == tvos ]]; then data="${data%/Documents}/Library/Caches/$id"; f
 addr=127.0.0.1:49785
 host=(--bind "$addr" --pair-auto --trial-pipe "$dir/fifo")
 case "$scenario" in scratch|virtual) ;; *) host+=(--once);; esac
-client=(--connect "$addr" --forget)
+client=(--connect "$addr" --forget ${VIEWER_ARGS:-}) # VIEWER_ARGS=--no-hevc: as on an Apple TV HD
 duration=28
 case "$scenario" in
   mixed|idle|pages|mirror|inner|display|tvos)
@@ -208,8 +208,9 @@ case "$scenario" in
   tvos)
     grep -q 'trackpad focus, drag and release' "$dir/client.log"
     grep -q 'down .*delivered=[1-9]' "$dir/relay.log"
-    grep -q '^display refresh 60 Hz' "$log"
-    grep -q '^pad,' "$log"
+    # The host writes these two into its own log.
+    grep -aq 'display refresh 60 Hz' "$dir/laminar.log"
+    grep -aq '^pad,' "$dir/laminar.log"
     grep -q '^rumble,0,128,60' "$dir/client.log";;
   audio) cp "$data/epoch.txt" "$data/down.f32" "$dir/"; exit;;
   enabled) grep -q 'Page received .*click.*wheel' "$log"; grep -q 'Window input 22 0 8' "$log";;

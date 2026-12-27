@@ -966,8 +966,8 @@ pub(super) unsafe extern "C" fn live_waiting(
 /// Host: the next live_close ends the session on purpose: 2 Disconnect,
 /// 3 the viewer was removed, 4 the host is restarting (viewers dial again
 /// at once), 5 a permission prompt is up on the host (viewers dial again
-/// later). Viewer: -1 reads why the host ended the last session (0 it
-/// didn't say, 2 to 5 as above). Takeover is read from live_path.
+/// later). Viewer: -1 reads why the last session ended (0 unknown, 2 to 5
+/// as above, 6 this device has no HEVC decoder). Takeover is read from live_path.
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_end(l: &mut Live, reason: i32) -> i32 {
     if l.host && reason >= 0 {
@@ -991,6 +991,7 @@ pub(super) extern "C" fn live_path(l: &Live) -> *const c_char {
         pair::REMOVED => c"This device was removed from the computer.", // English
         pair::RESTARTING => c"Laminar is restarting on the computer.", // English
         pair::ASKING => c"Windows is asking for permission on the computer. Someone there needs to answer it.", // English
+        "no HEVC decoder" => c"no HEVC decoder",
         pair::FULL => c"This computer has as many paired devices as it allows. Remove one in Laminar there first.", // English
         pair::ASK_OLD => c"This computer needs a newer Laminar for that.", // English
         pair::ASK_OFF => c"This computer isn’t taking new devices now. Turn on Let new devices pair in Laminar there.", // English

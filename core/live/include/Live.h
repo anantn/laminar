@@ -1556,8 +1556,8 @@ int32_t live_waiting(const char *address, const char *input, const struct Settin
  * Host: the next live_close ends the session on purpose: 2 Disconnect,
  * 3 the viewer was removed, 4 the host is restarting (viewers dial again
  * at once), 5 a permission prompt is up on the host (viewers dial again
- * later). Viewer: -1 reads why the host ended the last session (0 it
- * didn't say, 2 to 5 as above). Takeover is read from live_path.
+ * later). Viewer: -1 reads why the last session ended (0 unknown, 2 to 5
+ * as above, 6 this device has no HEVC decoder). Takeover is read from live_path.
  */
 int32_t live_end(struct Live *l, int32_t reason);
 
