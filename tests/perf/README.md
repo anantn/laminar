@@ -10,7 +10,7 @@ tests/perf/size.py linux-host OLD NEW
 
 On Linux install OpenH264 first (`libopenh264-7` on Ubuntu 24.04). A Mac uses Apple's encoder. Compare numbers of one run only, never those of a Mac with those of Linux.
 
-GitHub measures the size of each Apple app only when a file used to build or measure it changes, including the shared core. A manual run measures all three. A push to `main` that changes only documentation measures nothing.
+For a pull request, GitHub measures the size of each Apple app only when a file used to build or measure it changes, including the shared core. On `main` it measures them only in a manual run, which measures all three. A push to `main` that changes only documentation measures nothing.
 
 The results are on the run's summary page. GitHub comments on a pull request only when something got worse.
 
