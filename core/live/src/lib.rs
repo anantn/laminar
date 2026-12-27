@@ -379,6 +379,8 @@ struct Timing {
     asking: bool,
     /// The host said that its controller has no reader.
     pad_idle: bool,
+    deskpad: deskpad::DeskPad,
+    desktop_size: Option<(u32, u32)>,
     /// Host: when the mouse last moved by a distance, not to a place.
     mouse_taken_at: u64,
     /// An app on the host listens to the viewer's microphone, as the host last said.
@@ -623,6 +625,7 @@ mod fuzz;
 mod caps;
 use caps::Capability::*;
 mod client;
+mod deskpad;
 mod dictate;
 mod ffi;
 

@@ -1040,6 +1040,7 @@ impl Live {
                 let len = s.length()?;
                 let raw = zstd::bulk::decompress(&bytes, len)?;
                 ensure!(raw.len() == len);
+                self.timing.desktop_size = Some((s.desktop_w, s.desktop_h));
                 self.timing.sprite = Some((s, raw));
             }
             Message::Correction(a, b, c, n, p) if !self.host => {

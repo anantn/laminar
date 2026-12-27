@@ -1062,6 +1062,14 @@ void live_poll_controllers(struct Live *l, void *ctx);
 void live_modifiers(struct Modifiers *m, uint16_t bit, bool double_or_reset);
 
 /**
+ * Viewer, before live_pad: take desktop controls out of this slot's raw state.
+ * While paused pass only index, caps and kind. Resume with held controls blocked.
+ * Poll empty slots too. Send the returned actions in order. Space for 16 covers
+ * one sample. A null output or a short buffer leaves the rest for the next call.
+ */
+int32_t live_pad_desk(struct Live *l, struct Pad *p, struct Action *out, uint32_t max, bool paused);
+
+/**
  * Whether the host recognizes speech. Pass -1 to read: 1 when both ends can
  * use it. `live_recognizer` is all a host needs. 1 and 0 before an open are
  * for a stand-in that answers through `live_speech` and `live_words`.

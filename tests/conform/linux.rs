@@ -192,13 +192,9 @@ fn linux_session() -> Result<()> {
     Ok(())
 }
 
-/// A controller through a whole session: the "game" in linux_pad_game.cpp must
-/// see A pressed, its rumble must arrive here, and unplugging must remove the
-/// controller while the session goes on.
-#[test]
-#[ignore = "requires a Linux host started for it, see linux_pad_session.sh"]
-fn linux_pad_session() -> Result<()> {
+fn linux_pad_client(desktop: bool) -> Result<Live> {
     let mut client = Live::new(false);
+    client.reports.desktop = desktop;
     extern "C" fn agree(_: i32, _: *const c_char, _: u32) -> i32 {
         1
     }
@@ -219,6 +215,16 @@ fn linux_pad_session() -> Result<()> {
         "",
         &mut tests::settings(1920, 1080),
     )?;
+    Ok(client)
+}
+
+/// A controller through a whole session: the "game" in linux_pad_game.cpp must
+/// see A pressed, its rumble must arrive here, and unplugging must remove the
+/// controller while the session goes on.
+#[test]
+#[ignore = "requires a Linux host started for it, see linux_pad_session.sh"]
+fn linux_pad_session() -> Result<()> {
+    let mut client = linux_pad_client(false)?;
     let start = clock();
     let (mut pulses, mut strongest, mut after) = (0, 0, 0);
     while clock() - start < 16_000 * MS {
@@ -246,6 +252,97 @@ fn linux_pad_session() -> Result<()> {
     client.flush()?;
     live_close(&mut client);
     ensure!(pulses >= 3 && strongest == 0x80 && after == 0);
+    Ok(())
+}
+
+/// linux_pad_desk.cpp opens the pad after Return and closes it on X up.
+#[test]
+#[ignore = "requires linux_pad_session.sh ADDRESS:PORT IMAGE desk"]
+fn linux_pad_desk_session() -> Result<()> {
+    use game::Pad;
+    let mut client = linux_pad_client(true)?;
+    ensure!(live_physical_keys(&client), "physical keys not negotiated");
+    ensure!(client.negotiated.has(Playing), "Playing not negotiated");
+    ensure!(client.game.full, "full controller reports not negotiated");
+
+    let rest = Pad { caps: 7, kind: 1, ..Default::default() };
+    let right = Pad { rx: 16384, ..rest };
+    let held = Pad { rt: 255, ..rest };
+    let drag = Pad { rt: 255, ..right };
+    // End times in ms, shared by the desktop and game passes.
+    let moves = [
+        (500, right),
+        (1000, drag),
+        (1200, Pad { lt: 200, ..rest }),
+        (1700, Pad { ly: -32767, ..rest }),
+        (1800, Pad { buttons: 1, ..rest }),
+        (1900, Pad { buttons: 1 << 11, ..rest }),
+        (2000, rest),
+    ];
+    let x = Pad { buttons: 1 << 2, lx: -12000, ly: 8000, rx: 16000, ry: -4000, ..held };
+    let mut playing = moves.to_vec();
+    playing.push((2400, x));
+    let mut next = clock();
+    for (name, idle, before, sequence) in [
+        ("desktop", true, rest, &moves[..]),
+        ("game", false, rest, &playing[..]),
+        ("back", true, held, &[(300, drag), (500, rest)][..]),
+    ] {
+        let deadline = clock() + 15_000 * MS;
+        let mut start = None;
+        let mut settled = None;
+        let mut count = 0;
+        loop {
+            client.step()?;
+            let now = clock();
+            if now < next {
+                std::thread::sleep(Duration::from_micros(500));
+                continue;
+            }
+            let ready = client.timing.controlling && client.timing.pad_idle == idle;
+            ensure!(start.is_none() || ready, "{name}: lost control or pad_idle changed");
+            ensure!(
+                start.is_some() || now <= deadline,
+                "{name}: waited 15 s for control and pad_idle={idle}, controlling={} pad_idle={}",
+                client.timing.controlling,
+                client.timing.pad_idle
+            );
+            // Whoever opens a new controller counts as a game until the host
+            // has looked who it is, so wait until its word stands for a second.
+            if !ready {
+                settled = None;
+            }
+            let ready = ready && now - *settled.get_or_insert(now) >= 1000 * MS;
+            // Centre the sticks on entry so only RT, held across X up and
+            // the return to the desktop, is blocked until released.
+            let at = if ready { (now - *start.get_or_insert(now)) / MS } else { 0 };
+            let Some(&(_, state)) = sequence.iter().find(|(end, _)| at <= *end) else {
+                break;
+            };
+            next = (next + 4 * MS).max(now);
+            let raw = if at == 0 { before } else { state };
+            let mut pad = raw;
+            let mut actions = [Action::default(); 16];
+            // SAFETY: pad and all 16 output slots are writable for the call.
+            let n = unsafe {
+                deskpad::live_pad_desk(&mut client, &mut pad, actions.as_mut_ptr(), 16, false)
+            };
+            for a in &mut actions[..n as usize] {
+                ensure!(live_input(&mut client, a) == 1, "{name}: input failed {a:?}");
+                ensure!(idle, "{name}: unexpected live_pad_desk action {a:?}");
+                ensure!(name != "back" || a.kind == 1, "back: unexpected {a:?}");
+            }
+            count += n;
+            let expected = if client.timing.pad_idle { rest } else { raw };
+            ensure!(pad == expected, "{name}: {raw:?} became {pad:?}");
+            ensure!(game::live_pad(&mut client, &mut pad) >= 0, "{name}: live_pad failed");
+        }
+        eprintln!("{name}: live_pad_desk actions={count}");
+        ensure!((count > 0) == idle, "{name}: unexpected action count {count}");
+    }
+    client.control(Message::Leave)?;
+    client.flush()?;
+    live_close(&mut client);
     Ok(())
 }
 

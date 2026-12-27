@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 pub(super) const TAG: &[u8] = b"LMG1";
 /// The whole `Pad`, once both sides have the controllers capability.
 pub(super) const FULL: &[u8] = b"LMG2";
-const SLOTS: usize = 4;
+pub(super) const SLOTS: usize = 4;
 const HAPTICS: u8 = 4;
 const STAYS: u8 = 8;
 /// `Pad::buttons` that fit in the older message.
