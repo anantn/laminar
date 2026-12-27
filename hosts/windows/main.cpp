@@ -724,7 +724,7 @@ int main(int argc, char **argv) try {
   std::string current; // the connected viewer's id, when sharing
   // How long the display outlives a session that ended without the viewer
   // leaving on purpose (live_left).
-  unsigned keep = 750;
+  ULONGLONG keepUntil = 0;
   auto waits = [&](bool now) {
     std::lock_guard l(share::state().m);
     share::state().waiting = now;
@@ -765,19 +765,18 @@ int main(int argc, char **argv) try {
         Idle idle;
         return open();
       }
-      // A kept display waits only so long: a resize KEEP_MS (a slow link may
-      // need more than a moment to dial again), a lost link or
-      // a takeover 20 s, even when the next accept blocks.
+      // A refused dial doesn't restart the time left from the last session.
       // A stop request meanwhile puts the display back and ends the host.
       auto reconnect = std::async(std::launch::async, open);
-      auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(keep);
       while (reconnect.wait_for(std::chrono::milliseconds(250)) != std::future_status::ready) {
         if (DeleteFileW(stopRequest().c_str())) {
           fprintf(stderr, "Stop requested while keeping the display: putting it back\n");
           phone.disconnect();
           ExitProcess(0);
         }
-        if (std::chrono::steady_clock::now() >= until) {
+        // Even with the real monitors on, the prompt may be on the kept
+        // primary display. Remove it on time. disconnect waits if restore fails.
+        if (GetTickCount64() >= keepUntil) {
           phone.disconnect();
           Idle idle;
           return reconnect.get();
@@ -858,6 +857,10 @@ int main(int argc, char **argv) try {
     // serving. The viewer dials again later.
     auto refuseForPrompt = [&](const char *why) {
       fprintf(stderr, "Session refused: %s while a permission prompt is up\n", why);
+      // A fast refusal can precede the control channel that carries the reason.
+      auto until = GetTickCount64() + 1000;
+      while (GetTickCount64() < until && live_step(live.get()) == 0)
+        Sleep(1);
       live_end(live.get(), 5);
       live_close(live.get());
       if (shared) {
@@ -875,7 +878,16 @@ int main(int argc, char **argv) try {
     // displays go back, the host keeps listening and the viewer dials again.
     // (Windows can refuse a new display for over a second, 22 Dec 2026.)
     try {
-    if (selectable && !s.phone_session) {
+    const bool physical = selectable && !s.phone_session;
+    const bool prompt = (session || (virtualScreen && !physical)) && askingNow();
+    if (prompt) {
+      // Decide before switching to a real monitor or changing isolation:
+      // both would first tear down the kept display.
+      if (!session || physical || GetTickCount64() >= keepUntil) {
+        refuseForPrompt("before attaching");
+        continue;
+      }
+    } else if (physical) {
       phone.disconnect();
       display.hz = 60;
       char wanted[256] = {};
@@ -898,11 +910,6 @@ int main(int argc, char **argv) try {
       session = std::make_unique<ccd::Transaction>();
     }
     live_surface(live.get(), &display, av1, &movieW, &movieH);
-    if (session && asking()) {
-      refuseForPrompt("before attaching");
-      phone.disconnect();
-      continue;
-    }
     if (session) {
       const int game = live_game(live.get(), -1);
       display.hz = game == 120 ? 120 : 60;
@@ -914,19 +921,32 @@ int main(int argc, char **argv) try {
       const char *asked = getenv("LAMINAR_SCREEN_HZ");
       // A full-screen game already in front keeps the viewer's rate too. Only checked as the
       // session begins: a game started later runs on the faster screen.
-      const bool full = fullScreen();
+      const bool full = !prompt && fullScreen();
       // Tried on the Windows PC at 3440x1440: film page 600 of 600 drawn (558 at 60 Hz).
-      display.screenHz = std::max(display.hz, asked && atoi(asked) >= 30 ? unsigned(atoi(asked))
-                                  : game || full ? 60u : 240u);
+      const unsigned preferred = asked && atoi(asked) >= 30 ? unsigned(atoi(asked)) : game || full ? 60u : 240u;
+      // A prompt can hide the foreground game. The paired display ID includes
+      // the rate, so check the viewer against the mode we actually kept.
+      display.screenHz = prompt ? session->screenHz() : std::max(display.hz, preferred);
       note("Screen at %u Hz for a stream at %u%s\n", display.screenHz, display.hz, full ? " (a full-screen program is in front)" : "");
+      GUID guid{};
+      const bool alone = selectable && s.phone_session == 2;
+      const unsigned want = s.scale >= 2 ? 200 : 100;
+      bool identified = live_display_id(&s, display.screenHz, reinterpret_cast<uint8_t *>(&guid)) == 1;
+      HMONITOR kept = nullptr;
+      if (prompt) {
+        if (identified) kept = session->kept(guid, s.width, s.height, display.hz, alone);
+        if (!kept || !scale::fit(kept, want, false)) {
+          refuseForPrompt("before attaching");
+          continue;
+        }
+        logged("Resuming the kept display during a permission prompt\n");
+      }
       // Don't stall ICE and clock sync while Windows enumerates the
       // new display. Initialize NVENC at the first measured rate.
       auto attach = std::async(std::launch::async, [&] {
-        GUID guid{};
-        // The rate it's made with: with a full-screen program in front, another display.
-        if (live_display_id(&s, display.screenHz, reinterpret_cast<uint8_t *>(&guid)) != 1)
+        if (!identified)
           throw std::runtime_error("Missing paired display identity");
-        return session->attach(guid, s.width, s.height, display.screenHz, !play, selectable && s.phone_session == 2);
+        return kept ? kept : session->attach(guid, s.width, s.height, display.screenHz, !play, alone);
       });
       auto warm = std::async(std::launch::async, [&] {
         display.w = s.width;
@@ -987,11 +1007,10 @@ int main(int argc, char **argv) try {
       // both see text as large as on their own desktop, as the Mac and Linux
       // hosts draw it. The display goes with the session; this PC's own
       // monitors are never scaled.
-      {
-        unsigned want = s.scale >= 2 ? 200 : 100;
+      if (!kept) {
         unsigned got = scale::get(monitor);
         if (got != want)
-          got = scale::set(monitor, want);
+          got = scale::fit(monitor, want, true);
         if (!got)
           fprintf(stderr, "Could not set the virtual display's scaling\n");
         else
@@ -1273,7 +1292,8 @@ int main(int argc, char **argv) try {
     unsigned wait = left == 0 ? unsigned(silent < KEEP_MS ? KEEP_MS - silent : 0) : KEEP_MS;
     bool kept = session && !interrupted && !done && (resizing || (left != 1 && wait >= 1000));
     if (kept) {
-      keep = resizing ? KEEP_MS : wait;
+      unsigned keep = resizing ? KEEP_MS : wait;
+      keepUntil = GetTickCount64() + keep;
       if (shepherd) shepherd->beforeDisplayChange();
       fprintf(stderr, "Keeping the display for %u ms (%s)\n", keep,
               resizing ? "resize" : left == 2 ? "takeover" : "link lost");

@@ -60,10 +60,10 @@ inline unsigned get(HMONITOR monitor) {
   return i >= 0 && i < int(std::size(STEPS)) ? STEPS[i] : 0;
 }
 
-// Set the display's scaling, or the largest step Windows allows below it:
+// Check the display's scaling, or the largest step Windows allows below it:
 // Windows caps a display's scaling by its size (a phone's 2532x1170 stops
-// short of 200%). The scaling Windows then reports, 0 if unknown.
-inline unsigned set(HMONITOR monitor, unsigned percent) {
+// short of 200%). Without permission to apply, a needed change returns 0.
+inline unsigned fit(HMONITOR monitor, unsigned percent, bool apply) {
   Get g{};
   if (!source(monitor, g.header.adapterId, g.header.id) || step(percent) < 0) return 0;
   g.header.type = DISPLAYCONFIG_DEVICE_INFO_TYPE(GET);
@@ -72,6 +72,7 @@ inline unsigned set(HMONITOR monitor, unsigned percent) {
   int recommended = -g.minimum, relative = step(percent) - recommended;
   relative = relative > g.maximum ? g.maximum : relative < g.minimum ? g.minimum : relative;
   if (relative != g.current) {
+    if (!apply) return 0;
     Set s{};
     s.header = g.header;
     s.header.type = DISPLAYCONFIG_DEVICE_INFO_TYPE(SET);

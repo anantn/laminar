@@ -123,6 +123,24 @@ int main(int argc, char **argv) try {
   auto saved = fixture();
   auto single = saved.single(2);
   assert(single.paths.size() == 1 && single.primary() == 0 && single.names[0] == saved.names[2]);
+  auto extended = saved;
+  extended.translate(2);
+  auto original = saved;
+  original.paths.pop_back();
+  original.names.pop_back();
+  auto &targetName = saved.names[2];
+  assert(canKeepRate(60, 60));
+  assert(canKeepRate(240, 60));
+  assert(!canKeepRate(60, 120));
+  assert(readyForCapture(extended, original, targetName, false));
+  assert(readyForCapture(single, original, targetName, true));
+  assert(!readyForCapture(extended, original, targetName, true)); // monitors came back
+  assert(!readyForCapture(single, original, targetName, false));
+  assert(!readyForCapture(saved, original, targetName, false)); // no longer primary
+  assert(!readyForCapture(single, original, saved.names[1], true)); // another target
+  original.names[0] = L"other";
+  assert(!readyForCapture(extended, original, targetName, false));
+  fprintf(stderr, "PASS kept primary, isolation and monitor set\n");
   auto inventory = saved;
   std::swap(inventory.paths[0], inventory.paths[1]);
   std::swap(inventory.names[0], inventory.names[1]);

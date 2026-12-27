@@ -1,9 +1,22 @@
 #pragma once
 #include "topology.h"
 #include "virtual.h"
+#include "asking.h"
 #include "Live.h"
 
 namespace ccd {
+inline bool canKeepRate(UINT screenHz, UINT streamHz) {
+  return screenHz >= streamHz;
+}
+
+// A kept display is usable as it stands only if it is still primary and
+// Windows hasn't brought another monitor back (or taken one away).
+inline bool readyForCapture(const Config &active, const Config &original, const Name &target, bool isolated) {
+  return (isolated ? active.names.size() == 1 :
+                     active.names.size() == original.names.size() + 1 && active.contains(original)) &&
+         active.names[active.primary()] == target;
+}
+
 struct Guard {
   Name key = L"Local\\LaminarGuard" + std::to_wstring(GetCurrentProcessId());
   Watch watch{key, true};
@@ -116,9 +129,23 @@ public:
   }
   // Whether the kept display stands alone (the real monitors are off).
   bool isolation() const { return isolated; }
+  UINT screenHz() const { return last[2]; }
   auto primarySize() const { return original.source(original.primary()); }
   // The current display's monitor as Windows lists it now, or none.
   HMONITOR monitorNow() const { return current ? current->monitorNow(last[0], last[1], last[2]) : nullptr; }
+  // Read only. Even a same-mode attach can put the display alone again.
+  HMONITOR kept(const GUID &id, UINT w, UINT h, UINT streamHz, bool onlyPhone) const {
+    if (!current || isolated != onlyPhone || !canKeepRate(screenHz(), streamHz) || !current->shows(id))
+      return nullptr;
+    HMONITOR monitor = nullptr;
+    attempt([&] {
+      guard.check();
+      auto c = query();
+      if (readyForCapture(c, original, current->name(c), isolated))
+        monitor = current->monitorNow(w, h, screenHz());
+    });
+    return monitor;
+  }
   HMONITOR attach(const GUID &id, UINT w, UINT h, UINT hz, bool makePrimary,
                   bool onlyPhone = false) {
     last[0] = w, last[1] = h, last[2] = hz;
@@ -292,7 +319,7 @@ public:
       return;
     }
     quiet = 0;
-    if (!tries)
+    if (!tries || askingNow())
       return;
     look = now + 1000;
     try {
