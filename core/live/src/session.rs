@@ -886,6 +886,7 @@ impl Live {
         }
         #[cfg(test)]
         if self.simulated() {
+            ensure!(!self.timing.simulated_full, laminar_net::ControlFull);
             self.timing.pending.push_back(msg);
             return Ok(());
         }
@@ -898,6 +899,10 @@ impl Live {
         peer.control(&serde_json::to_vec(&msg)?)
     }
     pub(super) fn control_backlog(&mut self) -> usize {
+        #[cfg(test)]
+        if self.simulated() {
+            return self.timing.simulated_backlog;
+        }
         self.link.as_mut().map_or(0, |l| l.peer.control_backlog())
     }
     pub(super) fn pong(&mut self, a: u64, t: u64) -> Result<()> {
@@ -1036,8 +1041,9 @@ impl Live {
             Message::About(line) if !self.host => self.frames.host_line(&line),
             Message::Load(a, m, g) if !self.host => self.frames.host_load(clock(), [a, m, g]),
             Message::Focus(x, y) if !self.host => self.timing.focus = Some((x, y)),
-            Message::Shape(s, bytes) if !self.host => {
-                let len = s.length()?;
+            Message::Shape(s, encoded) if !self.host => {
+                let len = s.length(self.sprite_limit())?;
+                let bytes = sprite::decode(&encoded, self.negotiated.has(BigCursor))?;
                 let raw = zstd::bulk::decompress(&bytes, len)?;
                 ensure!(raw.len() == len);
                 self.timing.desktop_size = Some((s.desktop_w, s.desktop_h));
@@ -1894,6 +1900,7 @@ impl Live {
             self.send_speech(false)?;
         } else if ready {
             self.type_words()?;
+            self.send_sprite()?;
         }
         if ready && let Err(e) = self.clip_step(t) {
             self.clip_failed(&e);

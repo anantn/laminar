@@ -14,6 +14,13 @@
 #include <stdlib.h>
 
 /**
+ * The largest cursor a viewer gets, and the largest a host may hand in, each way.
+ */
+#define SPRITE_SIDE 256
+
+#define SPRITE_SOURCE 1024
+
+/**
  * How long a host waits for a viewer that went quiet, from its last sign of
  * life: the session ends after this much silence, and a host that keeps its
  * display for a viewer that may come back keeps it this long in all
@@ -1882,7 +1889,8 @@ void live_note(const char *text);
 void live_injected(struct Live *l);
 
 /**
- * Premultiplied BGRA. Host provides width*height*4 bytes, viewer reserves 96*96*4.
+ * Premultiplied BGRA. Host provides width*height*4 bytes, at most SPRITE_SOURCE
+ * each way, viewer reserves SPRITE_SIDE*SPRITE_SIDE*4.
  */
 int32_t live_sprite(struct Live *l, struct Sprite *s, uint8_t *pixels);
 

@@ -4376,7 +4376,7 @@ fn cursor_shape_requires_valid_hotspot_and_exact_buffer_length() -> Result<()> {
         Sprite { width: 2, height: 3, hot_x: 1, hot_y: 2, desktop_w: 1920, desktop_h: 1080 };
     let pixels = [0xab; 24];
     let wire = |meta: Sprite, data: &[u8]| -> Result<Message> {
-        let m = Message::Shape(meta, zstd::bulk::compress(data, 1)?);
+        let m = meta.message(data, 96)?;
         Ok(serde_json::from_slice(&serde_json::to_vec(&m)?)?)
     };
     assert!(viewer.handle(wire(Sprite { hot_x: 2, ..shape }, &pixels)?).is_err());

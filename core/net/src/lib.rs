@@ -7,3 +7,13 @@ pub use browser::*;
 mod native;
 #[cfg(not(target_family = "wasm"))]
 pub use native::*;
+
+/// The channel did not accept this write. It can be tried again.
+#[derive(Debug)]
+pub struct ControlFull;
+impl std::fmt::Display for ControlFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("control congested")
+    }
+}
+impl std::error::Error for ControlFull {}

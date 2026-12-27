@@ -26,7 +26,7 @@ capabilities! {
     MouseButtons=>"mouse_buttons", MicOnUse=>"mic_on_use",
     H264=>"h264", FreshDial=>"fresh_dial", MovedText=>"moving_text",
     SparePackets=>"spare_packets", Asking=>"asking", DragOut=>"drag_out", PostQuantum=>"post_quantum",
-    MicSwitch=>"mic_switch"
+    MicSwitch=>"mic_switch", BigCursor=>"big_cursor"
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,6 +280,10 @@ impl Live {
                 register!(ScaledAv1, Tx::av1_capabilities);
             }
         }
+        // Browsers can ignore CSS cursors larger than 128 pixels.
+        if caps.has(Cursor) && !cfg!(target_family = "wasm") {
+            register!(BigCursor, Sprite::message);
+        }
         // Every viewer can send keys down and up: a desktop's keyboard, and a
         // phone's key row held by a finger (Esc held in a game).
         if !self.host
@@ -356,10 +360,8 @@ fn parity() {
         &mut linux,
         Adapter {
             surface: Some(encode),
-            inject: Some(inject),
             controller: Some(pad),
-            locked: Some(locked),
-            ..Default::default()
+            ..shared
         },
     );
     for host in [&mut mac, &mut pc, &mut linux] {

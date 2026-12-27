@@ -313,7 +313,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   var retried: UInt32 = 0
   var pumped: UInt64 = 0, renderStart: UInt64 = 0
   var sprite = Sprite()
-  var spritePixels = [UInt8](repeating: 0, count: 96*96*4)
+  var spritePixels = [UInt8]()
   let revision: Int
   var shapeVersion = 0
   var predicted: SIMD2<Float>? {

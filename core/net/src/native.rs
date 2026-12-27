@@ -571,7 +571,7 @@ impl Peer {
         let id = self.control.context("control closed")?;
         ensure!(
             self.rtc.channel(id).context("channel")?.write(true, data)?,
-            "control congested"
+            crate::ControlFull
         );
         Ok(())
     }

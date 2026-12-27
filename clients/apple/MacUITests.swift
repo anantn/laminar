@@ -896,7 +896,7 @@ private final class OffscreenWindow: NSWindow {
           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
           let px = FileManager.default.contents(atPath: base + ".bgra") else { continue }
         let n = { (k: String) in UInt32((j[k] as? NSNumber)?.intValue ?? 0) }
-        if (j["sent"] as? Bool) == false { continue }  // The host leaves out shapes over 96 pixels.
+        if (j["sent"] as? Bool) == false { continue }
         shapes.append((String(f.dropLast(5)), Sprite(width: n("w"), height: n("h"), hot_x: n("hot_x"), hot_y: n("hot_y"),
           desktop_w: n("desktop_w"), desktop_h: 1080), [UInt8](px)))
       }

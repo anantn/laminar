@@ -1,5 +1,5 @@
 //! SDL has one cursor for the process. Only the stream under the mouse wears a shape.
-use laminar_live::Sprite;
+use laminar_live::{SPRITE_SIDE, Sprite};
 use sdl3::{mouse::{Cursor, MouseUtil}, pixels::PixelFormat, render::FRect, surface::Surface};
 use std::collections::VecDeque;
 
@@ -121,13 +121,11 @@ fn pixel(i: u32, from: u32, to: u32) -> u32 {
     (2 * i + 1) * to / (2 * from)
 }
 
-const MAX_SIZE: u32 = 256;
-
 // Use the same hotspot and avoid filtering twice. The Deck and extreme
 // zoom keep the original texture and let SDL scale it.
 pub fn target(m: Sprite, (x, y): Point, picture: f32, deck: bool) -> ((u32, u32), FRect) {
     let (w, h) = size(m, picture, 1.);
-    if deck || w.max(h) > MAX_SIZE {
+    if deck || w.max(h) > SPRITE_SIDE {
         let k = picture / m.desktop_w as f32;
         return ((m.width, m.height), FRect::new(
             x - k * m.hot_x as f32, y - k * m.hot_y as f32, k * m.width as f32, k * m.height as f32,
@@ -174,7 +172,7 @@ pub fn resize(m: Sprite, pixels: &[u8], (w, h): (u32, u32)) -> Vec<u8> {
 
 fn make(m: Sprite, pixels: &[u8], (w, h): (u32, u32)) -> Option<Cursor> {
     // Draw very large zoomed shapes at their full size instead of cropping them.
-    if w.max(h) > MAX_SIZE {
+    if w.max(h) > SPRITE_SIDE {
         return None;
     }
     let mut out = resize(m, pixels, (w, h));

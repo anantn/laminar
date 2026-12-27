@@ -427,7 +427,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   var shape: (Sprite, [UInt8])?
   var currentPath = ""
   private var base = [UInt8](), movie = [UInt8]()
-  private var cursor = [UInt8](repeating: 0, count: 96*96*4)
+  private var cursor = [UInt8](repeating: 0, count: Int(SPRITE_SIDE * SPRITE_SIDE * 4))
   // Files on their way, as shown: the worker's, and the screen's.
   private var copyingNow = "", copyingAt = 0.0
   @Published var copying = ""
@@ -1931,7 +1931,7 @@ final class Link: ObservableObject, @unchecked Sendable {
       lock.withLock {
         state = sample
         currentPath = session.settings.relay == 1 ? "test relay" : path
-        if sprite { shape = (meta, cursor); shapeVersion += 1 }
+        if sprite { shape = (meta, Array(cursor.prefix(Int(meta.width * meta.height * 4)))); shapeVersion += 1 }
         if let picture { newest = picture }
         #if FIXTURE
         if changed, let start = gapStart {

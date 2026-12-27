@@ -196,6 +196,11 @@ struct Stamp {
 }
 type Position = (u64, u64, f32, f32);
 
+mod sprite;
+/// The largest cursor a viewer gets, and the largest a host may hand in, each way.
+pub const SPRITE_SIDE: u32 = 256;
+pub const SPRITE_SOURCE: u32 = 1024;
+
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Sprite {
@@ -207,10 +212,10 @@ pub struct Sprite {
     pub desktop_h: u32,
 }
 impl Sprite {
-    fn length(self) -> Result<usize> {
+    fn length(self, limit: u32) -> Result<usize> {
         ensure!(
-            (1..=96).contains(&self.width)
-                && (1..=96).contains(&self.height)
+            (1..=limit).contains(&self.width)
+                && (1..=limit).contains(&self.height)
                 && self.hot_x < self.width
                 && self.hot_y < self.height
                 && self.desktop_w > 1
@@ -238,7 +243,7 @@ enum Message {
     Boundary(motion::Motion, Option<Action>),
     Controlling(bool),
     Locked(bool),
-    Shape(Sprite, #[serde(with = "pair::inventory")] Vec<u8>),
+    Shape(Sprite, String),
     Correction(u64, u64, u64, u64, Position),
     Focus(f32, f32),
     Rumble(u8, u8, u8),
@@ -416,6 +421,7 @@ struct Timing {
     input_ack: u64,
     pointer_seq: u64,
     sprite: Option<(Sprite, Vec<u8>)>,
+    waiting_sprite: Option<(Sprite, Vec<u8>)>,
     tailnet: bool,
     relay: bool,
     rate_pin: Option<String>,
@@ -476,6 +482,10 @@ struct Timing {
     underlay: Vec<u8>,
     preview_at: u64,
     pending: VecDeque<Message>,
+    #[cfg(test)]
+    simulated_backlog: usize,
+    #[cfg(test)]
+    simulated_full: bool,
     #[cfg(test)]
     datagrams: Vec<Vec<u8>>,
     last_preview: u64,

@@ -278,7 +278,8 @@ final class HostCursor {
       }
     }
     return list.compactMap { c in
-      let w = max(1, min(96, Int(c.image.size.width))), h = max(1, min(96, Int(c.image.size.height)))
+      guard max(c.image.size.width, c.image.size.height) <= CGFloat(SPRITE_SIDE) else { return nil }
+      let w = max(1, Int(c.image.size.width)), h = max(1, Int(c.image.size.height))
       guard let cg = c.image.cgImage(forProposedRect: nil, context: nil, hints: nil),
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
           space: CGColorSpaceCreateDeviceRGB(),
