@@ -449,6 +449,7 @@
  {"text": "Not yet", "apps": ["apple", "windows-app"]},
  {"text": "Nothing there?", "apps": ["apple"]},
  {"text": "Nothing was done. Install Laminar again.", "apps": ["windows-app"]},
+ {"text": "Nothing was pressed", "apps": ["android", "apple", "desktop"]},
  {"text": "Nov", "apps": ["desktop"]},
  {"text": "Now decoded in hardware", "apps": ["core"]},
  {"text": "Now decoded in software", "apps": ["core"]},

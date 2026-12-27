@@ -232,13 +232,20 @@ private final class LockedRun: @unchecked Sendable {
   }
   @Published private(set) var kind: Kind?
   @Published private(set) var size = CGSize.zero
-  @Published private(set) var picture: CGImage?
+  private(set) var prompt: CGRect?
+  @Published private(set) var picture: CGImage? {
+    didSet {
+      if picture == nil { prompt = nil }
+      else if kind == .prompt, let picture, oldValue == nil { prompt = promptArea(picture) }
+    }
+  }
   /// The picture has been up for half a second, so answers count.
   @Published private(set) var ready = false
   /// Something new came after the person had already seen one.
   @Published private(set) var again = false
   /// Why there is no page, or what the last press did.
-  @Published var says = ""
+  private var report = 0
+  @Published var says = "" { didSet { report += 1 } }
   @Published var password = ""
   /// The PC let this device in, and it stays for the prompts that follow.
   @Published private(set) var seated = false
@@ -252,7 +259,7 @@ private final class LockedRun: @unchecked Sendable {
   private(set) var place = ""
   private var seen = false
   private var cleared = false
-  /// The last screen was a prompt, where nobody types a password.
+  /// The last page was a prompt, without a local password field.
   private var asked = false
   /// When the page closed, or the last key after that.
   private var closed: Date?
@@ -336,6 +343,7 @@ private final class LockedRun: @unchecked Sendable {
     }
   }
   private func clear() {
+    buttons.removeAll()
     (kind, picture, ready, again, password, seen, cleared, back) = (nil, nil, false, false, "", false, false, false)
   }
 
@@ -348,10 +356,12 @@ private final class LockedRun: @unchecked Sendable {
       if locked == false && waits { leave() }
       soon()
     case .begin(let kind, let size):
+      buttons.removeAll()
       // What was typed for the screen before could go to another one.
       // The lock screen is the same one after its clock.
       if !back || kind != Kind.lock.rawValue { password = "" }
       (picture, ready, back, asked) = (nil, false, false, kind == Kind.prompt.rawValue)
+      says = ""
       again = seen && kind == Kind.prompt.rawValue
       (self.kind, self.size) = (Kind(rawValue: kind), size)
     case .picture(let number, let image): (self.number, picture) = (number, image)
@@ -367,7 +377,8 @@ private final class LockedRun: @unchecked Sendable {
         (password, back) = ("", false)
         over(saying: T("\(name) can’t show this screen"), T("Someone at \(name) has to answer."))
       case 2: says = T("Windows didn’t take that")
-      default: break  // Something new came first; it is on the screen now.
+      case 1 where kind == .prompt: says = T("Nothing was pressed")
+      default: break
       }
     case .over, .code: break
     }
@@ -405,7 +416,7 @@ private final class LockedRun: @unchecked Sendable {
     seen = true
     run?.act({ live_locked_shown($0, number); return 1 })
     guard !ready else { return }
-    // The rule and its clock are in the core (LOOK); this only colours the buttons.
+    // The rule and its clock are in the core (LOOK); this updates the page and its accessibility actions.
     Task { [weak self] in
       for _ in 0..<20 {
         try? await Task.sleep(for: .milliseconds(60))
@@ -436,9 +447,21 @@ private final class LockedRun: @unchecked Sendable {
       if $0 < 0 { self?.says = T("This password can’t be typed from here") }
     }
   }
+  private var buttons: Set<Bool> = []
+  private func inside(_ at: CGPoint) -> Bool {
+    at.x >= 0 && at.y >= 0 && at.x < size.width && at.y < size.height
+  }
+  func down(_ at: CGPoint, right: Bool) {
+    if ready && inside(at) { buttons.insert(right) } else { buttons.remove(right) }
+  }
+  func began(right: Bool) -> Bool { buttons.remove(right) != nil }
+
   func click(_ at: CGPoint, right: Bool = false, twice: Bool = false) {
-    guard at.x >= 0, at.y >= 0, at.x < size.width, at.y < size.height else { return }
-    run?.act({ live_locked_click($0, UInt16(at.x), UInt16(at.y), right ? 1 : 0, twice ? 1 : 0) })
+    guard inside(at) else { return }
+    let before = report
+    run?.act({ live_locked_click($0, UInt16(at.x), UInt16(at.y), right ? 1 : 0, twice ? 1 : 0) }) { [weak self] sent in
+      if let self, sent == 1, self.kind == .prompt, self.report == before { self.says = "" }
+    }
   }
   func turn(_ at: CGPoint, _ steps: Int) {
     guard at.x >= 0, at.y >= 0, at.x < size.width, at.y < size.height, steps != 0 else { return }
@@ -449,6 +472,7 @@ private final class LockedRun: @unchecked Sendable {
   /// The PC shows one of its screens, or it has gone again.
   func hears(_ kind: Kind?) { heard(kind != nil ? .begin(kind: kind!.rawValue, CGSize(width: 8, height: 8)) : .gone) }
   func letIn() { heard(.ready) }
+  func late() { heard(.nothing(1)) }
   func lose() { end(.lost) }
   #endif
   #if UI_TEST
@@ -577,67 +601,112 @@ struct LockedNotice: View {
   }
 }
 
-/// The real thing: its mark above the picture and the answers below it, where
-/// nothing drawn on the PC can imitate them.
+/// At 627 pt wide, a 32-high button on a 456-wide prompt is 44 pt high.
+func promptZoom(_ area: CGRect, in page: CGSize, whole: CGFloat) -> CGFloat {
+  max(whole, min(min(page.width, 627) / area.width, page.height / area.height))
+}
+
+/// Keep the stream's fit unless the mark would reach Windows' title.
+func promptInset(_ size: CGSize, _ area: CGRect?, in page: CGSize, touch: Bool, clearance: CGFloat) -> CGFloat {
+  guard let area, size.width > 0, size.height > 0 else { return clearance }
+  let fit = min(page.width / size.width, page.height / size.height)
+  let gap = touch ? (page.height - area.height * promptZoom(area, in: page, whole: fit)) / 2
+    : page.height / 2 - (size.height / 2 - area.minY) * fit
+  return gap < clearance ? clearance : 0
+}
+
 struct LockedPage: View {
   @ObservedObject var locked: LockedLink
   let name: String
   @FocusState private var typing: Bool
   #if os(macOS)
+  private let isTouch = false
   private let ground = Color.abyss
   #else
+  private let isTouch = true
   private let ground = Color.black
   #endif
   private var asks: Bool { locked.kind == .prompt }
 
+  @State private var pillHeight: CGFloat = 0
   var body: some View {
-    VStack(spacing: 0) {
-      mark.padding(.horizontal, 20).padding(.vertical, 12)
-      ZStack {
-        if let picture = locked.picture {
-          LockedPicture(locked: locked, picture: picture, number: locked.number)
-            .accessibilityElement().accessibilityLabel(asks ? T("The permission prompt") : T("The sign-in screen"))
-        } else {
-          FlowMark(state: .reconnecting, height: 20)
+    Group {
+      if asks {
+        GeometryReader { page in
+          let inset = promptInset(locked.size, locked.prompt, in: page.size, touch: isTouch,
+            clearance: max(big ? 80 : 68, pillHeight + 18))
+          picture.padding(.top, inset)
+            #if os(iOS)
+            .ignoresSafeArea(.container, edges: .horizontal)
+            #endif
+            .overlay(alignment: .top) {
+              mark().padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 3)
+                .background(Color(white: 0.13), in: Capsule())
+                .overlay { Capsule().stroke(Color.white.opacity(0.2)) }
+                .contentShape(Capsule()).onTapGesture {}
+                .padding(.horizontal, 8).padding(.vertical, 8)
+                // The hand does not distinguish consent from a password prompt.
+                .frame(maxWidth: .infinity).background(ground)
+                .background {
+                  // Reserve the words for the picture only. The pill hugs its visible text.
+                  mark(reserve: true).padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 3)
+                    .padding(.horizontal, 8).fixedSize(horizontal: false, vertical: true).hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pillHeight = $0 }
+                }
+                .contentShape(Rectangle()).onTapGesture {}
+            }
         }
-      }.frame(maxWidth: .infinity, maxHeight: .infinity)
-      Group {
-        if locked.kind != nil { if asks { answers } else { field } }
-      }.padding(.horizontal, 20).padding(.vertical, 14)
+      } else {
+        VStack(spacing: 0) {
+          mark().padding(.horizontal, 20).padding(.vertical, 12)
+          picture
+          Group { if locked.kind != nil { field } }.padding(.horizontal, 20).padding(.vertical, 14)
+        }
+      }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(ground).foregroundStyle(Color.mist).environment(\.colorScheme, .dark)
     .onChange(of: locked.kind, initial: true) { typing = locked.kind != nil && !asks }
     .onChange(of: locked.ready) { if locked.ready && !asks { typing = true } }
   }
-  private var mark: some View {
-    HStack(spacing: 12) {
-      Image(systemName: "checkmark.shield").font(.title2).foregroundStyle(Color.flow).accessibilityHidden(true)
+  private var picture: some View {
+    ZStack {
+      if let image = locked.picture {
+        LockedPicture(locked: locked, picture: image, number: locked.number)
+          .overlay { if asks && !locked.ready { Color.black.opacity(0.5).allowsHitTesting(false) } }
+          .accessibilityElement().accessibilityLabel(asks ? T("The permission prompt") : T("The sign-in screen"))
+          .accessibilityActions {
+            if asks && locked.ready {
+              Button(T("Yes")) { locked.answer(true) }
+              Button(T("No")) { locked.answer(false) }
+            }
+          }
+      } else {
+        FlowMark(state: .reconnecting, height: 20)
+      }
+    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+  private func mark(reserve: Bool = false) -> some View {
+    HStack(spacing: asks ? 8 : 12) {
+      Image(systemName: "checkmark.shield").font(asks ? .body : .title2).foregroundStyle(Color.flow).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 1) {
         Text(locked.kind == nil ? T("Opening \(name)") : asks ? T("\(name)’s real permission prompt") : T("\(name)’s real sign-in screen"))
-          .font(.headline).lineLimit(2).minimumScaleFactor(0.8)
-        let more = locked.says.isEmpty ? locked.again && !locked.ready ? T("A new one, please look again") : "" : locked.says
-        if !more.isEmpty { Text(more).font(.subheadline).foregroundStyle(Color.haze) }
+          .font(asks ? .subheadline.weight(.semibold) : .headline).lineLimit(2).minimumScaleFactor(0.8)
+        let more = locked.again && !locked.ready ? T("A new one, please look again") : locked.says
+        if reserve {
+          ZStack {
+            Text(T("A new one, please look again"))
+            Text(T("Nothing was pressed"))
+            Text(T("Windows didn’t take that"))
+          }.font(.subheadline)
+        } else if !more.isEmpty { Text(more).font(.subheadline).foregroundStyle(Color.haze) }
       }
-      Spacer(minLength: 8)
+      if !asks { Spacer(minLength: 8) }
       Button { locked.close() } label: {
         Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(Color.haze)
           .frame(width: 36, height: 36).contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel(T("Close"))
     }
-  }
-  /// The two look the same and stand in Windows' order. No key presses them, so
-  /// a Return that was meant for something else can't say Yes.
-  private var answers: some View {
-    HStack(spacing: 12) {
-      ForEach([(T("Yes"), true), (T("No"), false)], id: \.0) { title, yes in
-        Button { locked.answer(yes) } label: {
-          Text(title).font(.title3.weight(.semibold)).frame(maxWidth: .infinity, minHeight: big ? 56 : 40)
-            .background(Color.answer, in: RoundedRectangle(cornerRadius: big ? 16 : 9)).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).focusable(false).disabled(!locked.ready).opacity(locked.ready ? 1 : 0.4)
-      }
-    }.frame(maxWidth: big ? 420 : 320)
   }
   private var field: some View {
     HStack(spacing: 8) {
@@ -667,10 +736,6 @@ struct LockedPage: View {
   }
   private func send() { if locked.ready { locked.sendPassword() } }
 }
-extension Color {
-  fileprivate static let answer = Color(red: 0x26 / 255, green: 0x33 / 255, blue: 0x55 / 255)
-}
-
 #if os(macOS)
 struct LockedPicture: NSViewRepresentable {
   let locked: LockedLink
@@ -709,9 +774,14 @@ struct LockedPicture: NSViewRepresentable {
     }
     // A click that only brings the window forward isn't one for the PC.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
-    override func mouseUp(with event: NSEvent) { locked.click(spot(event), twice: event.clickCount == 2) }
-    override func rightMouseUp(with event: NSEvent) { locked.click(spot(event), right: true) }
-    override func rightMouseDown(with event: NSEvent) {}
+    override func mouseDown(with event: NSEvent) { locked.down(spot(event), right: false) }
+    override func rightMouseDown(with event: NSEvent) { locked.down(spot(event), right: true) }
+    override func mouseUp(with event: NSEvent) {
+      if locked.began(right: false) { locked.click(spot(event), twice: event.clickCount == 2) }
+    }
+    override func rightMouseUp(with event: NSEvent) {
+      if locked.began(right: true) { locked.click(spot(event), right: true) }
+    }
     override func scrollWheel(with event: NSEvent) {
       wheel += event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? 40 : 1)
       let steps = Int(wheel)
@@ -750,9 +820,11 @@ struct LockedPicture: UIViewRepresentable {
     func show(_ picture: CGImage, _ number: UInt32) {
       guard self.number != number else { return }
       let new = CGSize(width: picture.width, height: picture.height)
-      if size != new || self.number == nil {
+      let area = locked.kind == .prompt ? locked.prompt : nil
+      if size != new || self.number == nil || prompt != area {
         size = new
-        prompt = locked.kind == .prompt ? promptArea(picture) : nil
+        prompt = area
+        clipsToBounds = true
         laid = .zero
         setNeedsLayout()
       }
@@ -772,14 +844,12 @@ struct LockedPicture: UIViewRepresentable {
         image.frame = CGRect(origin: .zero, size: size)
         contentSize = size
         let whole = min(bounds.width / size.width, bounds.height / size.height)
-        // A prompt starts as large as it can be read, a sign-in screen filled,
-        // as what matters there is in the middle.
         let start: CGFloat
-        if let prompt { start = min(bounds.width / prompt.width, bounds.height / prompt.height) }
+        if let prompt { start = promptZoom(prompt, in: bounds.size, whole: whole) }
         else if locked.kind == .prompt { start = whole }
         else { start = max(bounds.width / size.width, bounds.height / size.height) }
-        (minimumZoomScale, maximumZoomScale) = (whole, max(start, whole) * 4)
-        zoomScale = max(start, whole)
+        (minimumZoomScale, maximumZoomScale) = (whole, start * 4)
+        zoomScale = start
         let middle = prompt.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGPoint(x: size.width / 2, y: size.height / 2)
         center()
         contentOffset = CGPoint(

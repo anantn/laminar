@@ -3215,7 +3215,7 @@ struct ViewerContent: View {
           if CommandLine.arguments.contains("--ui-half-open") { link.posture(true) }
           if let words = argument("--ui-dictate") { words.isEmpty ? link.dictation.previewLoading() : link.dictation.preview(words) }
           if CommandLine.arguments.contains("--ui-mic") { link.audio.mic = true }
-          // --ui-locked asks|asks-there|locked|says|prompt|again|signin|setup, with --ui-locked-picture FILE.
+          // --ui-locked asks|asks-there|locked|says|prompt|waiting|again|signin|setup, with --ui-locked-picture FILE.
           if let what = argument("--ui-locked") {
             var pc = Computer(id: "locked-test", address: "Office PC", name: "Office PC")
             pc.windows = true
@@ -3225,7 +3225,7 @@ struct ViewerContent: View {
             if what == "says" { link.lockedScreens.says = "Office PC can’t show this screen\nSomeone at Office PC has to answer." }
             if let file = argument("--ui-locked-picture"), let picture = UIImage(contentsOfFile: file)?.cgImage {
               link.lockedScreens.preview(what == "signin" ? .lock : .prompt, picture, name: "Office PC",
-                                         ready: what != "again", again: what == "again")
+                                         ready: what != "again" && what != "waiting", again: what == "again")
             }
           }
           #endif

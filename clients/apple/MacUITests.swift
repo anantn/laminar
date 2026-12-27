@@ -696,6 +696,10 @@ private final class OffscreenWindow: NSWindow {
     locked.hears(nil)
     locked.hears(.prompt)
     precondition(locked.password.isEmpty, "no other screen gets it")
+    locked.late()
+    precondition(locked.says == "Nothing was pressed")
+    locked.hears(.prompt)
+    precondition(locked.says.isEmpty)
     link.disconnect()
     precondition(!locked.open)
     locked.show(one, at: "", locked: true)
@@ -823,7 +827,30 @@ private final class OffscreenWindow: NSWindow {
     let area = promptArea(prompt)
     print("prompt at", area as Any, "of", prompt.width, prompt.height)
     precondition(area != nil && promptArea(signin) == nil)
+    let dialog = CGRect(x: 0, y: 0, width: 456, height: 320)
+    precondition(promptZoom(dialog, in: CGSize(width: 402, height: 874), whole: 0.2) == 402.0 / 456)
+    precondition(promptZoom(dialog, in: CGSize(width: 874, height: 300), whole: 0.2) == 300.0 / 320)
+    precondition(promptZoom(dialog, in: CGSize(width: 834, height: 1210), whole: 0.5) * 32 == 44)
+    precondition(promptZoom(dialog, in: CGSize(width: 1600, height: 1200), whole: 2) == 2)
+    let pixels = CGSize(width: prompt.width, height: prompt.height)
+    precondition(promptInset(pixels, area, in: CGSize(width: 960, height: 560), touch: false, clearance: 68) == 0)
+    precondition(promptInset(pixels, area, in: CGSize(width: 860, height: 390), touch: true, clearance: 80) == 80)
     let locked = link.lockedScreens
+    for right in [false, true] {
+      locked.hears(.prompt)
+      locked.down(.zero, right: right)
+      locked.preview(.prompt, prompt, name: "Office PC")
+      precondition(!locked.began(right: right), "too early")
+      locked.down(CGPoint(x: -1, y: 0), right: right)
+      precondition(!locked.began(right: right), "outside the picture")
+      locked.down(.zero, right: right)
+      locked.hears(.prompt)
+      locked.preview(.prompt, prompt, name: "Office PC")
+      precondition(!locked.began(right: right), "the press was on another prompt")
+      locked.down(.zero, right: right)
+      precondition(!locked.began(right: !right) && locked.began(right: right) && !locked.began(right: right))
+    }
+    locked.stop()
     for (name, size) in [("", CGSize(width: 960, height: 560)), ("-narrow", CGSize(width: 680, height: 400))] {
       func over() -> some View {
         ZStack {
@@ -845,6 +872,8 @@ private final class OffscreenWindow: NSWindow {
       locked.says = ""
       locked.preview(.prompt, prompt, name: "Office PC")
       try snapshot("locked-prompt" + name, over(), size: size)
+      locked.preview(.prompt, prompt, name: "Office PC", ready: false)
+      try snapshot("locked-waiting" + name, over(), size: size)
       locked.preview(.prompt, prompt, name: "Office PC", ready: false, again: true)
       try snapshot("locked-again" + name, over(), size: size)
       locked.preview(.lock, signin, name: "Office PC", password: "abcdefghij")

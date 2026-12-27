@@ -112,9 +112,9 @@ static jint type(JNIEnv *e, jobject o, jlong l, jbyteArray words) {
     gone(e, words, s);
     return sent;
 }
-static void click(JNIEnv *e, jobject o, jlong l, jint x, jint y) {
+static jint click(JNIEnv *e, jobject o, jlong l, jint x, jint y) {
     (void)e, (void)o;
-    live_locked_click((struct Locked *)l, (uint16_t)x, (uint16_t)y, 0, 0);
+    return live_locked_click((struct Locked *)l, (uint16_t)x, (uint16_t)y, 0, 0);
 }
 
 bool locked_load(JNIEnv *e) {
@@ -128,7 +128,7 @@ bool locked_load(JNIEnv *e) {
         {"ready", "(J)Z", (void *)ready},
         {"answer", "(JZ)V", (void *)answer},
         {"type", "(J[B)I", (void *)type},
-        {"click", "(JII)V", (void *)click},
+        {"click", "(JII)I", (void *)click},
     };
     jclass c = (*e)->FindClass(e, "in/kix/laminar/LockedCore");
     return c && !(*e)->RegisterNatives(e, c, all, sizeof all / sizeof *all);

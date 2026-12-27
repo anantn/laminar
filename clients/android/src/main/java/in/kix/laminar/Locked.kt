@@ -2,6 +2,7 @@ package `in`.kix.laminar
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -47,10 +48,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -108,7 +114,7 @@ object LockedCore {
     external fun ready(run: Long): Boolean
     external fun answer(run: Long, yes: Boolean)
     external fun type(run: Long, text: ByteArray): Int
-    external fun click(run: Long, x: Int, y: Int)
+    external fun click(run: Long, x: Int, y: Int): Int
 }
 
 /** `LockedEnd` in Live.h. */
@@ -309,7 +315,7 @@ class LockedLink(private val context: Context) {
     /** Its page is on the screen, from the press on the notice until it's closed. */
     var open by mutableStateOf(false)
         private set
-    /** The last screen was a prompt, where nobody types a password. */
+    /** The last page was a prompt, without a local password field. */
     private var asked = false
     /** When the page closed, or the last key after that; 0 when that's over. */
     private var closed = 0L
@@ -336,7 +342,7 @@ class LockedLink(private val context: Context) {
     var number by mutableIntStateOf(0)
         private set
     /** The part of the picture with the prompt in it. */
-    var prompt by mutableStateOf<Rect?>(null)
+    internal var prompt by mutableStateOf<Rect?>(null)
         private set
     /** The picture has been up for half a second, so answers count. */
     var ready by mutableStateOf(false)
@@ -346,6 +352,7 @@ class LockedLink(private val context: Context) {
         private set
     /** Why there is no page, or what the last press did. */
     var says by mutableStateOf("")
+    private var reports = 0
     var password by mutableStateOf("")
     var name by mutableStateOf("")
         private set
@@ -389,6 +396,7 @@ class LockedLink(private val context: Context) {
                 // lock screen is the same one after its clock.
                 if (!back || kind != 2) password = ""
                 picture = null; ready = false; back = false
+                says = ""
                 again = seen && kind == 1
                 this.kind = kind
                 asked = kind == 1
@@ -404,13 +412,14 @@ class LockedLink(private val context: Context) {
                 back = true
             }
             it.nothing = { why ->
+                reports++
                 if (why == 3) {
                     password = ""
                     back = false
                     over(F("{name} can’t show this screen", name) + "\n" + F("Someone at {name} has to answer.", name))
                 }
                 if (why == 2) says = T("Windows didn’t take that")
-                // Else something new came first; it is on the screen now.
+                if (why == 1 && kind == 1) says = T("Nothing was pressed")
             }
             it.open(access, hosts.map(::bare).distinct(), ::end)
         }
@@ -477,7 +486,7 @@ class LockedLink(private val context: Context) {
         seen = true
         run?.act({ LockedCore.shown(it, number) })
     }
-    /** The rule and its clock are in the core (LOOK); this only lights the buttons.
+    /** The rule and its clock are in the core (LOOK); this updates the page and its accessibility actions.
      *  Goes on without a picture, as one screen can follow another between two frames. */
     suspend fun wait() {
         while (!ready && kind != 0) {
@@ -511,7 +520,10 @@ class LockedLink(private val context: Context) {
     }
     fun click(x: Float, y: Float) {
         if (x < 0 || y < 0 || x >= size.width || y >= size.height) return
-        run?.act({ LockedCore.click(it, x.toInt(), y.toInt()) })
+        val before = reports
+        run?.act({ LockedCore.click(it, x.toInt(), y.toInt()) }) { sent ->
+            if (sent == 1 && ready && kind == 1 && reports == before) says = ""
+        }
     }
 }
 
@@ -595,10 +607,6 @@ fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedL
     }
 }
 
-/**
- * The real thing: its mark above the picture and the answers below it, where
- * nothing drawn on the PC can imitate them.
- */
 @Composable
 fun LockedPage(link: LockedLink) {
     val asks = link.kind == 1
@@ -629,20 +637,54 @@ fun LockedPage(link: LockedLink) {
     }
     // Not again with each picture, as a new one may come before it's asked.
     LaunchedEffect(link.kind, link.ready, link.picture == null) { link.wait() }
-    Column(Modifier.fillMaxSize().background(Color.Black).clickable(null, null) {}.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, top = 8.dp, end = 8.dp).heightIn(min = 56.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Icon("shield", flow, 24f)
-            Column(Modifier.weight(1f)) {
-                Text(if (link.kind == 0) F("Opening {name}", link.name) else if (asks) F("{name}’s real permission prompt", link.name) else F("{name}’s real sign-in screen", link.name), color = mist, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 2)
-                val more = link.says.ifEmpty { if (link.again && !link.ready) T("A new one, please look again") else "" }
-                if (more.isNotEmpty()) Text(more, color = haze, fontSize = 14.sp)
+    val page = Modifier.fillMaxSize().background(Color.Black).clickable(null, null) {}
+    val config = LocalConfiguration.current
+    val remote = config.touchscreen == Configuration.TOUCHSCREEN_NOTOUCH ||
+        (config.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+    if (asks && !remote) {
+        val pill = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(8.dp).background(Color(0xFF22252A), CircleShape).border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+            .padding(start = 14.dp)
+        SubcomposeLayout(page) { bounds ->
+            // Measure the full mark, but only draw the words that are there.
+            val loose = bounds.copy(minWidth = 0, minHeight = 0)
+            val clearance = subcompose("measure") { LockedMark(link, pill, reserve = true) }.single().measure(loose).height
+            val content = subcompose("page") {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    link.picture?.let { LockedPicture(link, it, clearance) } ?: Mark(1, 20f)
+                    // The hand does not distinguish consent from a password prompt.
+                    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color.Black)
+                        .pointerInput(Unit) { detectTapGestures {} }, Alignment.Center) { LockedMark(link, pill) }
+                }
+            }.single().measure(bounds)
+            layout(content.width, content.height) { content.place(0, 0) }
+        }
+    } else {
+        Column(page.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+            LockedMark(link, Modifier.fillMaxWidth().padding(start = 20.dp, top = 8.dp, end = 8.dp).heightIn(min = 56.dp))
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds(), Alignment.Center) {
+                link.picture?.let { LockedPicture(link, it) } ?: Mark(1, 20f)
             }
-            IconButton({ link.close() }, Modifier.semantics { contentDescription = T("Close") }) { Icon("xmark", haze) }
+            if (link.kind != 0) Box(Modifier.padding(20.dp, 14.dp).widthIn(max = 460.dp)) { if (asks) Answers(link) else Password(link) }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds(), Alignment.Center) {
-            link.picture?.let { LockedPicture(link, it) } ?: Mark(1, 20f)
+    }
+}
+
+@Composable
+private fun LockedMark(link: LockedLink, modifier: Modifier, reserve: Boolean = false) {
+    val asks = link.kind == 1
+    Row(modifier, Arrangement.spacedBy(if (asks) 8.dp else 12.dp), Alignment.CenterVertically) {
+        Icon("shield", flow, if (asks) 19f else 24f)
+        Column(Modifier.weight(1f, fill = !asks)) {
+            Text(if (link.kind == 0) F("Opening {name}", link.name) else if (asks) F("{name}’s real permission prompt", link.name) else F("{name}’s real sign-in screen", link.name), color = mist, fontWeight = FontWeight.SemiBold, fontSize = if (asks) 14.sp else 17.sp, maxLines = 2)
+            val more = if (link.again && !link.ready) T("A new one, please look again") else link.says
+            if (reserve) Box {
+                Text(T("A new one, please look again"), fontSize = 14.sp)
+                Text(T("Nothing was pressed"), fontSize = 14.sp)
+                Text(T("Windows didn’t take that"), fontSize = 14.sp)
+            } else if (more.isNotEmpty()) Text(more, color = haze, fontSize = 14.sp)
         }
-        if (link.kind != 0) Box(Modifier.padding(20.dp, 14.dp).widthIn(max = 460.dp)) { if (asks) Answers(link) else Password(link) }
+        IconButton({ link.close() }, Modifier.semantics { contentDescription = T("Close") }) { Icon("xmark", haze) }
     }
 }
 
@@ -687,34 +729,50 @@ private fun Password(link: LockedLink) {
 
 /** Pinch and drag to look around, tap to click. */
 @Composable
-private fun LockedPicture(link: LockedLink, picture: Bitmap) = BoxWithConstraints(Modifier.fillMaxSize()) {
+private fun LockedPicture(link: LockedLink, picture: Bitmap, clearance: Int? = null) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val (wide, high) = constraints.maxWidth.toFloat() to constraints.maxHeight.toFloat()
     val (w, h) = picture.width.toFloat() to picture.height.toFloat()
-    val prompt = link.prompt.takeIf { link.kind == 1 }
-    val whole = min(wide / w, high / h)
-    // A prompt starts as large as it can be read, a sign-in screen filled, as
-    // what matters there is in the middle.
-    val start = max(whole, if (prompt != null) min(wide / prompt.width, high / prompt.height) else if (link.kind == 1) whole else max(wide / w, high / h))
+    val asks = link.kind == 1
+    val prompt = link.prompt.takeIf { asks && clearance != null }
+    // 32 units on a 456-wide Windows prompt become 44 dp at 627 dp.
+    val width = min(wide, with(LocalDensity.current) { 627.dp.toPx() })
+    fun fit(height: Float) = min(wide / w, height / h)
+    fun zoom(area: Rect, height: Float) = max(fit(height), min(width / area.width, height / area.height))
+    val gap = prompt?.let { (high - it.height * zoom(it, high)) / 2 } ?: 0f
+    val top = if (clearance != null && gap < clearance) clearance.toFloat() else 0f
+    val room = max(1f, high - top)
+    val whole = fit(room)
+    val start = when {
+        prompt != null -> zoom(prompt, room)
+        asks -> whole
+        else -> max(wide / w, high / h)
+    }
     /** The picture's left and top for this scale, without a gap where it is larger than its place. */
     fun held(at: Offset, k: Float) = Offset(
-        if (w * k <= wide) (wide - w * k) / 2 else at.x.coerceIn(wide - w * k, 0f), if (h * k <= high) (high - h * k) / 2 else at.y.coerceIn(high - h * k, 0f),
+        if (w * k <= wide) (wide - w * k) / 2 else at.x.coerceIn(wide - w * k, 0f), if (h * k <= room) top + (room - h * k) / 2 else at.y.coerceIn(high - h * k, top),
     )
     // Not again for each new picture of the same prompt.
-    var scale by remember(w, h, wide, high, prompt == null) { mutableFloatStateOf(start) }
-    var at by remember(w, h, wide, high, prompt == null) {
+    var scale by remember(w, h, wide, high, top, prompt == null) { mutableFloatStateOf(start) }
+    var at by remember(w, h, wide, high, top, prompt == null) {
         // Windows puts the name and the password a little below the middle.
         val middle = prompt?.center ?: Offset(w / 2, if (link.kind == 1) h / 2 else h * 0.55f)
-        mutableStateOf(held(Offset(wide / 2, high / 2) - middle * start, start))
+        mutableStateOf(held(Offset(wide / 2, top + room / 2) - middle * start, start))
     }
     androidx.compose.foundation.Canvas(
-        Modifier.fillMaxSize().semantics { contentDescription = if (link.kind == 1) T("The permission prompt") else T("The sign-in screen") }
-            .pointerInput(w, h, wide, high, prompt == null) {
+        Modifier.fillMaxSize().alpha(if (asks && !link.ready) 0.5f else 1f).semantics {
+            contentDescription = if (asks) T("The permission prompt") else T("The sign-in screen")
+            if (asks && link.ready) customActions = listOf(
+                CustomAccessibilityAction(T("Yes")) { link.answer(true); true },
+                CustomAccessibilityAction(T("No")) { link.answer(false); true },
+            )
+        }
+            .pointerInput(w, h, wide, high, top, prompt == null) {
                 detectTransformGestures { center, pan, zoom, _ ->
                     val new = (scale * zoom).coerceIn(whole, start * 4)
                     at = held(center + pan - (center - at) * (new / scale), new)
                     scale = new
                 }
-            }.pointerInput(w, h, wide, high, prompt == null) { detectTapGestures { link.click((it.x - at.x) / scale, (it.y - at.y) / scale) } },
+            }.pointerInput(w, h, wide, high, top, prompt == null) { detectTapGestures { link.click((it.x - at.x) / scale, (it.y - at.y) / scale) } },
     ) {
         drawImage(
             picture.asImageBitmap(), dstOffset = IntOffset(at.x.toInt(), at.y.toInt()), dstSize = IntSize((w * scale).toInt(), (h * scale).toInt()),

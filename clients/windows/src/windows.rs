@@ -6,7 +6,11 @@ use std::{
     io::{BufWriter, Write},
     path::PathBuf,
 };
-use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
+use windows_sys::Win32::{
+    Foundation::{HWND, LocalFree},
+    Security::Cryptography::*,
+    UI::{Shell::{DefSubclassProc, SetWindowSubclass}, WindowsAndMessaging::*},
+};
 
 /// `--profile=NAME` keeps a second window's pairings and placement apart,
 /// so two viewers (e.g. a Mac's desktop and Steam) can run side by side.
@@ -160,13 +164,7 @@ pub fn switch_keys() -> (sdl3::keyboard::Mod, bool) {
 /// UI v1: a dark caption bar in Abyss, so no grey band sits above our surfaces.
 pub fn dark_caption(window: &Window) {
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-    let hwnd = unsafe {
-        sdl3::sys::properties::SDL_GetPointerProperty(
-            sdl3::sys::video::SDL_GetWindowProperties(window.raw()),
-            sdl3::sys::video::SDL_PROP_WINDOW_WIN32_HWND_POINTER,
-            std::ptr::null_mut(),
-        )
-    };
+    let hwnd = handle(window);
     if hwnd.is_null() {
         return;
     }
@@ -177,5 +175,63 @@ pub fn dark_caption(window: &Window) {
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&dark as *const i32).cast(), 4);
         DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR as u32, (&abyss as *const u32).cast(), 4);
         DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR as u32, (&mist as *const u32).cast(), 4);
+    }
+}
+
+fn handle(window: &Window) -> HWND {
+    unsafe {
+        sdl3::sys::properties::SDL_GetPointerProperty(
+            sdl3::sys::video::SDL_GetWindowProperties(window.raw()),
+            sdl3::sys::video::SDL_PROP_WINDOW_WIN32_HWND_POINTER,
+            std::ptr::null_mut(),
+        )
+    }
+}
+
+/// Native push buttons for Narrator. Transparent, click-through children of
+/// the picture, with no default button or keyboard shortcut. Each prompt has
+/// its own controls, so a pending invocation dies with the old picture.
+pub struct PromptActions([HWND; 2]);
+
+unsafe extern "system" fn action(button: HWND, msg: u32, w: usize, l: isize, _: usize, _: usize) -> isize {
+    match msg {
+        WM_NCHITTEST => HTTRANSPARENT as isize,
+        // An accessibility invocation, never a physical press on the picture.
+        BM_CLICK => {
+            unsafe { SetWindowLongPtrW(button, GWLP_USERDATA, 1) };
+            0
+        }
+        _ => unsafe { DefSubclassProc(button, msg, w, l) },
+    }
+}
+
+impl PromptActions {
+    pub fn new(window: &Window) -> Self {
+        let parent = handle(window);
+        Self([tr!("Yes"), tr!("No")].map(|name| {
+            let title: Vec<_> = name.encode_utf16().chain([0]).collect();
+            unsafe {
+                let button = CreateWindowExW(
+                    WS_EX_TRANSPARENT, windows_sys::w!("BUTTON"), title.as_ptr(), WS_CHILD | BS_OWNERDRAW as u32,
+                    0, 0, 1, 1, parent, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
+                );
+                if !button.is_null() && SetWindowSubclass(button, Some(action), 1, 0) != 0 {
+                    ShowWindow(button, SW_SHOWNOACTIVATE);
+                }
+                button
+            }
+        }))
+    }
+    pub fn take(&self) -> Option<bool> {
+        self.0.iter().position(|&b| !b.is_null() && unsafe { SetWindowLongPtrW(b, GWLP_USERDATA, 0) != 0 }).map(|i| i == 0)
+    }
+}
+impl Drop for PromptActions {
+    fn drop(&mut self) {
+        for b in self.0 {
+            if !b.is_null() {
+                unsafe { DestroyWindow(b) };
+            }
+        }
     }
 }

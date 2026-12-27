@@ -66,6 +66,7 @@ struct Up {
     whole: Option<Picture>,
     shown: Option<Picture>,
     since: u64,
+    next_click: u64,
 }
 pub struct View {
     step: Step,
@@ -131,7 +132,7 @@ impl View {
             Tell::Still => return Ok((None, None)),
             Tell::Begin { screen, kind, width, height } => {
                 let size = (width, height);
-                self.up = Some(Up { screen, kind, size, coming: None, whole: None, shown: None, since: 0 });
+                self.up = Some(Up { screen, kind, size, coming: None, whole: None, shown: None, since: 0, next_click: 0 });
                 Show::Begin { kind, width, height }
             }
             Tell::Part { screen, picture, x, y, last, jpeg } => {
@@ -186,9 +187,12 @@ impl View {
     pub fn ready(&self, now: u64) -> bool {
         self.up.as_ref().is_some_and(|up| up.shown.is_some() && now >= up.since + LOOK)
     }
-    /// None: there is nothing to do that to, or it has just come.
+    /// None: no screen, too soon, or a repeated prompt click.
     pub fn act(&mut self, act: Act, now: u64) -> Result<Option<Vec<u8>>> {
-        let Some(up) = self.up.as_ref().filter(|_| self.ready(now)) else { return Ok(None) };
+        if !self.ready(now) {
+            return Ok(None);
+        }
+        let up = self.up.as_mut().ok_or(Bad)?;
         let (screen, picture) = (up.screen, up.shown.ok_or(Bad)?);
         let ((w, h), prompt) = (up.size, up.kind == Kind::Prompt);
         let ask = match act {
@@ -198,7 +202,16 @@ impl View {
             Act::Answer(yes) => Ask::Answer(screen, yes),
             Act::Type(text, enter) => Ask::Type(screen, text, enter),
             Act::Press(key) => Ask::Press(screen, key),
-            Act::Click { x, y, right, twice } => Ask::Click { screen, at: Spot { picture, x, y }, right, twice },
+            Act::Click { x, y, right, twice } => {
+                // The first click may already be taking Windows back to the desktop.
+                if prompt {
+                    if now < up.next_click {
+                        return Ok(None);
+                    }
+                    up.next_click = now + LOOK;
+                }
+                Ask::Click { screen, at: Spot { picture, x, y }, right, twice: twice && !prompt }
+            }
             Act::Turn { x, y, steps } => {
                 let steps = steps.clamp(-(STEPS as i8), STEPS as i8);
                 Ask::Turn { screen, at: Spot { picture, x, y }, steps }
@@ -333,15 +346,78 @@ pub(crate) mod tests {
         assert_eq!((p.shows.pop(), p.act(Act::Answer(true))), (Some(Show::Gone), vec![]));
     }
 
-    #[test]
-    fn a_password_goes_to_the_sign_in_screen_whole_and_yes_does_not() {
+    fn ready_page(kind: Kind) -> Pair {
         let mut p = Pair::new();
         p.agree();
-        p.look(Some((Kind::SignIn, 7)));
+        p.look(Some((kind, 7)));
         let picture = p.paint();
         let record = p.view.shown(picture, p.now).unwrap().unwrap();
         p.pass(record);
         p.now += LOOK;
+        p
+    }
+
+    fn click(right: bool, twice: bool) -> Act {
+        Act::Click { x: 9, y: 9, right, twice }
+    }
+
+    #[test]
+    fn a_double_click_on_a_prompt_goes_as_one() {
+        for right in [false, true] {
+            let mut p = ready_page(Kind::Prompt);
+            assert!(matches!(p.act(click(right, true))[..], [Ask::Click { right: r, twice: false, .. }] if r == right));
+        }
+    }
+
+    #[test]
+    fn a_prompt_quietly_drops_either_button_for_half_a_second_but_takes_keys() {
+        for right in [false, true] {
+            let mut p = ready_page(Kind::Prompt);
+            assert_eq!(p.act(click(right, false)).len(), 1);
+            p.now += LOOK - 1;
+            assert_eq!(p.view.act(click(right, true), p.now), Ok(None));
+            assert_eq!(p.view.act(click(!right, false), p.now), Ok(None));
+            for yes in [true, false] {
+                assert!(matches!(p.act(Act::Answer(yes))[..], [Ask::Answer(_, y)] if y == yes));
+            }
+            p.now += 1;
+            assert_eq!(p.act(click(!right, false)).len(), 1);
+        }
+    }
+
+    #[test]
+    fn only_the_late_click_is_reported_and_a_new_prompt_waits_its_own_half_second() {
+        let mut p = ready_page(Kind::Prompt);
+        p.hand.unsent(vec![Rect(0, 0, 20, 20)]);
+        p.shows.clear();
+        assert_eq!(p.act(click(false, false)), []);
+        assert_eq!(p.act(click(false, true)), []);
+        assert_eq!(p.shows, [Show::Nothing(Why::Late)]);
+
+        p.look(Some((Kind::Prompt, 8)));
+        let picture = p.paint();
+        p.now += LOOK;
+        let record = p.view.shown(picture, p.now).unwrap().unwrap();
+        p.pass(record);
+        p.now += LOOK - 1;
+        assert_eq!(p.view.act(click(false, false), p.now), Ok(None));
+        p.now += 1;
+        assert_eq!(p.act(click(false, false)).len(), 1);
+    }
+
+    #[test]
+    fn lock_and_sign_in_keep_double_and_repeated_clicks() {
+        for kind in [Kind::Lock, Kind::SignIn] {
+            let mut p = ready_page(kind);
+            for right in [false, true] {
+                assert!(matches!(p.act(click(right, true))[..], [Ask::Click { right: r, twice: true, .. }] if r == right));
+            }
+        }
+    }
+
+    #[test]
+    fn a_password_goes_to_the_sign_in_screen_whole_and_yes_does_not() {
+        let mut p = ready_page(Kind::SignIn);
         assert_eq!(p.act(Act::Answer(true)), []);
         let word = Text("not a real one".into());
         assert!(matches!(&p.act(Act::Type(word.clone(), true))[..], [Ask::Type(_, said, true)] if *said == word));

@@ -28,7 +28,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ANSWER: Color = Color::RGB(0x26, 0x33, 0x55);
 /// Kinds of screen (`kind` of LockedWhat::Begin).
 pub const PROMPT: i32 = 1;
 /// F15: it does nothing in a program, should the PC have been unlocked just now.
@@ -335,8 +334,7 @@ impl Drop for Secret {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
     Close,
-    Yes,
-    No,
+    Mark,
     Send,
     Open,
     Dismiss,
@@ -352,6 +350,44 @@ fn rest(now: Instant) -> bool {
     let rest = closed.is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(1));
     *closed = rest.then_some(now);
     rest
+}
+
+#[derive(Default)]
+struct PicturePress {
+    left: bool,
+    right: bool,
+}
+impl PicturePress {
+    fn down(&mut self, button: MouseButton, inside: bool) {
+        match button {
+            MouseButton::Left => self.left = inside,
+            MouseButton::Right => self.right = inside,
+            _ => {}
+        }
+    }
+    fn up(&mut self, button: MouseButton) -> bool {
+        match button {
+            MouseButton::Left => std::mem::take(&mut self.left),
+            MouseButton::Right => std::mem::take(&mut self.right),
+            _ => false,
+        }
+    }
+}
+
+#[test]
+fn a_picture_press_belongs_to_one_button_and_screen() {
+    let mut press = PicturePress::default();
+    for button in [MouseButton::Left, MouseButton::Right] {
+        press.down(button, false);
+        assert!(!press.up(button));
+        press.down(button, true);
+        press = PicturePress::default();
+        assert!(!press.up(button));
+        press.down(button, true);
+        assert!(!press.up(if button == MouseButton::Left { MouseButton::Right } else { MouseButton::Left }));
+        assert!(press.up(button));
+        assert!(!press.up(button));
+    }
 }
 
 /// The connection to one PC's locked screens, and its page.
@@ -373,6 +409,7 @@ pub struct Locked<'a> {
     drawn: Option<u32>,
     seen: bool,
     ready: bool,
+    buttons: PicturePress,
     again: bool,
     cleared: bool,
     says: String,
@@ -382,6 +419,9 @@ pub struct Locked<'a> {
     is: u32,
     hits: Vec<(Hit, FRect)>,
     shown: FRect,
+    prompt_top: f32,
+    #[cfg(windows)]
+    actions: Option<super::windows::PromptActions>,
     wheel: f32,
     /// While it waits for the first picture, the mark moves.
     moved: Instant,
@@ -415,6 +455,7 @@ impl<'a> Locked<'a> {
             drawn: None,
             seen: false,
             ready: false,
+            buttons: PicturePress::default(),
             again: false,
             cleared: false,
             says: String::new(),
@@ -422,6 +463,9 @@ impl<'a> Locked<'a> {
             hidden: false,
             is: 0,
             hits: vec![],
+            prompt_top: 0.,
+            #[cfg(windows)]
+            actions: None,
             shown: FRect::new(0., 0., 0., 0.),
             wheel: 0.,
             moved: Instant::now(),
@@ -462,7 +506,11 @@ impl<'a> Locked<'a> {
         self.link = Some((link, heard));
     }
     fn shut(&mut self) {
-        // Nobody types a password for a prompt.
+        #[cfg(windows)]
+        {
+            self.actions = None;
+        }
+        // Only the sign-in page has a local password field.
         if std::mem::take(&mut self.open) && !self.asked {
             *CLOSED.lock().unwrap() = Some(Instant::now());
         }
@@ -488,6 +536,7 @@ impl<'a> Locked<'a> {
         self.seated = false;
     }
     fn clear(&mut self) {
+        self.buttons = PicturePress::default();
         (self.kind, self.picture, self.drawn) = (0, None, None);
         (self.seen, self.ready, self.again, self.cleared, self.back) = (false, false, false, false, false);
         self.password.wipe();
@@ -528,6 +577,12 @@ impl<'a> Locked<'a> {
                         self.password.wipe();
                     }
                     (self.back, self.asked) = (false, kind == PROMPT);
+                    #[cfg(windows)]
+                    {
+                        self.actions = None;
+                    }
+                    self.says.clear();
+                    self.buttons = PicturePress::default();
                     self.again = self.seen && kind == PROMPT;
                     (self.kind, self.size, self.picture, self.drawn, self.ready) = (kind, size, None, None, false);
                 }
@@ -537,6 +592,9 @@ impl<'a> Locked<'a> {
                     if let Ok(t) = &mut texture
                         && t.update(None, &rgb, w as usize * 3).is_ok()
                     {
+                        if self.kind == PROMPT {
+                            self.prompt_top = prompt_top(&rgb, w, h);
+                        }
                         self.picture = texture.ok().map(|t| (number, t));
                     }
                 }
@@ -554,7 +612,7 @@ impl<'a> Locked<'a> {
                     self.says = format!("{}\n{}", tr!("{name} can’t show this screen", name = self.name), tr!("Someone at {name} has to answer.", name = self.name));
                 }
                 Heard::Nothing(2) => self.says = tr!("Windows didn’t take that").into(),
-                // Something new came first; it is on the screen now.
+                Heard::Nothing(1) if self.kind == PROMPT => self.says = tr!("Nothing was pressed").into(),
                 Heard::Nothing(_) => {}
                 Heard::Over(end) => self.over(end),
             }
@@ -573,6 +631,16 @@ impl<'a> Locked<'a> {
                 let (x, y) = (self.size.0 / 5, self.size.1 * 2 / 5);
                 self.act(|l| core::live_locked_click(l, x as u16, y as u16, 0, 0));
             }
+        }
+        #[cfg(windows)]
+        if self.open
+            && self.kind == PROMPT
+            && self.ready
+            && let Some(yes) = self.actions.as_ref().and_then(|a| a.take())
+        {
+            self.says.clear();
+            self.act(|l| core::live_locked_answer(l, yes.into()));
+            fresh = true;
         }
         fresh
     }
@@ -599,10 +667,6 @@ impl<'a> Locked<'a> {
         };
     }
 
-    fn answer(&mut self, yes: bool) {
-        self.says.clear();
-        self.act(|l| core::live_locked_answer(l, yes.into()));
-    }
     fn send(&mut self) {
         if !self.ready || self.password.0.is_empty() {
             return;
@@ -620,13 +684,11 @@ impl<'a> Locked<'a> {
     fn press(&mut self, hit: Hit) {
         match hit {
             Hit::Close => self.close(),
-            Hit::Yes if self.ready => self.answer(true),
-            Hit::No if self.ready => self.answer(false),
+            Hit::Mark => {}
             Hit::Send => self.send(),
             Hit::Open => self.show(),
             Hit::Dismiss if !self.says.is_empty() => self.says.clear(),
             Hit::Dismiss => self.hidden = true,
-            _ => {}
         }
     }
     /// The picture's own pixels under a point of the window.
@@ -654,13 +716,21 @@ impl<'a> Locked<'a> {
             return true;
         }
         match e {
+            Event::MouseButtonDown { x, y, mouse_btn, .. } => {
+                let (x, y) = (x / k, y / k);
+                self.buttons.down(*mouse_btn, self.ready && hit(&self.hits, x, y).is_none() && self.spot(x, y).is_some());
+            }
             Event::MouseButtonUp { x, y, mouse_btn, clicks, .. } => {
+                let began = self.buttons.up(*mouse_btn);
                 let (x, y) = (x / k, y / k);
                 match (hit(&self.hits, x, y), self.spot(x, y)) {
                     (Some(hit), _) if *mouse_btn == MouseButton::Left => self.press(hit),
-                    (None, Some((x, y))) if matches!(mouse_btn, MouseButton::Left | MouseButton::Right) => {
+                    (None, Some((x, y))) if began => {
                         let right = *mouse_btn == MouseButton::Right;
-                        self.act(|l| core::live_locked_click(l, x, y, right.into(), (*clicks == 2).into()));
+                        let sent = self.act(|l| core::live_locked_click(l, x, y, right.into(), (*clicks == 2).into()));
+                        if sent == 1 && self.kind == PROMPT {
+                            self.says.clear();
+                        }
                     }
                     _ => {}
                 }
@@ -689,7 +759,7 @@ impl<'a> Locked<'a> {
                 }
                 _ => {}
             },
-            Event::KeyUp { .. } | Event::TextInput { .. } | Event::MouseButtonDown { .. } | Event::MouseMotion { .. } => {}
+            Event::KeyUp { .. } | Event::TextInput { .. } | Event::MouseMotion { .. } => {}
             _ => return false,
         }
         true
@@ -745,24 +815,72 @@ impl<'a> Locked<'a> {
         Ok(())
     }
 
-    /// The page: the mark above the picture and the answers below it, where
-    /// nothing drawn on the PC can imitate them.
+    /// The prompt overlays the stream. Only sign-in needs a footer.
     pub fn draw(&mut self, c: &mut WindowCanvas, p: &mut Painter, (w, h): (f32, f32)) -> Result<()> {
         self.hits.clear();
-        c.set_draw_color(ABYSS);
+        let asks = self.kind == PROMPT;
+        c.set_draw_color(if asks { Color::RGB(0, 0, 0) } else { ABYSS });
         c.clear();
         const TOP: f32 = 60.;
         const FOOT: f32 = 68.;
-        p.icon(c, "shield", 32., TOP / 2., 24., FLOW)?;
         let title = match self.kind {
             0 => tr!("Opening {name}", name = self.name).into(),
             PROMPT => tr!("{name}’s real permission prompt", name = self.name),
             _ => tr!("{name}’s real sign-in screen", name = self.name),
         };
         let more = match (&*self.says, self.again && !self.ready) {
-            ("", true) => tr!("A new one, please look again"),
+            (_, true) => tr!("A new one, please look again"),
             (says, _) => says,
         };
+        let (top, foot) = if asks {
+            // Keep the picture still when the second line goes away.
+            let (pw, ph) = self.size;
+            (prompt_inset(w, h, pw as f32, ph as f32, self.prompt_top), 0.)
+        } else {
+            (TOP, FOOT)
+        };
+        let room = (w, (h - top - foot).max(1.));
+        if let Some((number, texture)) = &self.picture {
+            let (pw, ph) = (self.size.0 as f32, self.size.1 as f32);
+            let fit = (room.0 / pw).min(room.1 / ph);
+            let r = FRect::new((w - pw * fit) / 2., top + (room.1 - ph * fit) / 2., pw * fit, ph * fit);
+            let k = p.k;
+            c.copy(texture, None, FRect::new((r.x * k).round(), (r.y * k).round(), (r.w * k).round(), (r.h * k).round()))?;
+            if asks && !self.ready {
+                p.rrect(c, r, 0., Color::RGBA(0, 0, 0, 128))?;
+            }
+            (self.shown, self.drawn) = (r, Some(*number));
+        } else {
+            p.mark(c, w / 2. - 14., top + room.1 / 2. - 10., 20., State::Reconnecting)?;
+        }
+        if asks {
+            let (f, small) = (Font::Semi(14), Font::Ui(13));
+            let title = super::shell::fit(p, &title, f, w - 104.)?;
+            let more = super::shell::fit(p, more, small, w - 104.)?;
+            let (tw, th) = p.measure(&title, f)?;
+            let (wide, high) = if more.is_empty() { (tw, 40.) } else { (tw.max(p.measure(&more, small)?.0), 54.) };
+            let r = FRect::new((w - wide - 84.) / 2., 10., wide + 84., high);
+            let mid = r.y + high / 2.;
+            // Consent and password prompts look the same on the wire.
+            let strip = FRect::new(0., 0., w, 72.);
+            p.rrect(c, strip, 0., Color::RGB(0, 0, 0))?;
+            hud::bubble(c, p, r, high / 2., 1.)?;
+            p.icon(c, "shield", r.x + 23., mid, 19., FLOW)?;
+            p.text(c, &title, r.x + 42., mid - if more.is_empty() { th / 2. } else { th + 1. }, f, MIST)?;
+            if !more.is_empty() {
+                p.text(c, &more, r.x + 42., mid + 1., small, HAZE)?;
+            }
+            let x = r.x + r.w - 21.;
+            p.icon(c, "xmark", x, mid, 14., HAZE)?;
+            self.hits.push((Hit::Close, FRect::new(x - 18., mid - 18., 36., 36.)));
+            self.hits.push((Hit::Mark, strip));
+            #[cfg(windows)]
+            if self.ready && self.actions.is_none() {
+                self.actions = Some(super::windows::PromptActions::new(c.window()));
+            }
+            return Ok(());
+        }
+        p.icon(c, "shield", 32., TOP / 2., 24., FLOW)?;
         let tall = p.measure(&title, Font::Semi(15))?.1;
         let y = if more.is_empty() { (TOP - tall) / 2. } else { TOP / 2. - tall - 0.5 };
         p.text(c, &title, 54., y, Font::Semi(15), MIST)?;
@@ -772,52 +890,26 @@ impl<'a> Locked<'a> {
         p.icon(c, "xmark", w - 32., TOP / 2., 16., HAZE)?;
         self.hits.push((Hit::Close, FRect::new(w - 50., TOP / 2. - 18., 36., 36.)));
 
-        let room = (w, (h - TOP - FOOT).max(1.));
-        if let Some((number, texture)) = &self.picture {
-            let (pw, ph) = (self.size.0 as f32, self.size.1 as f32);
-            // Never larger than the PC's own pixels while that fills most of the room.
-            let fit = (room.0 / pw).min(room.1 / ph);
-            let r = FRect::new((w - pw * fit) / 2., TOP + (room.1 - ph * fit) / 2., pw * fit, ph * fit);
-            let k = p.k;
-            c.copy(texture, None, FRect::new((r.x * k).round(), (r.y * k).round(), (r.w * k).round(), (r.h * k).round()))?;
-            (self.shown, self.drawn) = (r, Some(*number));
-        } else {
-            p.mark(c, w / 2. - 14., TOP + room.1 / 2. - 10., 20., State::Reconnecting)?;
-        }
         let y = h - FOOT + 14.;
-        match self.kind {
-            0 => {}
-            PROMPT => {
-                // The two look the same and stand in Windows' order.
-                let (bw, dim) = (154_f32.min((w - 52.) / 2.), if self.ready { 1. } else { 0.4 });
-                for (i, (text, hit)) in [(tr!("Yes"), Hit::Yes), (tr!("No"), Hit::No)].into_iter().enumerate() {
-                    let b = FRect::new(w / 2. - bw - 6. + i as f32 * (bw + 12.), y, bw, 40.);
-                    p.rrect(c, b, 8., alpha(ANSWER, dim))?;
-                    let th = p.measure(text, Font::Semi(16))?.1;
-                    p.center_text(c, text, b.x + bw / 2., b.y + (40. - th) / 2., Font::Semi(16), alpha(MIST, dim))?;
-                    self.hits.push((hit, b));
-                }
+        if self.kind != 0 {
+            let bw = 360_f32.min(w - 40.);
+            let b = FRect::new((w - bw) / 2., y, bw, 40.);
+            p.rrect(c, b, 8., SURFACE)?;
+            p.ring(c, b, 8., 2., FLOW)?;
+            let count = self.password.0.chars().count().min(((bw - 74.) / 9.) as usize);
+            if count == 0 {
+                let hint = tr!("Password for {name}", name = self.name);
+                let th = p.measure(&hint, Font::Ui(14))?.1;
+                p.text(c, &hint, b.x + 18., b.y + (40. - th) / 2., Font::Ui(14), HAZE)?;
             }
-            _ => {
-                let bw = 360_f32.min(w - 40.);
-                let b = FRect::new((w - bw) / 2., y, bw, 40.);
-                p.rrect(c, b, 8., SURFACE)?;
-                p.ring(c, b, 8., 2., FLOW)?;
-                let count = self.password.0.chars().count().min(((bw - 74.) / 9.) as usize);
-                if count == 0 {
-                    let hint = tr!("Password for {name}", name = self.name);
-                    let th = p.measure(&hint, Font::Ui(14))?.1;
-                    p.text(c, &hint, b.x + 18., b.y + (40. - th) / 2., Font::Ui(14), HAZE)?;
-                }
-                for i in 0..count {
-                    p.circle(c, b.x + 20. + i as f32 * 9., b.y + 20., 2.6, MIST)?;
-                }
-                p.rrect(c, FRect::new(b.x + 15. + count as f32 * 9., b.y + 11., 1.5, 18.), 0.5, FLOW)?;
-                let ink = if count > 0 && self.ready { 1. } else { 0.5 };
-                p.circle(c, b.x + bw - 22., b.y + 20., 14., alpha(FLOW, ink))?;
-                p.icon(c, "arrow.up", b.x + bw - 22., b.y + 20., 16., ABYSS)?;
-                self.hits.push((Hit::Send, FRect::new(b.x + bw - 40., b.y, 40., 40.)));
+            for i in 0..count {
+                p.circle(c, b.x + 20. + i as f32 * 9., b.y + 20., 2.6, MIST)?;
             }
+            p.rrect(c, FRect::new(b.x + 15. + count as f32 * 9., b.y + 11., 1.5, 18.), 0.5, FLOW)?;
+            let ink = if count > 0 && self.ready { 1. } else { 0.5 };
+            p.circle(c, b.x + bw - 22., b.y + 20., 14., alpha(FLOW, ink))?;
+            p.icon(c, "arrow.up", b.x + bw - 22., b.y + 20., 16., ABYSS)?;
+            self.hits.push((Hit::Send, FRect::new(b.x + bw - 40., b.y, 40., 40.)));
         }
         Ok(())
     }
@@ -837,7 +929,9 @@ impl<'a> Locked<'a> {
     /// For the pictures of `bar_shot`.
     pub fn example(&mut self, what: &str, picture: Option<String>) -> Result<()> {
         self.name = "Office PC".into();
-        (self.allowed, self.is) = (cfg!(windows) && what != "asks-there", if matches!(what, "asks" | "asks-there") { 2 } else { 1 });
+        // The headless sheet can also draw the notice for a device let in by Windows.
+        self.allowed = what == "asks-here" || cfg!(windows) && what != "asks-there";
+        self.is = if matches!(what, "asks" | "asks-here" | "asks-there") { 2 } else { 1 };
         if what == "says" {
             self.says = "Office PC can’t show this screen\nSomeone at Office PC has to answer.".into(); // English
         }
@@ -849,7 +943,8 @@ impl<'a> Locked<'a> {
         let mut texture = self.creator.create_texture_static(PixelFormat::RGB24, w, h)?;
         texture.update(None, &rgb, w as usize * 3)?;
         (self.picture, self.size, self.open) = (Some((1, texture)), (w, h), true);
-        (self.kind, self.ready, self.again) = (if what == "signin" { 2 } else { PROMPT }, what != "again", what == "again");
+        (self.kind, self.ready, self.again) = (if what == "signin" { 2 } else { PROMPT }, !matches!(what, "again" | "waiting"), what == "again");
+        self.prompt_top = prompt_top(&rgb, w, h);
         if what == "signin" {
             self.password.add("abcdefghij");
         }
@@ -860,6 +955,51 @@ impl Drop for Locked<'_> {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Windows centres its dialog. Look for the first flat strip across the
+/// middle with a distinct upper edge. If uncertain, leave the whole mark clear.
+fn prompt_top(rgb: &[u8], w: u32, h: u32) -> f32 {
+    let w = w as usize;
+    let pixel = |x: usize, y: usize| &rgb[(y * w + x) * 3..][..3];
+    let near = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 10);
+    for y in 4..h as usize / 2 {
+        let color = pixel(w / 2, y);
+        if (0..=8).all(|i| {
+            let x = w / 2 + i * w / 64 - w / 16;
+            near(color, pixel(x, y)) && !near(color, pixel(x, y - 4))
+        }) {
+            // A window in the dimmed desktop can have such an edge too.
+            let edge = |left| {
+                (w / 16..w / 2).find(|&d| !near(color, pixel(if left { w / 2 - d } else { w / 2 + d }, y)))
+            };
+            if let (Some(left), Some(right)) = (edge(true), edge(false))
+                && left.abs_diff(right) <= w / 50
+            {
+                return (y - 4) as f32;
+            }
+        }
+    }
+    0.
+}
+
+fn prompt_inset(w: f32, h: f32, pw: f32, ph: f32, top: f32) -> f32 {
+    let gap = h / 2. - (ph / 2. - top) * (w / pw).min(h / ph);
+    if gap >= 72. { 0. } else { 72. }
+}
+
+#[test]
+fn the_mark_only_moves_a_picture_that_needs_room() {
+    // A second, off-centre window in the dimmed desktop above the title.
+    let mut rgb = vec![0; 128 * 80 * 3];
+    for y in 8..72 {
+        let (a, b, value) = if y < 20 { (4, 90, 80) } else { (40, 88, 40) };
+        rgb[(128 * y + a) * 3..(128 * y + b) * 3].fill(value);
+    }
+    assert_eq!(prompt_top(&rgb, 128, 80), 16.);
+    assert_eq!(prompt_inset(1280., 800., 1280., 800., 190.), 0.);
+    assert_eq!(prompt_inset(640., 240., 1280., 800., 190.), 72.);
+    assert_eq!(prompt_inset(400., 800., 1280., 800., 0.), 0.);
 }
 
 fn notice_words(name: &str, is: u32, allowed: bool) -> (String, Option<&'static str>) {

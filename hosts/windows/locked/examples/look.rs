@@ -1,8 +1,13 @@
 //! A viewer for tests of the service, without a security chip: its second key is
 //! an ordinary one in a file. So it is for test machines only.
 //!
+//!     look page HOST FILE FOLDER [MS ACTION ...]   exercise the viewer core on one VM prompt
 //!     look join HOST FILE          shows a code, then keeps keys and PC in FILE
 //!     look HOST FILE FOLDER [ASK...]   writes each whole picture to FOLDER, says what comes
+//!
+//! Page actions: click X Y, twice X Y, turn X Y, type (four dummy letters), gone.
+//! queued-twice simulates a second click queued before pending socket events.
+//! Example after FOLDER: 500 click 538 547 100 twice 538 547 3000 gone
 //!
 //! ASK, in order: yes, no, wait SECONDS, screen (waits for one), gone (until it has
 //! gone), text WORDS, enter WORDS (and Enter), key NAME, click X Y, late (a Yes for
@@ -217,9 +222,106 @@ fn look(host: &str, file: &str, folder: &Path, asks: &[&str]) -> Done {
     }
     Ok(())
 }
+// VM tests only. Like the apps, acknowledge complete pictures, and let View
+// decide which input goes out. Delays are relative to the first picture or
+// the preceding action. A trailing delay keeps saving pictures for inspection.
+fn page(host: &str, file: &str, folder: &Path, args: &[&str]) -> Done {
+    use laminar_locked::view::{Act, Show, View};
+    fs::create_dir_all(folder)?;
+    let kept = fs::read(file)?;
+    let key = Key::load(&kept[..64]).map_err(|_| "keys")?;
+    let mut wire = Wire::to(host, PORT)?;
+    let (mut view, first) = View::new(&key, &kept[96..128].try_into()?, 0).map_err(|_| "view")?;
+    let start = Instant::now();
+    let ms = || start.elapsed().as_millis() as u64;
+    wire.send(&first)?;
+    let mut actions = args.iter().copied();
+    let mut next = actions.next().unwrap_or("5000").parse::<u64>()?;
+    let mut shown: Option<u64> = None;
+    let mut gone = false;
+    let mut part = 0;
+    loop {
+        let now = ms();
+        if now > 30000 {
+            return Err("page timeout".into());
+        }
+        if let Some(at) = shown {
+            if now >= at + next {
+                let Some(action) = actions.next() else { return Ok(()) };
+                let act = match action {
+                    "click" | "twice" | "queued-twice" => Act::Click {
+                        x: actions.next().ok_or("x")?.parse()?,
+                        y: actions.next().ok_or("y")?.parse()?,
+                        right: false,
+                        twice: action != "click",
+                    },
+                    // A wheel step places the pointer without a button press.
+                    "turn" => Act::Turn {
+                        x: actions.next().ok_or("x")?.parse()?,
+                        y: actions.next().ok_or("y")?.parse()?,
+                        steps: 1,
+                    },
+                    "type" => Act::Type(Text("abcd".into()), false),
+                    "gone" if gone => return Ok(()),
+                    "gone" => return Err("still up".into()),
+                    _ => return Err("expected click, twice, turn, type or gone".into()),
+                };
+                let record = view.act(act.clone(), now).map_err(|_| "act")?;
+                println!("{now} +{} {act:?} sent={}", now - at, record.is_some());
+                if let Some(record) = record {
+                    wire.send(&record)?;
+                }
+                next = now - at + actions.next().unwrap_or("5000").parse::<u64>()?;
+                continue;
+            }
+            if actions.clone().next() == Some("queued-twice") {
+                std::thread::sleep(Duration::from_millis(at + next - now));
+                continue;
+            }
+            if gone && actions.clone().next() == Some("gone") {
+                return Ok(());
+            }
+        }
+        if let Some(record) = view.tick(now).map_err(|_| "tick")? {
+            wire.send(&record)?;
+        }
+        let wait = shown.map_or(500, |at| (at + next - now).min(500));
+        let Some(record) = wire.next(Duration::from_millis(wait))? else { continue };
+        let now = ms();
+        let (reply, show) = view.hear(&record, now).map_err(|_| "hear")?;
+        if let Some(record) = reply {
+            wire.send(&record)?;
+        }
+        match show {
+            Some(Show::Agree(bytes)) => wire.send(&view.agreed(sign(&chip(&kept), &bytes), now).map_err(|_| "agree")?)?,
+            Some(Show::Part { picture, x, y, last, jpeg }) => {
+                fs::write(folder.join(format!("{picture:04}-{part:03}-{x}-{y}.jpg")), jpeg)?;
+                part += 1;
+                if last {
+                    let now = ms();
+                    shown.get_or_insert(now);
+                    println!("{now} shown {picture}");
+                    wire.send(&view.shown(picture, now).map_err(|_| "shown")?.ok_or("old")?)?;
+                    part = 0;
+                }
+            }
+            Some(event) => {
+                println!("{now} {event:?}");
+                match event {
+                    Show::Gone => gone = true,
+                    Show::Begin { kind: say::Kind::Prompt, .. } => gone = false,
+                    Show::Begin { .. } | Show::Busy => return Err("unexpected screen".into()),
+                    _ => {}
+                }
+            }
+            None => {}
+        }
+    }
+}
 fn main() -> Done {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match &args.iter().map(|s| &**s).collect::<Vec<_>>()[..] {
+        ["page", host, file, folder, args @ ..] => page(host, file, Path::new(folder), args),
         ["join", host, file] => join(host, file),
         [host, file, folder, asks @ ..] => look(host, file, Path::new(folder), asks),
         _ => Err("look join HOST FILE | look HOST FILE FOLDER [ASK...]".into()),
