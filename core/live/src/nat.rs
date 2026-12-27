@@ -164,6 +164,20 @@ pub(crate) fn lost(local: Option<SocketAddr>, other: SocketAddr) -> bool {
     is_cut(other.port()) || local.is_some_and(|l| is_cut(l.port()))
 }
 
+#[test]
+fn a_port_from_an_outage_works_for_the_next_test() -> Result<()> {
+    let group = 990_001;
+    GROUP.set(Some(group));
+    let old = UdpSocket::bind("127.0.0.1:0")?;
+    let port = old.local_addr()?.port();
+    cut(group, true);
+    assert!(is_cut(port));
+    drop(old);
+    assert!(!is_cut(port));
+    cut(group, false);
+    Ok(())
+}
+
 #[path = "../../../tests/conform/linux.rs"]
 mod conform;
 
@@ -177,6 +191,14 @@ impl Deref for UdpSocket {
     type Target = Socket;
     fn deref(&self) -> &Socket {
         &self.inner
+    }
+}
+/// The system gives the port to another test soon, and that one isn't cut off.
+impl Drop for UdpSocket {
+    fn drop(&mut self) {
+        if let Ok(a) = self.inner.local_addr() {
+            leave(a.port());
+        }
     }
 }
 impl UdpSocket {
