@@ -40,15 +40,22 @@ class Foreground {
     }
     return value;
   }
-  static bool higher(DWORD id, std::string *name = nullptr) {
+  // Windows doesn't let us read a program of another account that runs as
+  // administrator, nor one of the system. But it refuses our messages to its
+  // windows, as it does our input. This one means nothing to any program.
+  static bool refuses(HWND w) {
+    static const UINT nothing = RegisterWindowMessageW(L"Laminar.Reachable");
+    return nothing && !PostMessageW(w, nothing, 0, 0) && GetLastError() == ERROR_ACCESS_DENIED;
+  }
+  static bool higher(HWND w, DWORD id, std::string *name = nullptr) {
     static const auto ours = level(GetCurrentProcess());
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
     auto other = level(process);
-    if (ours == MAXDWORD || other == MAXDWORD) {
+    bool unread = ours == MAXDWORD || other == MAXDWORD, high = unread ? refuses(w) : other > ours;
+    if (unread && !high) {
       static bool warned = false;
       if (!std::exchange(warned, true)) logged("Cannot read window integrity, assuming ordinary input\n");
     }
-    bool high = other != MAXDWORD && other > ours;
     if (high && name) {
       char path[1024];
       DWORD size = sizeof path;
@@ -81,7 +88,7 @@ public:
     if (window == w && pid == id) return !program.empty();
     window = w, pid = id;
     bool was = !program.empty();
-    if (id && higher(id, &program)) {
+    if (id && higher(w, id, &program)) {
       if (!was) logged("Input blocked by %s\n", program.c_str());
     } else if (was) {
       logged("Input available again after %s\n", program.c_str());
@@ -94,7 +101,7 @@ public:
     if (!device) device = create(PT_TOUCH, 1, POINTER_FEEDBACK_NONE);
     DWORD id = 0;
     auto root = GetAncestor(WindowFromPoint(p), GA_ROOT);
-    if (!device || !root || !GetWindowThreadProcessId(root, &id) || higher(id)) return false;
+    if (!device || !root || !GetWindowThreadProcessId(root, &id) || higher(root, id)) return false;
     POINTER_TYPE_INFO t{};
     t.type = PT_TOUCH;
     auto &finger = t.touchInfo.pointerInfo;

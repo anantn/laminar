@@ -66,7 +66,7 @@ static DWORD owner(HWND w, DWORD *id) {
 }
 static BOOL token(HANDLE h, void *data) {
   ++queries;
-  if (h == HANDLE(3)) return FALSE;
+  if (h == HANDLE(3) || h == HANDLE(4)) return FALSE; // 4 also refuses our messages
   static SID sid{};
   sid.SubAuthorityCount = 1;
   sid.SubAuthority[0] = h == HANDLE(2) ? 501 : 500;
@@ -97,6 +97,12 @@ static void *proc(const char *name) {
 #define OpenProcessToken(h, access, t) (*(t) = (h), TRUE)
 #define GetTokenInformation(h, kind, data, size, bytes) ((void)(bytes), ::token(h, data))
 #define CloseHandle(h) ((void)(h))
+static BOOL post(HWND w, UINT message) {
+  assert(message >= 0xC000);
+  SetLastError(w == HWND(4) ? ERROR_ACCESS_DENIED : ERROR_INVALID_WINDOW_HANDLE);
+  return w != HWND(4) && w != HWND(5);
+}
+#define PostMessageW(w, m, a, b) post(w, m)
 #define QueryFullProcessImageNameA(h, flags, path, n) ((void)(n), FALSE)
 static HMONITOR gameMonitor = nullptr;
 #define MonitorFromWindow(w, how) ((void)(w), gameMonitor)
@@ -248,6 +254,14 @@ int main() {
     prompt = false;
     assert(d.apply({1, 1, 0, 0, 0, 0, 0, 0}));
     assert(events.size() == 2 && events[0].ki.dwFlags & KEYEVENTF_KEYUP);
+    // An administrator of another account, or the system.
+    foreground = 4;
+    assert(DesktopInput::adminFront() && !send(4, 0, 0, 'w') && events.empty());
+    rootAt = 4;
+    int taps = touches;
+    assert(!send(2) && touches == taps);
+    rootAt = 1;
+    assert(send(2) && touches == taps + 2 && !DesktopInput::adminFront());
     foreground = 1;
     now = 0;
     fprintf(stderr, "Passed elevated foreground, prompt priority, held releases, local pointer and taps\n");
