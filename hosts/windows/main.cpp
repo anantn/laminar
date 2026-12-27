@@ -101,6 +101,14 @@ struct Serving {
   }
 };
 
+static void settleIcons() {
+  ccd::attempt([] {
+    auto worker = desktop_icons::watch(ccd::Journal::location());
+    if (worker.joinable())
+      worker.detach();
+  });
+}
+
 // Preserve teardown order even when capture or negotiation throws.
 struct PhoneSession {
   std::unique_ptr<ccd::Transaction> session;
@@ -119,7 +127,11 @@ struct PhoneSession {
         restored = session->restoreAgain();
     }
     shepherd.reset();
-    session.reset();
+    if (session) {
+      session.reset();
+      if (restored)
+        settleIcons();
+    }
     monitors::hold(false);
     if (!restored) {
       fprintf(stderr, "Topology recovery failed. Retaining journal and stopping host.\n");
@@ -464,6 +476,7 @@ int main(int argc, char **argv) try {
   if (!beside) {
     idleWait = true; // it can be stopped while it waits for another host
     ccd::recover();
+    settleIcons();
     idleWait = false;
     SpeakerMute::recover();
     DefaultInput::putBack();

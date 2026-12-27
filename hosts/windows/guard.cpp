@@ -28,26 +28,30 @@ int main(int argc, char **argv) try {
     window_placement::restoreCursor({std::stol(argv[2]), std::stol(argv[3])});
     return 0;
   }
-  ccd::Lock lock;
   ccd::Journal journal{ccd::Journal::location()};
-  if (!journal.exists())
-    return 0;
-  auto saved = journal.load();
-  ccd::attempt([&] { journal.beforeChange(); });
-  // Reactivate the physical paths before removing the last active phone.
-  // The watchdog is a fallback, not the common-case recovery timer.
-  ccd::attempt([&] { watch.restorePrimary(saved); });
-  for (int i = 0; i < 2; ++i) {
-    ccd::attempt([&] {
-      auto &slot = watch.slots[i];
-      if (slot.active) { // also one that is off
-        if (auto driver = virtual_display::Lease::open())
-          driver->remove(slot.guid);
+  {
+    ccd::Lock lock;
+    if (journal.exists()) {
+      auto saved = journal.load();
+      ccd::attempt([&] { journal.beforeChange(); });
+      // Reactivate the physical paths before removing the last active phone.
+      // The watchdog is a fallback, not the common-case recovery timer.
+      ccd::attempt([&] { watch.restorePrimary(saved); });
+      for (int i = 0; i < 2; ++i) {
+        ccd::attempt([&] {
+          auto &slot = watch.slots[i];
+          if (slot.active) { // also one that is off
+            if (auto driver = virtual_display::Lease::open())
+              driver->remove(slot.guid);
+          }
+        });
       }
-    });
+    }
+    ccd::System system;
+    ccd::restore(journal, system);
   }
-  ccd::System system;
-  ccd::restore(journal, system);
+  // A host starting now must be free to take the displays.
+  desktop_icons::settle(journal.file, desktop_icons::location(), desktop_icons::restored);
   return 0;
 } catch (...) {
   return 1; // Leave the journal for the next interactive startup.
