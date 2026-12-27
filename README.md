@@ -53,10 +53,10 @@ See more at [laminardesktop.org](https://laminardesktop.org).
 
 | Platform | Host | Viewer | Get it |
 |---|:---:|:---:|---|
-| Mac with Apple silicon, macOS 27 | ✓ | ✓ | [Download for Mac](https://github.com/anantn/laminar/releases/download/v0.13/Laminar-0.13.dmg) |
-| Windows 11 | ✓ | ✓ | [Download for Windows](https://github.com/anantn/laminar/releases/download/v0.13/Laminar-0.13-Setup.exe) |
-| Linux with X11 or Wayland | ✓ | ✓ | [Host (.deb)](https://github.com/anantn/laminar/releases/download/v0.13/laminar-host_0.13_amd64.deb) and [viewer (Flatpak)](https://laminardesktop.org/flatpak/Laminar.flatpakref) |
-| Arch and Omarchy | ✓ | ✓ | [Host](https://github.com/anantn/laminar/releases/download/v0.13/laminar-host-0.13-1-x86_64.pkg.tar.zst) and [viewer](https://github.com/anantn/laminar/releases/download/v0.13/laminar-viewer-0.13-1-x86_64.pkg.tar.zst) |
+| Mac with Apple silicon, macOS 26 or later | ✓ | ✓ | [Download for Mac](https://github.com/anantn/laminar/releases/download/v0.14/Laminar-0.14.dmg) |
+| Windows 11 | ✓ | ✓ | [Download for Windows](https://github.com/anantn/laminar/releases/download/v0.14/Laminar-0.14-Setup.exe) |
+| Linux with X11 or Wayland | ✓ | ✓ | [Host and viewer (.deb)](https://github.com/anantn/laminar/releases/download/v0.14/laminar-desktop_0.14_amd64.deb) or [viewer only (Flatpak)](https://laminardesktop.org/flatpak/Laminar.flatpakref) |
+| Arch and Omarchy | ✓ | ✓ | [Host and viewer](https://github.com/anantn/laminar/releases/download/v0.14/laminar-desktop-0.14-1-x86_64.pkg.tar.zst) |
 | Steam Deck | | ✓ | [Flatpak](https://laminardesktop.org/flatpak/Laminar.flatpakref), installed in Desktop Mode |
 | Android 11 or later | | ✓ | Open beta, anyone can join:<br>1. [Join the testers' group](https://groups.google.com/g/laminar-testers/about)<br>2. [Get the app from Google Play](https://play.google.com/apps/testing/com.dreambard.laminar) with the same Google account |
 | iPhone, iPad, Apple TV with iOS, iPadOS, or tvOS 27 | | ✓ | Open beta, anyone can join: [get it on TestFlight](https://testflight.apple.com/join/gZu9yyCe). For Apple TV, join on your iPhone or iPad first. Or [build it yourself](docs/build.md) |
@@ -69,15 +69,15 @@ See more at [laminardesktop.org](https://laminardesktop.org).
    - On Linux, use a terminal:
 
      ```sh
-     # Host, on Ubuntu 24.04, Debian 13, or later
-     sudo apt install ./laminar-host_*_amd64.deb
-     # Host on Arch and Omarchy. The viewer goes the same way
-     sudo pacman -U ./laminar-host-*-x86_64.pkg.tar.zst
-     # Viewer, also on a Steam Deck
+     # Host and viewer on Ubuntu 24.04, Debian 13, or later
+     sudo apt install ./laminar-desktop_*_amd64.deb
+     # Host and viewer on Arch and Omarchy. Answer y to replace the old packages
+     sudo pacman -U ./laminar-desktop-*-x86_64.pkg.tar.zst
+     # Viewer only, also on a Steam Deck
      flatpak install --user https://laminardesktop.org/flatpak/Laminar.flatpakref
      ```
 
-2. **Turn on sharing on the host.** Open Laminar and choose *This Mac* or *This PC*. macOS asks for a few permissions, and Laminar lists them on that page. On Linux, run `laminar` in a terminal instead.
+2. **Turn on sharing on the host.** Open Laminar and choose *This Mac* or *This PC*. macOS asks for a few permissions, and Laminar lists them on that page. On Linux, choose *Share this computer with Laminar* or run `laminar` in a terminal, and say yes.
 3. **Open Laminar on the viewer** and pick the host, or type its address. Type the pairing code shown by the viewer on the host machine.
 
 <p align="center">

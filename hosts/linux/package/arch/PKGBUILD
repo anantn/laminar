@@ -3,7 +3,7 @@
 pkgbase=laminar-stream-git
 pkgname=laminar-desktop-git
 pkgdesc="Use another computer or share this desktop with your own devices (X11 and Wayland)"
-pkgver=0.13.r0.g0000000
+pkgver=0.14.r0.g0000000
 pkgrel=1
 arch=(x86_64)
 url=https://github.com/anantn/laminar
