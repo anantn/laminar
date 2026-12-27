@@ -465,7 +465,7 @@ pub use unix::{peer, trusted};
 /// user's SID), refusing remote clients. The pipe is overlapped so a pending
 /// read never blocks a status write on the same handle.
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use super::*;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -506,32 +506,47 @@ mod win {
         Ok(format!("D:P(A;;GA;;;{})", user_sid()?))
     }
 
-    pub struct Pipe(pub HANDLE);
+    pub struct Pipe {
+        pub handle: HANDLE,
+        pub write_timeout: Duration,
+    }
     unsafe impl Send for Pipe {}
     unsafe impl Sync for Pipe {}
     impl Drop for Pipe {
         fn drop(&mut self) {
-            unsafe { CloseHandle(self.0) };
+            unsafe { CloseHandle(self.handle) };
         }
     }
     impl Pipe {
-        fn io(&self, read: bool, buf: *mut u8, len: usize) -> std::io::Result<usize> {
+        fn io(&self, read: bool, buf: *mut u8, len: usize, again: Option<&dyn Fn() -> bool>) -> std::io::Result<usize> {
             unsafe {
                 let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
                 let mut ov: OVERLAPPED = std::mem::zeroed();
                 ov.hEvent = event;
                 let mut n = 0;
                 let ok = if read {
-                    ReadFile(self.0, buf, len as u32, &mut n, &mut ov)
+                    ReadFile(self.handle, buf, len as u32, &mut n, &mut ov)
                 } else {
-                    WriteFile(self.0, buf, len as u32, &mut n, &mut ov)
+                    WriteFile(self.handle, buf, len as u32, &mut n, &mut ov)
                 };
                 let r = if ok != 0 || GetLastError() == ERROR_IO_PENDING {
-                    // A write waits only so long for the other end to read.
-                    if !read && WaitForSingleObject(event, SLOW.as_millis() as u32) != WAIT_OBJECT_0 {
-                        CancelIoEx(self.0, &ov);
+                    let wait = || WaitForSingleObject(event, self.write_timeout.as_millis() as u32);
+                    let mut status = if read { WAIT_OBJECT_0 } else { wait() };
+                    while status == WAIT_TIMEOUT && let Some(keep) = again {
+                        // The kernel still has pointers into this stack and the caller's buffer.
+                        if !std::panic::catch_unwind(std::panic::AssertUnwindSafe(keep)).unwrap_or(false) {
+                            break;
+                        }
+                        status = wait();
                     }
-                    if GetOverlappedResult(self.0, &ov, &mut n, 1) != 0 {
+                    if status != WAIT_OBJECT_0 {
+                        CancelIoEx(self.handle, &ov);
+                    }
+                    // Cancellation can race completion. Always reap the original write.
+                    let ok = GetOverlappedResult(self.handle, &ov, &mut n, 1);
+                    if status != WAIT_OBJECT_0 && again.is_some() {
+                        Err(std::io::ErrorKind::BrokenPipe.into())
+                    } else if ok != 0 {
                         Ok(n as usize)
                     } else {
                         Err(std::io::Error::last_os_error())
@@ -543,9 +558,9 @@ mod win {
                 r
             }
         }
-        pub fn write_all(&self, mut b: &[u8]) -> std::io::Result<()> {
+        pub fn write_all(&self, mut b: &[u8], again: Option<&dyn Fn() -> bool>) -> std::io::Result<()> {
             while !b.is_empty() {
-                let n = self.io(false, b.as_ptr() as *mut u8, b.len())?;
+                let n = self.io(false, b.as_ptr() as *mut u8, b.len(), again)?;
                 if n == 0 {
                     return Err(std::io::ErrorKind::BrokenPipe.into());
                 }
@@ -556,15 +571,15 @@ mod win {
     }
     impl App for Pipe {
         fn send(&self, b: &[u8]) -> std::io::Result<()> {
-            self.write_all(b)
+            self.write_all(b, None)
         }
         fn hang_up(&self) {
-            unsafe { DisconnectNamedPipe(self.0) };
+            unsafe { DisconnectNamedPipe(self.handle) };
         }
     }
     impl std::io::Read for &Pipe {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            match self.io(true, buf.as_mut_ptr(), buf.len()) {
+            match self.io(true, buf.as_mut_ptr(), buf.len(), None) {
                 Err(e) if e.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(0),
                 r => r,
             }
@@ -582,20 +597,20 @@ mod win {
             }
             bail!("CreateNamedPipeW: {e}");
         }
-        Ok(Pipe(h))
+        Ok(Pipe { handle: h, write_timeout: SLOW })
     }
 
-    fn connect(p: &Pipe) -> bool {
+    pub(crate) fn connect(p: &Pipe) -> bool {
         unsafe {
             let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
             let mut ov: OVERLAPPED = std::mem::zeroed();
             ov.hEvent = event;
-            let ok = ConnectNamedPipe(p.0, &mut ov) != 0
+            let ok = ConnectNamedPipe(p.handle, &mut ov) != 0
                 || match GetLastError() {
                     ERROR_PIPE_CONNECTED => true,
                     ERROR_IO_PENDING => {
                         let mut n = 0;
-                        GetOverlappedResult(p.0, &ov, &mut n, 1) != 0
+                        GetOverlappedResult(p.handle, &ov, &mut n, 1) != 0
                     }
                     _ => false,
                 };
@@ -605,6 +620,11 @@ mod win {
     }
 
     struct Sd(PSECURITY_DESCRIPTOR);
+    impl Drop for Sd {
+        fn drop(&mut self) {
+            unsafe { LocalFree(self.0) };
+        }
+    }
     unsafe impl Send for Sd {}
     impl Sd {
         fn attributes(&self) -> SECURITY_ATTRIBUTES {
@@ -622,8 +642,13 @@ mod win {
         name: PathBuf,
     }
 
-    impl Server {
-        pub fn open(path: &Path, on_command: impl Fn(Command) + Send + Sync + 'static) -> Result<Self> {
+    pub(crate) struct Listener {
+        name: Vec<u16>,
+        sd: Sd,
+        first: Option<Pipe>,
+    }
+    impl Listener {
+        pub(crate) fn bind(path: &Path) -> Result<Self> {
             let name = wide(path.as_os_str());
             let mut sd = std::ptr::null_mut();
             let text = wide(OsStr::new(&sddl()?));
@@ -640,23 +665,29 @@ mod win {
                 std::io::Error::last_os_error()
             );
             let sd = Sd(sd);
-            let mut next = Some(create(&name, &sd.attributes(), true)?);
+            let first = Some(create(&name, &sd.attributes(), true)?);
+            Ok(Self { name, sd, first })
+        }
+        pub(crate) fn next(&mut self) -> Result<Pipe> {
+            self.first.take().map_or_else(|| create(&self.name, &self.sd.attributes(), false), Ok)
+        }
+    }
+
+    impl Server {
+        pub fn open(path: &Path, on_command: impl Fn(Command) + Send + Sync + 'static) -> Result<Self> {
+            let mut listener = Listener::bind(path)?;
             let board = Board::new();
             let stop = Arc::new(AtomicBool::new(false));
             let on_command = Arc::new(on_command);
             let (b2, s2) = (board.clone(), stop.clone());
             std::thread::Builder::new().name("share".into()).spawn(move || {
-                let sd = sd;
                 loop {
-                    let pipe = match next.take() {
-                        Some(p) => p,
-                        None => match create(&name, &sd.attributes(), false) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                eprintln!("share: {e:#}");
-                                break;
-                            }
-                        },
+                    let pipe = match listener.next() {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("share: {e:#}");
+                            break;
+                        }
                     };
                     let ok = connect(&pipe);
                     if s2.load(Ordering::SeqCst) {
@@ -667,7 +698,6 @@ mod win {
                     }
                     b2.attend(pipe, on_command.clone());
                 }
-                unsafe { LocalFree(sd.0) };
             })?;
             Ok(Self { board, stop, name: path.into() })
         }

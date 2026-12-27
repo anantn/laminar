@@ -125,3 +125,117 @@ fn programs_copy_and_paste() {
     until("nothing left after the session", &|| types().is_empty());
     unsafe { let _: () = msg_send![&board, releaseGlobally]; }
 }
+
+/// The promise that look_window gives a second window, without a pasteboard.
+fn pass(from: &Clip, t: Theirs, to: &Clip) {
+    let p = Pasted {
+        clip: from.clone(),
+        theirs: t,
+        image: Arc::new(Mutex::new(Coming::Unasked)),
+        files: Mutex::new(Coming::Unasked),
+    };
+    let relay = p.relay();
+    Clip::offer_locked(to.state(), Copied::default(), false, None, Some(relay));
+}
+
+#[test]
+fn two_windows_paste_from_each_other_and_neither_keeps_the_other_alive() {
+    let (a, b) = (pair(true, calm).ready(), pair(true, calm).ready());
+    let (one, two) = (noise(1_250_000), noise(1_500_000));
+    a.host.copied(Copied { image: Some(one.clone()), ..Default::default() });
+    b.host.copied(Copied { image: Some(two.clone()), ..Default::default() });
+    let (x, y) = (theirs(&a.viewer), theirs(&b.viewer));
+    pass(&a.viewer, x, &b.viewer);
+    pass(&b.viewer, y, &a.viewer);
+    let (x, y) = (theirs(&a.host), theirs(&b.host));
+    thread::scope(|s| {
+        s.spawn(|| assert!(a.host.image(&x).unwrap() == two));
+        s.spawn(|| assert!(b.host.image(&y).unwrap() == one));
+    });
+    let weak = Arc::downgrade(&a.viewer.0);
+    a.end();
+    assert!(weak.upgrade().is_none());
+    let start = Instant::now();
+    assert_eq!(b.host.image(&y).unwrap_err().to_string(), super::super::ENDED);
+    assert!(start.elapsed() < SHORT);
+    b.end();
+}
+
+#[test]
+fn ending_either_half_of_a_paste_between_windows_stops_the_other() {
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = from.path().join("long");
+    std::fs::File::create(&file).unwrap().set_len(30_000_000).unwrap();
+    let (a, b) = (pair(true, calm).ready(), pair(true, calm).ready());
+    a.host.copied(copied(vec![file]));
+    pass(&a.viewer, theirs(&a.viewer), &b.viewer);
+    let t = theirs(&b.host);
+    for how in 0..4 {
+        let mut stopped = false;
+        let got = b.host.save(&t, to.path(), |done, _| {
+            if done > 500_000 && !stopped {
+                stopped = true;
+                assert!(a.host.progress().unwrap().done < 15_000_000);
+                match how {
+                    0 => return false, // the reader is dropped
+                    1 => b.viewer.cancel(),
+                    2 => a.viewer.cancel(),
+                    _ => a.stop.store(true, Ordering::SeqCst),
+                }
+            }
+            true
+        });
+        assert!(stopped && got.is_err());
+        assert!(std::fs::read_dir(to.path()).unwrap().next().is_none());
+        let begun = Instant::now();
+        while a.host.progress().is_some() || a.viewer.progress().is_some() || b.viewer.progress().is_some() {
+            assert!(begun.elapsed() < LONG);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    a.end();
+    let start = Instant::now();
+    assert!(b.host.save(&t, to.path(), |_, _| true).is_err());
+    assert!(start.elapsed() < SHORT);
+    b.end();
+}
+
+#[test]
+fn dropping_a_paste_stops_even_a_source_that_has_sent_nothing() {
+    use crate::clip::{OFFER, PART, STOP, WANT, What, message};
+    let (x, y, b) = (Clip::default(), Clip::default(), Clip::default());
+    x.open(1, true, false);
+    y.open(1, true, false);
+    b.open(1, true, true);
+    let pump = || {
+        while let Some(m) = b.message(PART).unwrap() {
+            y.handle(1, &m).unwrap();
+        }
+    };
+    let read = |clip: &Clip| {
+        let start = Instant::now();
+        loop {
+            if let Some(m) = clip.message(PART).unwrap() {
+                break m;
+            }
+            assert!(start.elapsed() < SHORT);
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    for what in [What::List, What::Files, What::Image] {
+        let offer: &[u8] = if what == What::Image { br#"{"image":8}"# } else { br#"{"count":1,"files":["f"]}"# };
+        x.handle(1, &message(OFFER, 1, offer)).unwrap();
+        pass(&x, theirs(&x), &y);
+        b.handle(1, &read(&y)).unwrap();
+        let t = theirs(&b);
+        let get = b.get(&t, what, 0, u64::MAX, 0).unwrap();
+        pump();
+        let want = read(&x);
+        assert_eq!(want[0], WANT);
+        drop(get);
+        pump();
+        assert_eq!(read(&x), message(STOP, u32::from_le_bytes(want[1..5].try_into().unwrap()), &[]));
+        assert!(x.state().getting.is_empty());
+        assert!(y.message(PART).unwrap().is_none());
+    }
+}

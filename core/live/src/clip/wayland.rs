@@ -3,7 +3,7 @@
 //! beside SDL, with a queue of its own, while the window has the keyboard.
 mod portal;
 use super::{
-    Clip, Copied, IMAGE_LIMIT, News, Theirs,
+    between, Clip, Copied, IMAGE_LIMIT, News, Theirs,
     x11::{PATIENCE, gnome, paths, place, uris},
 };
 use anyhow::{Context, Result, ensure};
@@ -101,7 +101,7 @@ impl Offer {
 enum Job {
     News(News),
     Read(u64, Option<u32>, &'static str, mpsc::Sender<OwnedFd>),
-    Copied(u64, Option<u32>, Copied, u64),
+    Copied(u64, Option<u32>, (Copied, Vec<u8>), u64),
     Done(u32, bool),
 }
 #[derive(Clone)]
@@ -187,16 +187,16 @@ impl Share {
             })
             .unwrap_or_default();
             let mut h = DefaultHasher::new();
-            (&c.text, &c.image, &c.files).hash(&mut h);
+            (&c.0.text, &c.0.image, &c.0.files, &c.1).hash(&mut h);
             post.post(Job::Copied(change, session, c, h.finish()));
         });
     }
-    fn copied(&mut self, change: u64, session: Option<u32>, c: Copied, hash: u64) -> bool {
+    fn copied(&mut self, change: u64, session: Option<u32>, c: (Copied, Vec<u8>), hash: u64) -> bool {
         // A window also hears the same offer whenever the keyboard comes back.
         if self.change != change || !self.host && self.last.replace(hash) == Some(hash) {
             return false;
         }
-        self.clip.offer_in(c, false, None, session);
+        self.clip.local(c, session);
         true
     }
     fn give(&mut self, t: Theirs) -> Arc<Given> {
@@ -204,6 +204,7 @@ impl Share {
         self.last = None;
         let g = Arc::new(Given {
             clip: self.clip.clone(),
+            promise: between::publish(&self.clip, &t),
             theirs: t,
             image: Mutex::default(),
             files: Mutex::default(),
@@ -231,7 +232,7 @@ impl Share {
     }
 }
 
-fn read_all(kinds: &[String], mut request: impl FnMut(&'static str) -> Result<OwnedFd>) -> Result<Copied> {
+fn read_all(kinds: &[String], mut request: impl FnMut(&'static str) -> Result<OwnedFd>) -> Result<(Copied, Vec<u8>)> {
     let has = |k: &str| kinds.iter().any(|t| t == k);
     let mut read = |kind, most| -> Result<Vec<u8>> {
         let mut from = File::from(request(kind)?);
@@ -247,13 +248,17 @@ fn read_all(kinds: &[String], mut request: impl FnMut(&'static str) -> Result<Ow
         }
     };
     let mut c = Copied::default();
+    if has(between::FORMAT) {
+        ensure!(has(SECRET) && read(SECRET, 64)? == b"secret", "unmarked promise");
+        return Ok((c, read(between::FORMAT, between::MOST)?));
+    }
     if has(SECRET) && super::secret(&read(SECRET, 64)?) {
-        return Ok(c);
+        return Ok((c, vec![]));
     }
     if has(URIS) || has(GNOME) {
         c.files = paths(&read(if has(URIS) { URIS } else { GNOME }, super::TEXT_LIMIT)?);
         if !c.files.is_empty() {
-            return Ok(c);
+            return Ok((c, vec![]));
         }
     }
     if has(PNG) {
@@ -262,7 +267,7 @@ fn read_all(kinds: &[String], mut request: impl FnMut(&'static str) -> Result<Ow
     if let Some(kind) = TEXT.into_iter().find(|k| has(k)) {
         c.text = read(kind, super::TEXT_LIMIT).ok().and_then(|t| String::from_utf8(t).ok());
     }
-    Ok(c)
+    Ok((c, vec![]))
 }
 fn wait(file: &File, events: i16) -> Result<()> {
     let mut fd = libc::pollfd { fd: file.as_raw_fd(), events, revents: 0 };
@@ -277,6 +282,7 @@ fn wait(file: &File, events: i16) -> Result<()> {
 
 /// The same promise to a file manager, a clipboard history and the paste keys.
 struct Given {
+    promise: Option<Arc<between::Published>>,
     clip: Clip,
     theirs: Theirs,
     image: Mutex<Option<Arc<[u8]>>>,
@@ -297,6 +303,9 @@ impl Given {
         }
         if t.image.is_some() || t.count > 0 {
             kinds.push(SECRET);
+        }
+        if self.promise.is_some() {
+            kinds.push(between::FORMAT);
         }
         kinds
     }
@@ -319,6 +328,7 @@ impl Given {
                 })?;
                 if kind == GNOME { gnome(&list).into() } else { list }
             }
+            between::FORMAT => self.promise.as_ref().context("no promise")?.bytes.as_slice().into(),
             SECRET => b"secret".as_slice().into(),
             k if TEXT.contains(&k) => t.text.as_ref().context("no text")?.as_bytes().into(),
             _ => Arc::default(),
@@ -623,7 +633,7 @@ mod tests {
     #[test]
     fn no_contents_before_a_readable_password_mark() {
         for mark in [None, Some(&b""[..]), Some(b"secret")] {
-            let c = read_all(&[PNG.into(), TEXT[0].into(), SECRET.into()], |kind| {
+            let (c, _) = read_all(&[PNG.into(), TEXT[0].into(), SECRET.into()], |kind| {
                 assert_eq!(kind, SECRET);
                 let (from, mut to) = std::io::pipe()?;
                 to.write_all(mark.context("refused")?)?;
@@ -656,7 +666,7 @@ mod tests {
         let Ok(Job::Copied(id, session, c, hash)) = share.jobs.recv_timeout(PATIENCE / 2) else {
             panic!("still waiting")
         };
-        assert_eq!(c.text.as_deref(), Some("later"));
+        assert_eq!(c.0.text.as_deref(), Some("later"));
         clip.open(1, false, true);
         clip.open(2, true, true);
         share.copied(id, session, c, hash);

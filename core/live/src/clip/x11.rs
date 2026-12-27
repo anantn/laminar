@@ -1,7 +1,7 @@
 //! The clipboard of an X11 display, for the Linux host and viewer. It has a
 //! connection, a hidden window and threads of its own: a program that is slow
 //! to give its clipboard never holds up a picture.
-use super::{Clip, Copied, IMAGE_LIMIT, News, Theirs};
+use super::{between, Clip, Copied, IMAGE_LIMIT, News, Theirs};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::VecDeque,
@@ -31,6 +31,7 @@ x11rb::atom_manager! {
         // KDE's mark for passwords, which other password managers set too.
         // Its clipboard history leaves such a copy alone.
         SECRET: b"x-kde-passwordManagerHint",
+        COPY: b"application/x-laminar-copy",
         LAMINAR_CLIPBOARD, LAMINAR_NEWS,
     }
 }
@@ -49,6 +50,7 @@ enum Coming {
     Failed,
 }
 struct Theirs1 {
+    promise: Option<Arc<between::Published>>,
     theirs: Theirs,
     image: Option<Shared<Coming>>,
     files: Option<Shared<Coming>>,
@@ -165,12 +167,12 @@ impl Board {
         let copied = match self.read_all() {
             Ok(c) => c,
             Err(e) if e.is::<x11rb::errors::ConnectionError>() => return Err(e),
-            Err(_) => Copied::default(), // it closed, or never answered
+            Err(_) => Default::default(), // it closed, or never answered
         };
-        self.clip.copied(copied);
+        self.clip.local(copied, None);
         Ok(())
     }
-    fn read_all(&mut self) -> Result<Copied> {
+    fn read_all(&mut self) -> Result<(Copied, Vec<u8>)> {
         let targets: Vec<Atom> = self
             .read(self.a.TARGETS, 1 << 16)?
             .chunks_exact(4)
@@ -178,13 +180,17 @@ impl Board {
             .collect();
         let has = |t: Atom| targets.contains(&t);
         let mut c = Copied::default();
+        if has(self.a.COPY) {
+            ensure!(has(self.a.SECRET) && self.read(self.a.SECRET, 64)? == b"secret", "unmarked promise");
+            return Ok((c, self.read(self.a.COPY, between::MOST)?));
+        }
         if has(self.a.SECRET) && super::secret(&self.read(self.a.SECRET, 64)?) {
-            return Ok(c);
+            return Ok((c, vec![]));
         }
         if has(self.a.URIS) {
             c.files = paths(&self.read(self.a.URIS, super::TEXT_LIMIT)?);
             if !c.files.is_empty() {
-                return Ok(c);
+                return Ok((c, vec![]));
             }
         }
         if has(self.a.PNG) {
@@ -193,7 +199,7 @@ impl Board {
         if let Some(kind) = [self.a.UTF8_STRING, self.a.PLAIN].into_iter().find(|t| has(*t)) {
             c.text = self.read(kind, super::TEXT_LIMIT).ok().and_then(|t| String::from_utf8(t).ok());
         }
-        Ok(c)
+        Ok((c, vec![]))
     }
     fn read(&mut self, kind: Atom, most: usize) -> Result<Vec<u8>> {
         let (window, property) = (self.window, self.a.LAMINAR_CLIPBOARD);
@@ -249,7 +255,8 @@ impl Board {
                 News::Copied(theirs) => {
                     self.own(self.window)?;
                     self.clip.given(&theirs);
-                    self.have = Some(Theirs1 { theirs, image: None, files: None });
+                    let promise = between::publish(&self.clip, &theirs);
+                    self.have = Some(Theirs1 { promise, theirs, image: None, files: None });
                 }
                 News::Wanted(theirs) => {
                     let same = self.have.as_ref().is_some_and(|h| h.theirs.id == theirs.id);
@@ -260,7 +267,7 @@ impl Board {
                 }
                 // Text is here already, so it can stay.
                 News::Gone => match &mut self.have {
-                    Some(h) if h.theirs.text.is_some() => (h.theirs.image, h.theirs.count) = (None, 0),
+                    Some(h) if h.theirs.text.is_some() => (h.theirs.image, h.theirs.count, h.promise) = (None, 0, None),
                     Some(_) => {
                         self.have = None;
                         self.own(NONE)?;
@@ -297,8 +304,15 @@ impl Board {
             if image || files {
                 all.push(a.SECRET);
             }
+            if have.promise.is_some() {
+                all.push(a.COPY);
+            }
             let bytes = all.iter().flat_map(|t| t.to_ne_bytes()).collect();
             return self.answer(e, Some((AtomEnum::ATOM.into(), bytes)));
+        }
+        if e.target == a.COPY && let Some(p) = &have.promise {
+            let bytes = p.bytes.clone();
+            return self.answer(e, Some((a.COPY, bytes)));
         }
         if e.target == a.SECRET && (image || files) {
             // So that a clipboard history doesn't fetch what nobody pasted,
