@@ -44,6 +44,7 @@
  {"text": "Already set up", "apps": ["apple", "windows-app"]},
  {"text": "Also show in another window", "apps": ["apple", "panel", "web"]},
  {"text": "Alt", "apps": ["android", "apple", "core", "web"]},
+ {"text": "Alt+Tab goes to {name}. Press Ctrl twice first to switch apps on this computer.", "apps": ["desktop"]},
  {"text": "An app on {name} is using your microphone", "apps": ["apple", "desktop"]},
  {"text": "An update waits", "apps": ["windows-app"]},
  {"text": "Another device is answering", "apps": ["android", "apple", "desktop"]},

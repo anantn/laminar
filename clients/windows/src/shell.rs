@@ -73,6 +73,9 @@ pub struct Settings {
     /// The menu was opened here once: the start of a session no longer says how.
     #[serde(default)]
     pub menu_opened: bool,
+    /// The hint about switching apps on this computer has been shown once.
+    #[serde(default)]
+    pub alt_tab_explained: bool,
 }
 
 /// The menu was opened: from now on the start of a session doesn't say how.

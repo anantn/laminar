@@ -1019,11 +1019,12 @@ fn run() -> Result<()> {
         // so each size matches the app's, small hinted frames included.
         sdl3::hint::set("SDL_WINDOWS_INTRESOURCE_ICON", "1");
         sdl3::hint::set("SDL_WINDOWS_INTRESOURCE_ICON_SMALL", "1");
-        sdl3::hint::set("SDL_ALLOW_ALT_TAB_WHILE_GRABBED", "0");
         sdl3::hint::set("SDL_MOUSE_RELATIVE_SYSTEM_SCALE", "0");
         // The click that focuses the window also reaches the host.
         sdl3::hint::set("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
     }
+    // Otherwise SDL minimizes a full-screen window even with the keyboard grabbed.
+    sdl3::hint::set("SDL_ALLOW_ALT_TAB_WHILE_GRABBED", "0");
     // Linux: OpenGL on EGL, so the movie plane can import VAAPI surfaces
     // (dma-bufs) without copying them through the CPU.
     #[cfg(not(any(windows, target_vendor = "apple")))]

@@ -26,7 +26,7 @@ pub enum Action {
     Choose(u8, u32),
     /// These keys pressed together on the computer.
     Shortcut(Vec<u16>),
-    /// This finger was no pull from the edge: it is the picture's, from its start.
+    /// A finger or a shortcut that belongs to the picture, from its start.
     GiveBack(Vec<Event>),
 }
 
@@ -307,6 +307,9 @@ impl Hud {
     pub fn open(&self) -> bool {
         self.more || self.ring.shown()
     }
+    pub fn grab_keys(&self) -> bool {
+        !self.open() || self.edit.as_ref().is_some_and(|e| e.recording.is_some())
+    }
     pub fn over(&self, p: (f32, f32), width: f32) -> bool {
         self.stop.is_some_and(|r| super::cursor::inside(r, p))
             || self.mic == Some(true) && super::cursor::inside(mic_dot(width), p)
@@ -483,11 +486,27 @@ impl Hud {
     pub fn event(&mut self, e: &Event, k: f32, w: f32, h: f32) -> Action {
         let now = self.t_now;
         match e {
+            Event::Window { win_event: sdl3::event::WindowEvent::FocusLost, .. } if !(super::deck() && self.pad) => {
+                self.close();
+                Action::None // Input still has to release the keys.
+            }
             Event::FingerDown { .. } | Event::FingerMotion { .. } | Event::FingerUp { .. } | Event::FingerCanceled { .. } => {
                 self.finger(e, w, h)
             }
-            Event::KeyDown { keycode: Some(key), scancode, keymod, repeat, .. } if self.open() => {
-                self.key(*key, *scancode, *keymod, *repeat)
+            Event::KeyDown { keycode, scancode, keymod, repeat, .. } if self.open() => {
+                use super::input::{MenuKey, menu_key, with_modifiers};
+                match if self.grab_keys() { MenuKey::Menu } else { menu_key(e) } {
+                    MenuKey::Desktop => return Action::Consumed,
+                    MenuKey::Menu => {
+                        let action = keycode.map_or(Action::Consumed, |key| self.key(key, *scancode, *keymod, *repeat));
+                        if !matches!(action, Action::None) {
+                            return action;
+                        }
+                    }
+                    MenuKey::Host => {}
+                }
+                self.close();
+                Action::GiveBack(with_modifiers(e))
             }
             Event::KeyUp { scancode: Some(s), .. } if self.recording().is_some() => {
                 let usage = *s as i32 as u16;
@@ -626,6 +645,10 @@ impl Hud {
                 }
                 self.choose_row(self.focus())
             }
+            Key::F | Key::Q | Key::S | Key::R | Key::D => Action::Command(key),
+            Key::M if self.host.0 => Action::Command(key),
+            #[cfg(windows)]
+            Key::V => Action::Command(key),
             _ => Action::None,
         }
     }
@@ -1602,12 +1625,206 @@ pub fn busy(cause: &str) -> bool {
 #[cfg(test)]
 mod busy_tests {
     use super::{Action, Do, Key, STAYS};
+    use crate::input::{Input, Switch};
+    use sdl3::{event::{Event, WindowEvent}, keyboard::{Mod as M, Scancode as S}};
     fn hud() -> super::Hud {
         let mut hud = super::Hud::new();
         (hud.bar, hud.mic, hud.dictating, hud.host) = (Default::default(), Some(false), Some(false), (true, false));
         hud
     }
     const ROOM: (f32, f32) = (1280., 720.);
+    fn key(scan: S, keymod: M, down: bool) -> Event {
+        let keycode = Key::from_scancode(scan, keymod, true);
+        let (timestamp, window_id, which, raw, scancode, repeat) = (0, 1, 0, 0, Some(scan), false);
+        if down {
+            Event::KeyDown { timestamp, window_id, which, raw, keycode, scancode, keymod, repeat }
+        } else {
+            Event::KeyUp { timestamp, window_id, which, raw, keycode, scancode, keymod, repeat }
+        }
+    }
+    fn focus(win_event: WindowEvent) -> Event {
+        Event::Window { timestamp: 0, window_id: 1, win_event }
+    }
+    #[test]
+    fn the_desktops_keys_leave_the_ring_alone() {
+        let mut h = hud();
+        h.call(None, ROOM, false, 1.);
+        let lit = h.ring.lit;
+        for (scan, mods) in [
+            (S::LAlt, M::LALTMOD), (S::Tab, M::LALTMOD), (S::LShift, M::LALTMOD | M::LSHIFTMOD),
+            (S::Tab, M::LALTMOD | M::LSHIFTMOD), (S::Escape, M::LALTMOD), (S::Space, M::LALTMOD),
+            (S::LGui, M::LGUIMOD), (S::Q, M::LGUIMOD), (S::Up, M::LGUIMOD), (S::Return, M::LGUIMOD),
+        ] {
+            assert!(matches!(h.event(&key(scan, mods, true), 1., ROOM.0, ROOM.1), Action::Consumed));
+            assert!(h.round() && !h.grab_keys() && h.ring.lit == lit && !h.keyed);
+        }
+        assert!(matches!(h.event(&key(S::F, M::NOMOD, true), 1., ROOM.0, ROOM.1), Action::Command(Key::F)));
+        h.call(None, ROOM, false, 2.);
+        assert!(!h.open() && h.grab_keys());
+    }
+    #[test]
+    fn menu_letters_still_work_with_shift_or_ctrl() {
+        for mods in [M::LSHIFTMOD, M::LCTRLMOD] {
+            let mut h = hud();
+            h.call(None, ROOM, false, 1.);
+            for scan in [S::F, S::Q, S::S, S::R, S::D, S::M, S::V] {
+                let local = match scan {
+                    S::V => cfg!(windows),
+                    _ => true,
+                };
+                let action = h.event(&key(scan, mods, true), 1., ROOM.0, ROOM.1);
+                assert_eq!(matches!(action, Action::Command(_)), local);
+                if !h.open() {
+                    h.call(None, ROOM, false, 1.);
+                }
+            }
+        }
+    }
+    #[test]
+    fn shortcuts_leave_the_ring_and_more_whole() {
+        for more in [false, true] {
+            for (prefix, scan) in [
+                (vec![], S::T),
+                (vec![(S::LShift, M::LSHIFTMOD)], S::T),
+                (vec![(S::LShift, M::LSHIFTMOD)], S::H),
+                (vec![(S::RShift, M::RSHIFTMOD)], S::_1),
+                (vec![(S::LCtrl, M::LCTRLMOD)], S::C),
+                (vec![(S::LAlt, M::LALTMOD)], S::F),
+                (vec![(S::LAlt, M::LALTMOD)], S::F4),
+                (vec![(S::RAlt, M::RALTMOD)], S::Q),
+                (vec![(S::LCtrl, M::LCTRLMOD), (S::RAlt, M::RALTMOD)], S::Q),
+            ] {
+                let mut h = hud();
+                h.call(None, ROOM, false, 1.);
+                if more {
+                    h.open_more(None);
+                }
+                let mut input = Input::new();
+                input.physical = true;
+                let mut mods = M::NOMOD;
+                for &(s, bit) in &prefix {
+                    mods |= bit;
+                    assert!(matches!(h.event(&key(s, mods, true), 1., ROOM.0, ROOM.1), Action::Consumed));
+                    assert!(h.open() && !h.grab_keys());
+                }
+                let down = key(scan, mods, true);
+                let Action::GiveBack(mut events) = h.event(&down, 1., ROOM.0, ROOM.1) else { panic!() };
+                assert!(!h.open() && h.grab_keys());
+                events.push(key(scan, mods, false));
+                for &(s, bit) in prefix.iter().rev() {
+                    mods.remove(bit);
+                    events.push(key(s, mods, false));
+                }
+                let got: Vec<_> = events.into_iter().flat_map(|e| input.actions(Some(e), 1.)).map(|a| (a.kind, a.key)).collect();
+                let keys = prefix.iter().map(|p| p.0 as u16).chain([scan as u16]);
+                let want: Vec<_> = keys.clone().map(|k| (11, k)).chain(keys.rev().map(|k| (12, k))).collect();
+                assert_eq!(got, want);
+                assert!(input.release().is_empty());
+            }
+        }
+    }
+    #[test]
+    fn alt_gr_text_still_arrives_once() {
+        let mut h = hud();
+        h.call(None, ROOM, false, 1.);
+        let mut input = Input::new();
+        let mods = M::LCTRLMOD | M::RALTMOD;
+        let Action::GiveBack(mut events) = h.event(&key(S::Q, mods, true), 1., ROOM.0, ROOM.1) else { panic!() };
+        events.push(Event::TextInput { timestamp: 0, window_id: 1, text: "@".into() });
+        let typed: Vec<_> = events.into_iter().flat_map(|e| input.actions(Some(e), 1.)).map(|a| (a.kind, a.key)).collect();
+        assert_eq!(typed, [(4, b'@' as u16)]);
+    }
+    #[test]
+    fn leaving_closes_each_page_even_while_recording() {
+        for page in ["ring", "more", "bandwidth", "edit", "record"] {
+            let mut h = hud();
+            h.call(None, ROOM, false, 1.);
+            if page != "ring" {
+                h.open_more(Some(if page == "record" { "edit" } else { page }));
+            }
+            if page == "record" {
+                h.choose_row(h.editable().0.len());
+            }
+            assert!(h.open());
+            assert_eq!(h.grab_keys(), page == "record");
+            assert!(matches!(h.event(&focus(WindowEvent::FocusLost), 1., ROOM.0, ROOM.1), Action::None));
+            assert!(!h.open() && h.sub.is_none() && h.edit.is_none());
+        }
+    }
+    #[test]
+    fn recording_takes_alt_tab() {
+        let mut h = hud();
+        h.open_more(Some("edit"));
+        h.choose_row(h.editable().0.len());
+        for scan in [S::LAlt, S::Tab] {
+            assert!(h.grab_keys());
+            assert!(matches!(h.event(&key(scan, M::LALTMOD, true), 1., ROOM.0, ROOM.1), Action::Consumed));
+        }
+        assert_eq!(h.bar.shortcuts[0].keys, [226, 43]);
+        assert!(h.open() && !h.grab_keys());
+    }
+    #[test]
+    fn coming_back_held_keys_stay_here_until_up() {
+        let mut input = Input::new();
+        input.physical = true;
+        let mut switch = Switch::new();
+        let mut send = |mut e, now| {
+            if switch.keeps(&mut e, now, None) { vec![] } else { input.actions(e, 1.) }
+        };
+        let mut tab_repeat = key(S::Tab, M::NOMOD, true);
+        if let Event::KeyDown { repeat, .. } = &mut tab_repeat {
+            *repeat = true;
+        }
+        for e in [
+            Some(focus(WindowEvent::FocusLost)), Some(focus(WindowEvent::FocusGained)),
+            Some(key(S::LAlt, M::LALTMOD, true)), None, Some(key(S::Tab, M::LALTMOD, true)),
+            Some(key(S::LAlt, M::NOMOD, false)), Some(tab_repeat), Some(key(S::Tab, M::NOMOD, false)),
+            Some(focus(WindowEvent::FocusLost)), Some(focus(WindowEvent::FocusGained)),
+            Some(key(S::RGui, M::RGUIMOD, true)), Some(key(S::RGui, M::NOMOD, false)),
+        ] {
+            assert!(send(e, 1.).is_empty());
+        }
+        assert_eq!(send(Some(key(S::LAlt, M::LALTMOD, true)), 1.11)[0].key, 226);
+        let tab = send(Some(key(S::Tab, M::LALTMOD, true)), 1.12)[0];
+        assert_eq!((tab.kind, tab.key, tab.modifiers), (11, 43, 2));
+        assert_eq!(input.release().iter().map(|a| (a.kind, a.key)).collect::<Vec<_>>(), [(12, 43), (12, 226)]);
+    }
+    #[test]
+    fn windows_can_report_a_held_tab_as_a_fresh_press() {
+        let mut switch = Switch::new();
+        let gained = || Some(focus(WindowEvent::FocusGained));
+        let tab = |down| Some(key(S::Tab, M::NOMOD, down));
+        let held = Some((M::LALTMOD, true));
+        assert!(!switch.keeps(&mut gained(), 1., held));
+        assert!(!switch.keeps(&mut None, 1., held));
+        assert!(switch.keeps(&mut Some(key(S::LAlt, M::LALTMOD, true)), 1., None));
+        assert!(switch.keeps(&mut Some(key(S::LAlt, M::NOMOD, false)), 1., None));
+        assert!(switch.keeps(&mut tab(true), 1.2, None));
+        assert!(switch.keeps(&mut tab(false), 1.3, None));
+        assert!(!switch.keeps(&mut tab(true), 1.4, None));
+        // No repeat before release: SDL won't report either up.
+        switch.keeps(&mut gained(), 2., held);
+        switch.keeps(&mut None, 2., Some((M::NOMOD, false)));
+        assert!(!switch.keeps(&mut Some(key(S::LAlt, M::LALTMOD, true)), 2.01, None));
+        assert!(!switch.keeps(&mut tab(true), 2.02, None));
+    }
+    #[test]
+    fn linux_return_window_spans_batches_and_only_takes_switch_keys() {
+        let mut switch = Switch::new();
+        switch.keeps(&mut Some(focus(WindowEvent::FocusGained)), 1., None);
+        for (scan, bit) in [(S::LShift, M::LSHIFTMOD), (S::RCtrl, M::RCTRLMOD)] {
+            assert!(!switch.keeps(&mut Some(key(scan, bit, true)), 1., None));
+            assert!(!switch.keeps(&mut Some(key(scan, M::NOMOD, false)), 1., None));
+        }
+        switch.keeps(&mut None, 1.01, None);
+        for (scan, bit) in [(S::Tab, M::NOMOD), (S::RAlt, M::RALTMOD), (S::LGui, M::LGUIMOD)] {
+            let mut press = |now, down| switch.keeps(&mut Some(key(scan, bit, down)), now, None);
+            assert!(press(1.04, true));
+            assert!(press(1.3, true));
+            assert!(press(1.31, false));
+            assert!(!press(1.32, true));
+        }
+    }
     fn mouse(kind: u8, x: f32, y: f32) -> sdl3::event::Event {
         use sdl3::{event::Event::*, mouse::{MouseButton::Left, MouseState}};
         let (timestamp, window_id, which, clicks) = (0, 1, 0, 1);

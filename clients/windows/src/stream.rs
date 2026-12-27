@@ -11,6 +11,21 @@ use sdl3::{
 };
 use std::time::{Duration, Instant};
 
+// Tab goes as a physical key or, on older computers, a character.
+fn explain_switch(a: laminar_live::Action, relative: bool, cursor: Shape) -> bool {
+    !relative && cursor != Shape::Held && a.modifiers & 7 == 2 && matches!((a.kind, a.key), (11, 43) | (4, 9))
+}
+
+#[test]
+fn the_switch_hint_stays_out_of_games() {
+    for (kind, key) in [(11, 43), (4, 9)] {
+        let tab = laminar_live::Action { kind, key, modifiers: 2, ..Default::default() };
+        assert!(explain_switch(tab, false, Shape::Visible));
+        assert!(!explain_switch(tab, true, Shape::Visible));
+        assert!(!explain_switch(tab, false, Shape::Held));
+    }
+}
+
 /// The bytes of sound to keep waiting: 20 ms, or twice what the device takes at a time,
 /// as it can come twice between two passes. With less it plays a hole each time. On 23 Dec
 /// 2026 the Deck took 21.3 ms at a time from our 20. Headphones can change it at any moment.
@@ -73,16 +88,16 @@ impl App {
         let mut s = Sample::default();
         // UI v1: only the puck covers the picture.
         let mut hud = super::hud::Hud::new();
-        let menu_of = super::shell::bar_of(&super::shell::settings(), &super::shell::CURRENT.lock().unwrap());
+        let settings = super::shell::settings();
+        let address = super::shell::CURRENT.lock().unwrap().clone();
+        let menu_of = super::shell::bar_of(&settings, &address);
         let mut locked = super::locked::Locked::new(&creator, &self.v1_address, &self.v1_host);
-        {
-            let address = super::shell::CURRENT.lock().unwrap().clone();
-            hud.sound = !super::shell::settings().quiet.contains(&address);
-        }
+        hud.sound = !settings.quiet.contains(&address);
         // A fixed picture size doesn't follow the window.
         #[cfg(windows)]
-        let fixed = super::shell::size(&super::shell::settings(), &super::shell::CURRENT.lock().unwrap()) > 0;
-        if std::mem::replace(&mut self.v1_toasted, true) || super::shell::settings().menu_opened {
+        let fixed = super::shell::size(&settings, &address) > 0;
+        let mut explain_alt_tab = !deck && !settings.alt_tab_explained;
+        if std::mem::replace(&mut self.v1_toasted, true) || settings.menu_opened {
             hud.toast_until = 0.;
         }
         #[cfg(target_os = "linux")]
@@ -247,6 +262,7 @@ impl App {
         // Two quick Ctrl taps with nothing in between. Each tap still
         // reaches the host as a normal Ctrl press.
         let (mut ctrl_down, mut ctrl_last) = (-1.0f64, -1.0f64);
+        let mut switch = super::input::Switch::new();
         // A key the menu took: its text and key-up stay here.
         let mut eaten: Option<Key> = None;
         'session: while !self.quit {
@@ -390,7 +406,14 @@ impl App {
             let mut fell = false;
             loop {
                 // What the controller chose comes first.
-                let event = if asked.is_some() { None } else { self.event() };
+                let mut event = if asked.is_some() { None } else { self.event() };
+                #[cfg(windows)]
+                let held = (!deck && switch.needs_keys(&event)).then(super::windows::switch_keys);
+                #[cfg(not(windows))]
+                let held = None;
+                if !deck && switch.keeps(&mut event, start.elapsed().as_secs_f64(), held) {
+                    continue;
+                }
                 if matches!(event, Some(Event::DropComplete { .. })) && !self.dropped.0.is_empty() {
                     fell = true;
                     // A captured mouse isn't where the files fell.
@@ -424,8 +447,12 @@ impl App {
                 match &event {
                     // The Deck's bumper, held for a click or the wheel.
                     Some(Event::KeyDown { which: super::input::PAD_KEYS, .. } | Event::KeyUp { which: super::input::PAD_KEYS, .. }) => {}
-                    Some(Event::KeyDown { keycode: Some(Key::LCtrl | Key::RCtrl), repeat: false, .. }) => {
-                        ctrl_down = now;
+                    Some(Event::Window { win_event: sdl3::event::WindowEvent::FocusLost, .. }) => {
+                        (ctrl_down, ctrl_last, eaten) = (-1., -1., None);
+                        input.dirty = true;
+                    }
+                    Some(Event::KeyDown { keycode: Some(Key::LCtrl | Key::RCtrl), repeat: false, keymod, .. }) => {
+                        ctrl_down = if hud.open() && super::input::desktop_modifier(*keymod) { -1. } else { now };
                     }
                     Some(Event::KeyDown { keycode: Some(Key::LCtrl | Key::RCtrl), .. }) => {}
                     Some(Event::KeyUp { keycode: Some(Key::LCtrl | Key::RCtrl), .. }) => {
@@ -467,11 +494,18 @@ impl App {
                     let ek = painter.k / self.canvas.window().pixel_density().max(0.1);
                     let (ow, oh) = self.canvas.output_size()?;
                     use super::hud::Action;
+                    let was_open = hud.open();
                     let action = match (asked.take(), &event) {
                         (Some(a), _) => a,
                         (None, Some(e)) => hud.event(e, ek, ow as f32 / painter.k, oh as f32 / painter.k),
                         _ => Action::None,
                     };
+                    // The mic dot and a pull from the edge open it too.
+                    if !was_open && hud.open() {
+                        for a in input.release() {
+                            viewer.input(a)?;
+                        }
+                    }
                     if !matches!(action, Action::None)
                         && let Some(Event::KeyDown { keycode: Some(key), .. }) = event
                     {
@@ -483,6 +517,7 @@ impl App {
                             continue;
                         }
                         Action::GiveBack(events) => {
+                            eaten = None;
                             input.dirty = true;
                             for event in events {
                                 for a in input.actions(Some(event), now) {
@@ -535,7 +570,7 @@ impl App {
                 {
                     continue;
                 }
-                if let Some(k) = eaten {
+                if let Some(k) = eaten && clicked.is_none() {
                     match &event {
                         Some(Event::TextInput { .. }) => continue,
                         Some(Event::KeyUp { keycode: Some(up), .. }) if *up == k => {
@@ -563,22 +598,9 @@ impl App {
                     input.dirty = true;
                     continue;
                 }
-                let pressed = match (clicked.take(), &event) {
-                    (Some(key), _) => Some((key, false)),
-                    (None, Some(Event::KeyDown { keycode: Some(key), .. })) if hud.open() => Some((*key, true)),
-                    _ => None,
-                };
-                // Ctrl stays here: its second tap closes the menu.
-                if matches!(pressed, Some((Key::LCtrl | Key::RCtrl, _))) {
-                    continue;
-                }
-                if let Some((key, typed)) = pressed {
+                if let Some(key) = clicked.take() {
                     hud.close();
                     input.dirty = true;
-                    if typed {
-                        // Its key-up and text stay here, not on the host.
-                        eaten = Some(key);
-                    }
                     match key {
                         Key::R => {
                             #[cfg(any(windows, target_os = "linux"))]
@@ -612,7 +634,7 @@ impl App {
                         }
                         Key::Q => break 'session,
                         // The microphone has no key of its own, only More's row.
-                        Key::T if !typed && hud.mic.is_some() => {
+                        Key::T if hud.mic.is_some() => {
                             let on = !self.voice;
                             let live = on && used != Some(false);
                             match self.listen(live || hud.dictating == Some(true)) {
@@ -675,14 +697,11 @@ impl App {
                                 .set_fullscreen(window.fullscreen_state() == FullscreenType::Off)?;
                             continue;
                         }
-                        // Any other key closes the menu and still reaches the
-                        // computer, so no typing is lost.
                         // Dictate is always in the menu; a computer without it says so.
                         Key::D => {
                             toast = Some((now, tr!("{name} has no dictation", name = self.v1_host)));
                             continue;
                         }
-                        _ if typed => eaten = None,
                         _ => continue,
                     }
                 }
@@ -757,7 +776,16 @@ impl App {
                     }] += 1;
                     #[cfg(any(windows, target_os = "linux"))]
                     turns.touched(now);
-                    viewer.input(a)?
+                    viewer.input(a)?;
+                    if explain_alt_tab && s.controlling != 0 && explain_switch(a, input.relative, host_cursor) {
+                        explain_alt_tab = false;
+                        let mut first = false;
+                        let _ = super::shell::change(|set| first = !std::mem::replace(&mut set.alt_tab_explained, true));
+                        if first {
+                            hud.say(tr!("Alt+Tab goes to {name}. Press Ctrl twice first to switch apps on this computer.", name = self.v1_host));
+                            input.dirty = true;
+                        }
+                    }
                 }
                 if done {
                     break;
@@ -952,7 +980,7 @@ impl App {
             // Alt+Tab, the Windows key and the like go to the host. The Deck's Game Mode has none.
             if cfg!(windows) || !super::deck() {
                 let window = self.canvas.window_mut();
-                let grab = input.focused && s.controlling != 0 && frames > 0;
+                let grab = input.focused && s.controlling != 0 && frames > 0 && hud.grab_keys();
                 if grab != window.keyboard_grab() {
                     window.set_keyboard_grab(grab);
                 }

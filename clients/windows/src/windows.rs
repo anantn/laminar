@@ -250,6 +250,21 @@ fn user_vault_round_trip() -> Result<()> {
     Ok(())
 }
 
+/// SDL forgets the keys on focus loss. A held Tab can come back as a fresh press.
+pub fn switch_keys() -> (sdl3::keyboard::Mod, bool) {
+    use sdl3::keyboard::Mod as M;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key)) < 0 };
+    let mut mods = M::NOMOD;
+    for (key, bit) in [
+        (VK_LMENU, M::LALTMOD), (VK_RMENU, M::RALTMOD),
+        (VK_LWIN, M::LGUIMOD), (VK_RWIN, M::RGUIMOD),
+    ] {
+        mods.set(bit, down(key));
+    }
+    (mods, down(VK_TAB))
+}
+
 /// UI v1: a dark caption bar in Abyss, so no grey band sits above our surfaces.
 pub fn dark_caption(window: &Window) {
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};

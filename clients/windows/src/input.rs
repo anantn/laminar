@@ -5,7 +5,7 @@ use laminar_live::{
     viewport::*,
 };
 use sdl3::{
-    event::{Event::*, WindowEvent},
+    event::{Event, Event::*, WindowEvent},
     gamepad::{Axis::*, Button::*, Gamepad},
     joystick::JoystickId,
     keyboard::{Keycode as Key, Mod, Scancode},
@@ -218,6 +218,114 @@ fn trigger_effects(both: &[u8]) -> [u8; 47] {
     report[10..21].copy_from_slice(&both[11..]);
     report[21..32].copy_from_slice(&both[..11]);
     report
+}
+
+const MODIFIERS: [(Key, Scancode, Mod); 9] = [
+    (Key::LCtrl, Scancode::LCtrl, Mod::LCTRLMOD),
+    (Key::RCtrl, Scancode::RCtrl, Mod::RCTRLMOD),
+    (Key::LShift, Scancode::LShift, Mod::LSHIFTMOD),
+    (Key::RShift, Scancode::RShift, Mod::RSHIFTMOD),
+    (Key::LAlt, Scancode::LAlt, Mod::LALTMOD),
+    (Key::RAlt, Scancode::RAlt, Mod::RALTMOD),
+    (Key::Mode, Scancode::Mode, Mod::MODEMOD),
+    (Key::LGui, Scancode::LGui, Mod::LGUIMOD),
+    (Key::RGui, Scancode::RGui, Mod::RGUIMOD),
+];
+
+pub fn desktop_modifier(m: Mod) -> bool {
+    m.intersects(Mod::LALTMOD | Mod::RALTMOD | Mod::MODEMOD | Mod::LGUIMOD | Mod::RGUIMOD)
+}
+
+fn modifier(key: Option<Key>, scan: Option<Scancode>) -> Option<Mod> {
+    MODIFIERS.iter().find_map(|&(k, s, bit)| (key == Some(k) || key.is_none() && scan == Some(s)).then_some(bit))
+}
+
+/// Wait for the next key to tell Alt+Tab from Alt+F.
+pub enum MenuKey { Desktop, Menu, Host }
+pub fn menu_key(e: &Event) -> MenuKey {
+    use MenuKey::*;
+    let KeyDown { keycode, scancode, keymod, .. } = *e else { return Menu };
+    if modifier(keycode, scancode).is_some() || keymod.intersects(Mod::LGUIMOD | Mod::RGUIMOD) {
+        return Desktop;
+    }
+    if !desktop_modifier(keymod) {
+        return Menu;
+    }
+    if matches!(keycode, Some(Key::Tab | Key::Escape | Key::Space))
+        || matches!(scancode, Some(Scancode::Tab | Scancode::Escape | Scancode::Space))
+    {
+        return Desktop;
+    }
+    Host
+}
+
+/// Physical keys need their own downs, including the Ctrl Windows can send before AltGr.
+pub fn with_modifiers(e: &Event) -> Vec<Event> {
+    let KeyDown { keymod, timestamp, window_id, which, .. } = *e else { unreachable!() };
+    let mut keys = vec![];
+    let mut held = Mod::NOMOD;
+    for (key, scan, bit) in MODIFIERS {
+        if keymod.contains(bit) {
+            held |= bit;
+            keys.push(KeyDown {
+                timestamp, window_id, which, keycode: Some(key), scancode: Some(scan),
+                keymod: held, repeat: false, raw: 0,
+            });
+        }
+    }
+    keys.push(e.clone());
+    keys
+}
+
+/// Windows reports the held keys. Elsewhere SDL replays modifiers immediately
+/// and a held Tab repeats within 40 ms, possibly in a later event batch.
+pub struct Switch {
+    until: f64,
+    mods: Mod,
+    tab: bool,
+}
+impl Switch {
+    pub fn new() -> Self {
+        Self { until: -1., mods: Mod::NOMOD, tab: false }
+    }
+    #[cfg(windows)]
+    pub fn needs_keys(&self, event: &Option<Event>) -> bool {
+        matches!(event, Some(Window { win_event: WindowEvent::FocusGained, .. }))
+            || event.is_none() && (self.tab || !self.mods.is_empty())
+    }
+    pub fn keeps(&mut self, event: &mut Option<Event>, now: f64, held: Option<(Mod, bool)>) -> bool {
+        let down = matches!(event, Some(KeyDown { .. }));
+        match event {
+            Some(Window { win_event: WindowEvent::FocusGained, .. }) => {
+                self.until = if held.is_none() { now + 0.1 } else { -1. };
+                (self.mods, self.tab) = held.unwrap_or((Mod::NOMOD, false));
+            }
+            Some(Window { win_event: WindowEvent::FocusLost, .. }) => *self = Self::new(),
+            None => {
+                // SDL drops an up if it never saw the down after the switch.
+                if let Some((mods, tab)) = held {
+                    self.mods &= mods;
+                    self.tab &= tab;
+                }
+            }
+            Some(KeyDown { keycode, scancode, keymod, .. } | KeyUp { keycode, scancode, keymod, .. }) => {
+                let returning = down && now <= self.until;
+                if (*keycode == Some(Key::Tab) || *scancode == Some(Scancode::Tab)) && (self.tab || returning) {
+                    self.tab = down;
+                    return true;
+                }
+                if let Some(bit) = modifier(*keycode, *scancode)
+                    && (self.mods.contains(bit) || returning && desktop_modifier(bit))
+                {
+                    self.mods.set(bit, down);
+                    return true;
+                }
+                keymod.remove(self.mods);
+            }
+            _ => {}
+        }
+        false
+    }
 }
 
 /// Modifier bits for the host: Command 1, Option 2, Control 4, Shift 8.
