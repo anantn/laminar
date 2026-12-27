@@ -6,7 +6,7 @@ import Security
 import SwiftUI
 
 /// The App Store wants it in the app too, not only on the app's page there.
-let privacyPolicy = "github.com/anantn/laminar/blob/main/docs/privacy.md" // English
+let privacyPolicy = "laminardesktop.org/privacy" // English
 
 enum FullScreenStyle: String, Codable, CaseIterable {
   case borderless, macOS
