@@ -56,7 +56,7 @@ on() {
   if [ -z "$WAYLAND_DISPLAY$DISPLAY" ]; then wait=0 share; fi
   systemctl --user reset-failed laminar.service 2>/dev/null
   # Some desktops don't tell their services which screen they are on.
-  systemctl --user import-environment $(env | sed -n 's/^\(DISPLAY\|WAYLAND_DISPLAY\|XAUTHORITY\|XDG_CURRENT_DESKTOP\|XDG_SESSION_TYPE\)=.*/\1/p')
+  systemctl --user import-environment $(env | sed -n 's/^\(DISPLAY\|WAYLAND_DISPLAY\|XAUTHORITY\|XDG_CURRENT_DESKTOP\|XDG_SESSION_TYPE\|HYPRLAND_INSTANCE_SIGNATURE\)=.*/\1/p')
   systemctl --user daemon-reload # an update may have changed the service
   systemctl --user enable --quiet laminar.service && systemctl --user restart laminar.service
 }

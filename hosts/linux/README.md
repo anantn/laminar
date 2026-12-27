@@ -182,11 +182,13 @@ On Hyprland the monitor stays off through a configuration reload. If the helper 
 
 On GNOME the list starts with open programs, then favourites in dash order, then the rest of the applications menu by name. The host uses `gtk-launch`. The viewer’s separate display becomes primary. Foot and Files opened there. If a program is already open, it decides what to do. With Extended, Files kept its existing window on the computer’s monitor.
 
+**Pointer.** On Hyprland 0.57.2 the pointer travels in the picture, so it moves with the picture’s delay. On Sway 1.12, KDE and GNOME the viewer gets the pointer’s shape separately.
+
 **Games** get relative mouse movement. When a game hides the pointer and holds it in place through several moves, the viewer locks its mouse. After a second and a half without movement it lets go and checks again on the next move. Choose “Lock mouse” for a steady lock from the first move.
 
 **10-bit colour.** A hidden 10-bit output on Hyprland gave 8 bits per colour. Red, green and blue arrived unchanged.
 
-Tried on hidden screens with Hyprland 0.57.2, KDE Plasma 6.8.4 and GNOME 51.2 on an RTX 2080 Super. Physical monitors, HDR, 10-bit output on KDE and GNOME, Intel, AMD, Sway and Steam were not tried.
+Tried on hidden screens with Hyprland 0.57.2, KDE Plasma 6.8.4 and GNOME 51.2 on an RTX 2080 Super. Physical monitors, HDR, 10-bit output on KDE and GNOME, Intel, AMD and Steam were not tried. On Sway we tried only the pointer on a hidden screen.
 
 ## Tier 2 test, for developers
 

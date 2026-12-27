@@ -55,8 +55,12 @@ struct Direct : Way {
   Straight hands;
   std::unique_ptr<Arrow> arrow;
   Shown shown;
+  // Hyprland 0.57 gives only transparent cursor images. Elsewhere one means
+  // that a program hid its pointer, and on Sway a painted one ends the shapes.
+  bool separate = true;
   bool open(const std::string &want, unsigned, unsigned &w, unsigned &h) override {
     if (!shown.open(want, w, h) || !hands.open(shown.id)) return false;
+    separate = !hands.desk.hyprland;
     arrow = std::make_unique<Arrow>(hands.desk);
     auto o = hands.desk.find(shown.id);
     return o && arrow->open(*o);
@@ -72,7 +76,13 @@ struct Direct : Way {
   void pointer(Live *live, bool place, unsigned w, unsigned h) override {
     // Hyprland says it in the desktop's units.
     if (place) Teller::place(live, arrow->here, double(arrow->x) * w / hands.width, double(arrow->y) * h / hands.height, w, h);
+    bool fresh = arrow->fresh;
     arrow->report(live, w, h, hands.hold.locked);
+    // Once a shape has come, an empty image just means a hidden pointer.
+    if (!separate) {
+      if (fresh && !arrow->teller.hidden) separate = true, shown.paint = false;
+      else if (arrow->here && arrow->teller.hidden && !shown.paint) shown.paint = true;
+    }
     arrow->teller.check(live, hands, arrow->here, arrow->x, arrow->y);
   }
   Capture &screen() override { return shown; }
