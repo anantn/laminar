@@ -289,8 +289,10 @@ struct Host : Session<Host> {
     }
     say(State::Streaming, "viewer", std::to_string(w) + "×" + std::to_string(h) + " · " + std::to_string(hz) + " Hz");
     auto yes = [](void *) { return true; };
+    // While the core waits for a viewer whose link broke it doesn't call service.
+    auto running = [](void *) { return !stopping; };
     Renew::state = Renew::Streaming;
-    live_host_run(live, this, yes, yes, [](void *p, uint64_t t, uint64_t) { return static_cast<Host *>(p)->service(t); });
+    live_host_run(live, this, running, yes, [](void *p, uint64_t t, uint64_t) { return static_cast<Host *>(p)->service(t); });
     Renew::state = Renew::Admitted;
     if (stopping || failed) live_end(live, beside && stopping ? 2 : 4);
     home.left(live);

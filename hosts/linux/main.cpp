@@ -515,8 +515,9 @@ struct Host : Session<Host> {
     capture.start(hz == 120 ? 120 : 60);
     say(State::Streaming, "viewer", std::to_string(w) + "×" + std::to_string(h) + " · " + std::to_string(hz == 120 ? 120 : 60) + " Hz");
     auto yes = [](void *) { return true; };
-    beat();
-    live_host_run(l, this, yes, yes,
+    // While the core waits for a viewer whose link broke it doesn't call service.
+    auto running = [](void *) { return beat(), !stopping; };
+    live_host_run(l, this, running, yes,
                   [](void *p, uint64_t t, uint64_t) { return static_cast<Host *>(p)->service(t); });
     // SIGTERM (an install or restart) or a new screen size: the viewer dials again at once.
     // A further monitor ends with the first one.
