@@ -162,6 +162,7 @@ for sdk in "${sdks[@]}"; do
     -module-cache-path target/swift-cache -parse-as-library -import-objc-header core/live/include/Live.h \
     "${files[@]}" "$dir/release/liblaminar_live.a" -o "$exe"
   if [[ -z $sim ]]; then tools/strip.sh "$exe"; fi
+  if [[ $os != macos ]]; then bash clients/apple/minimum.sh "$app"; fi
   if [[ -n $sim ]]; then
     codesign --force --sign - "$app"
   elif [[ $os == macos ]]; then
@@ -172,6 +173,7 @@ for sdk in "${sdks[@]}"; do
       env -u IPHONEOS_DEPLOYMENT_TARGET -u TVOS_DEPLOYMENT_TARGET -u MACOSX_DEPLOYMENT_TARGET \
         DEST="$(cd "$app/Contents/Library/Sharing" && pwd)/Laminar Host.app" bash hosts/mac/bundle.sh >/dev/null
     fi
+    bash clients/apple/minimum.sh "$app"
     # A stable identity keeps the keychain's access approval across updates.
     # Ad hoc signatures change with every build and re-prompt for keychain.
     codesign --force --sign "${IDENTITY:-Apple Development}" "$app"

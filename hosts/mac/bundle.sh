@@ -60,6 +60,7 @@ cat > "$stage/Contents/Info.plist" <<PLIST
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
+bash clients/apple/minimum.sh "$stage"
 codesign -f -s "$IDENTITY" --identifier "$id" "$stage"
 # Replace contents in place so the path stays the same.
 rm -rf "$DEST"
