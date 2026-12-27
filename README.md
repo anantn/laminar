@@ -1,8 +1,10 @@
 # Laminar
 
 <p>
-  <img src="docs/pictures/hero.jpg" width="100%" alt="A TV, a Steam Deck, a Mac, a Windows laptop, a folding phone and an Android phone side by side, each showing another computer's screen: a film, a game, a terminal, a web page">
+  <a href="https://laminardesktop.org"><img src="docs/pictures/hero.jpg" width="100%" alt="A TV, a Steam Deck, a Mac, a Windows laptop, a folding phone and an Android phone side by side, each showing another computer's screen: a film, a game, a terminal, a web page"></a>
 </p>
+
+<p align="center"><a href="https://laminardesktop.org"><b>laminardesktop.org</b></a></p>
 
 Laminar is a free, open-source app for remote desktop and game streaming. It is built around these principles:
 
