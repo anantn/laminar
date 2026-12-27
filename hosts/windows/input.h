@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <condition_variable>
 #include <cstdio>
 #include <mutex>
 #include <stdexcept>
@@ -9,7 +10,7 @@
 #include <utility>
 #include <vector>
 #include "held.h"
-#include "note.h"
+#include "elevated.h"
 
 // Only the paired session pump applies Actions. The watchdog and console
 // handler may release input even while WGC or the encoder is blocked.
@@ -25,7 +26,13 @@ class DesktopInput {
   POINT last{}; // where the viewer last pointed
   bool scrolling = false; // a trackpad or finger, between its begin and end
   bool stopped = false;
-  std::jthread watchdog;
+  static inline Foreground front;
+  static inline std::condition_variable_any connected;
+  // The host can owe releases longer than the session lasts.
+  static inline std::vector<INPUT> owed;
+  bool blocked = false, pressed = false, wake = false; // a move after a touch
+  POINT real{}, press{};
+  ULONGLONG woke = 0;
   // At most four modifiers, a held drag and one transient button/key.
   std::array<INPUT, MOUSE_BUTTONS + 5> releases{}; // and four modifiers with a key
   UINT held = 0;
@@ -37,8 +44,7 @@ class DesktopInput {
   std::vector<INPUT> tapped;
 
 public:
-  // Whether a permission prompt is up (main sets it). Windows drops our
-  // input then, key-ups too, so a key could stay down after it.
+  // A permission prompt or the lock screen takes input, even key-ups.
   static inline bool (*promptUp)() = nullptr;
 
 private:
@@ -189,6 +195,51 @@ private:
         normalized(p.y, GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
     return e;
   }
+  // Keep the actual ups, independent of anything the viewer releases
+  // during a prompt or while a higher-integrity window is in front.
+  void pause(bool high) {
+    if (high && blocked) return;
+    if (high) {
+      real = point;
+      GetCursorPos(&real);
+      game = {};
+      mouseIs = Held::Shown;
+    } else pressed = wake = false;
+    blocked = high;
+    policy = {};
+    scrolling = false;
+    owed.insert(owed.end(), tapped.begin(), tapped.end());
+    tapped.clear();
+    while (keysHeld) owed.push_back(keys[--keysHeld]);
+    while (held) owed.push_back(releases[--held]);
+  }
+  // Called under mutex, before input and by the watchdog even after disconnect.
+  static bool ready() {
+    if (!active && owed.empty()) return true;
+    bool prompt = promptUp && promptUp();
+    bool high = !prompt && front.blocked();
+    if (prompt || high) {
+      if (active) active->pause(high);
+      return false;
+    }
+    if (active) active->pressed = active->blocked = false;
+    if (!owed.empty()) {
+      owed.erase(owed.begin(), owed.begin() + send(UINT(owed.size()), owed.data(), {}));
+      if (!owed.empty()) return false;
+    }
+    // Touch may hide the pointer. Wait for activation before moving it.
+    if (active && std::exchange(active->wake, false)) {
+      auto there = active->move(active->point);
+      send(1, &there, active->point);
+      active->woke = GetTickCount64();
+    }
+    return true;
+  }
+  void place(POINT p) {
+    point = p;
+    if (pressed && (std::abs(p.x - press.x) > 4 || std::abs(p.y - press.y) > 4))
+      pressed = false;
+  }
 public:
 #ifdef LAMINAR_INPUT_TEST
   explicit DesktopInput(HMONITOR m, HWND window, RECT rect)
@@ -205,45 +256,31 @@ public:
     bounds = info.rcMonitor;
     if (!GetCursorPos(&point) || !PtInRect(&bounds, point))
       point = {(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
-    watchdog = std::jthread([this](std::stop_token stop) {
-      bool prompt = false;
-      for (unsigned tick = 0; !stop.stop_requested(); ++tick) {
+    static std::jthread watchdog([](std::stop_token stop) {
+      while (!stop.stop_requested()) {
         Sleep(50);
-        // Twice a second: when a prompt has gone, let go of everything we
-        // still count as down, physical keys too, since their key-ups
-        // may have been dropped while it was up.
-        bool was = prompt;
-        if (promptUp && tick % 10 == 0)
-          prompt = promptUp();
-        std::lock_guard guard(mutex);
-        if (was && !prompt && (held || keysHeld || !tapped.empty())) {
-          fprintf(stderr, "Permission prompt gone: releasing %u keys and buttons\n", held + keysHeld + UINT(tapped.size()));
-          release();
-          continue;
-        }
-        if (live_drag_expired(&policy, GetTickCount64() / 1000.0) || (!policy.buttons && held))
-          release(false);
+        std::unique_lock guard(mutex);
+        if (!connected.wait(guard, stop, [] { return active || !owed.empty(); })) break;
+        if (!ready() || !active) continue;
+        if (live_drag_expired(&active->policy, GetTickCount64() / 1000.0) || (!active->policy.buttons && active->held))
+          active->release(false);
       }
     });
     std::lock_guard guard(mutex);
     active = this;
+    connected.notify_one();
     fprintf(stderr, "Controlling client connected\n");
   }
   static void shutdown() {
     std::lock_guard guard(mutex);
-    if (active) {
-      active->stopped = true;
-      active->release();
-    }
+    if (active) active->stopped = true;
+    if (ready() && active) active->release();
   }
   ~DesktopInput() {
-    watchdog.request_stop();
-    {
-      std::lock_guard guard(mutex);
-      active = nullptr;
-      release();
-    }
-    watchdog.join();
+    std::lock_guard guard(mutex);
+    if (ready()) release();
+    pause(false); // what didn't go out is owed
+    active = nullptr;
     fprintf(stderr, "Controlling client disconnected\n");
   }
   // Keep the relative origin in sync with the OS position shown to the
@@ -251,21 +288,30 @@ public:
   // rebase an in-flight drag on a delayed or application-warped cursor.
   bool observe(POINT actual) {
     std::lock_guard guard(mutex);
-    if (held || !PtInRect(&bounds, actual))
-      return false;
-    point = actual;
+    if (blocked) {
+      if (actual.x == real.x && actual.y == real.y) return false;
+      real = actual;
+    }
+    if (held || !PtInRect(&bounds, actual)) return false;
+    place(actual);
     return true;
   }
   // What the cursor shows now, asked before `observe`. While a game holds the mouse, steps
   // go in as they are, without an edge, and clicks don't move it.
-  Held::State look(bool showing, bool settled, POINT at) {
+  Held::State look(bool showing, bool settled, POINT at, bool *local = nullptr, bool suppressed = false) {
     std::lock_guard guard(mutex);
+    bool available = ready();
+    // After touch Windows reports CURSOR_SUPPRESSED, then zero flags
+    // for up to half a second. Keep the tap visible during that gap.
+    auto ms = GetTickCount64();
+    if (local) *local = blocked || (available && suppressed && woke && ms - woke < 1000 && PtInRect(&bounds, at));
+    if (!available || (local && *local)) return Held::Shown;
     // Steps can push the cursor off this monitor, where another program shows it. It comes
     // back at once: the game in front still has the mouse.
     if (mouseIs == Held::Holds && !PtInRect(&bounds, at)) showing = false;
     if (MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST) != monitor) showing = true; // not our game
     Held::Look l{showing, settled, at.x, at.y, point.x, point.y};
-    l.ms = GetTickCount64();
+    l.ms = ms;
     if (!showing) {
       auto front = GetForegroundWindow();
       RECT clip{}, window{};
@@ -294,13 +340,30 @@ public:
   }
   bool apply(Action a) {
     std::lock_guard guard(mutex);
-    if (stopped || (held && !policy.buttons))
-      return false;
-    if (a.kind == TYPED) return untap();
+    if (stopped) return false;
+    if (!ready() && !blocked) return false;
+    if (held && !policy.buttons) return false;
+    if (a.kind == TYPED) return !blocked && untap();
     MONITORINFO info{};
     info.cbSize = sizeof(info);
     if (!GetMonitorInfoW(monitor, &info) || !EqualRect(&bounds, &info.rcMonitor))
       throw std::runtime_error("Input monitor changed");
+    if (blocked && a.kind != 1 && a.kind != 8) {
+#ifdef LAMINAR_INPUT_TEST
+      if (!inside(point)) return false;
+#endif
+      if (a.key || (a.kind != 2 && a.kind != 6 && a.kind != 7)) return false;
+      if (a.kind == 6) {
+        press = point;
+        pressed = true;
+        return false;
+      }
+      if (!std::exchange(pressed, false) && a.kind == 7) return false;
+      if (!front.tap(point)) return false;
+      wake = true;
+      ready();
+      return true;
+    }
     if ((a.kind == 4 || a.kind == 9) && !untap()) return false;
     POINT p = point;
     InputPolicy next = policy;
@@ -394,6 +457,10 @@ public:
       return false;
     }
 #endif
+    if (blocked) {
+      place(p);
+      return true;
+    }
     if (policy.buttons && a.kind == 1 && !a.x && !a.y) {
       policy = next;
       return true;
@@ -426,7 +493,7 @@ public:
       record(batch[i]);
     if (n != batch.size()) {
       fprintf(stderr, "SendInput incomplete. Windows blocks elevated windows and UAC.\n");
-      release();
+      if (ready()) release();
       return false;
     }
     // A typed key stays down until TYPED, its modifiers don't.

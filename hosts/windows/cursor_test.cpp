@@ -16,7 +16,8 @@
 #include "Live.h"
 #include "held.h"
 struct DesktopInput {
-  Held::State look(bool, bool, POINT) { return Held::Shown; }
+  Held::State look(bool, bool, POINT, bool *, bool) { return Held::Shown; }
+  void report(Live *) {}
   bool observe(POINT) { return true; }
 };
 #include "cursor.h"

@@ -80,16 +80,23 @@ struct Cursor {
     const bool hid = known && !c.flags && GetSystemMetrics(SM_MOUSEPRESENT);
     auto r = m.rcMonitor;
     unsigned width = r.right - r.left, height = r.bottom - r.top;
-    auto now = input && known ? input->look(!hid, position, c.ptScreenPos) : Held::Shown;
+    bool local = false;
+    auto now = input && known ? input->look(!hid, position, c.ptScreenPos, &local, !showing) : Held::Shown;
     if (now == Held::Holds) return clear(live, now, width, height);
-    if (!showing || !PtInRect(&r, c.ptScreenPos)) {
+    if (local) {
+      if (position) {
+        if (!(c.flags & CURSOR_SUPPRESSED)) input->observe(c.ptScreenPos);
+        input->report(live);
+      }
+      if (!showing || !PtInRect(&r, c.ptScreenPos)) c.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    } else if (!showing || !PtInRect(&r, c.ptScreenPos)) {
       // Let go while the cursor is on another monitor: the viewer hears it now, not once it is back.
       if (said == Held::Holds || (now == Held::Hidden && PtInRect(&r, c.ptScreenPos))) clear(live, Held::Hidden, width, height);
       if (position)
         live_pointer(live, -1, -1);
       return;
     }
-    if (position && (!input || input->observe(c.ptScreenPos)))
+    if (!local && position && (!input || input->observe(c.ptScreenPos)))
       live_pointer(live, float(c.ptScreenPos.x - r.left) / (width - 1),
                  float(c.ptScreenPos.y - r.top) / (height - 1));
     ICONINFO icon{};

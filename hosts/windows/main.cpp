@@ -272,12 +272,6 @@ static std::wstring stopRequest() {
   return dir.substr(0, dir.find_last_of(L'\\') + 1) + L"stop.request";
 }
 
-// To the console and the log beside the sessions.
-template <class... A> static void logged(const char *format, A... args) {
-  fprintf(stderr, format, args...);
-  note(format, args...);
-}
-
 static bool displayOpens() try { return bool(openVirtualDisplay()); } catch (const std::exception &) { return false; }
 // Started by the app: a start that fails leaves its reason in this file, in the
 // folder it was started in, for the This PC page. Nobody sees this program's output.
@@ -677,7 +671,12 @@ int main(int argc, char **argv) try {
   // viewers show the computer as locked until someone answers it.
   adapter.locked = [] { return locked() || asking(); };
   adapter.asking = [] { return !locked() && asking(); };
-  DesktopInput::promptUp = askingNow;
+  DesktopInput::promptUp = [] {
+    // Also checked on every move. Ask about our desktop without opening another.
+    BOOL receives = FALSE;
+    return GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_IO, &receives, sizeof receives, nullptr)
+               ? !receives : !inputDesktopOurs();
+  };
   adapter.surface = Display::encode;
   live_adapter(live.get(), adapter);
   if (control && !play && !probe && !beside)

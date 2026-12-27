@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <stdexcept>
@@ -44,19 +45,65 @@ static int metric(int id) {
 static POINT cursorAt{-1920, -1080};
 static BOOL knows = FALSE;
 #define GetCursorPos(p) (*(p) = cursorAt, knows)
-#define GetAsyncKeyState(k) 0
+#define GetAsyncKeyState(k) ((void)(k), 0)
 #define GetSystemMetrics metric
-static uint64_t now = 0; // or the real time
+static std::atomic<uint64_t> now = 0; // or the real time
 static RECT clipped{-1920, -1080, 5360, 1440}, gameWindow{-1920, -1080, 0, 0};
 static POINT put{1, 1};
 #define GetClipCursor(r) (*(r) = clipped, TRUE)
-#define GetForegroundWindow() ((HWND)1)
+// The host and ordinary window have the same level. The child under
+// the point is ordinary even when its root is elevated.
+static std::atomic<DWORD> foreground = 1;
+static std::atomic<bool> prompt = false;
+static DWORD rootAt = 1;
+static int queries, touches;
+static bool touchAvailable = true, touchActivates = true;
+static POINT touched;
+static DWORD owner(HWND w, DWORD *id) {
+  if (!id) return 0;
+  *id = DWORD(uintptr_t(w));
+  return w != nullptr;
+}
+static BOOL token(HANDLE h, void *data) {
+  ++queries;
+  if (h == HANDLE(3)) return FALSE;
+  static SID sid{};
+  sid.SubAuthorityCount = 1;
+  sid.SubAuthority[0] = h == HANDLE(2) ? 501 : 500;
+  static_cast<TOKEN_MANDATORY_LABEL *>(data)->Label.Sid = &sid;
+  return TRUE;
+}
+static BOOL WINAPI touch(HSYNTHETICPOINTERDEVICE, const POINTER_TYPE_INFO *t, UINT32 n) {
+  auto &p = t->touchInfo.pointerInfo;
+  assert(n == 1 && t->type == PT_TOUCH && p.pointerType == PT_TOUCH);
+  assert(p.pointerFlags & (touches % 2 ? POINTER_FLAG_UP : POINTER_FLAG_DOWN));
+  ++touches;
+  touched = p.ptPixelLocation;
+  if (touchActivates && p.pointerFlags & POINTER_FLAG_UP) foreground = 1;
+  return TRUE;
+}
+static void *proc(const char *name) {
+  if (!touchAvailable) return nullptr;
+  if (!strcmp(name, "InjectSyntheticPointerInput")) return reinterpret_cast<void *>(touch);
+  if (!strcmp(name, "DestroySyntheticPointerDevice")) return reinterpret_cast<void *>(+[](HSYNTHETICPOINTERDEVICE) {});
+  return reinterpret_cast<void *>(+[](POINTER_INPUT_TYPE, ULONG, POINTER_FEEDBACK_MODE) { return HSYNTHETICPOINTERDEVICE(1); });
+}
+#define GetProcAddress(m, name) ((void)(m), proc(name))
+#define GetForegroundWindow() HWND(uintptr_t(foreground.load()))
+#define GetWindowThreadProcessId owner
+#define WindowFromPoint(p) HWND(1)
+#define GetAncestor(w, which) HWND(uintptr_t(rootAt))
+#define OpenProcess(access, inherit, id) HANDLE(uintptr_t(id))
+#define OpenProcessToken(h, access, t) (*(t) = (h), TRUE)
+#define GetTokenInformation(h, kind, data, size, bytes) ((void)(bytes), ::token(h, data))
+#define CloseHandle(h) ((void)(h))
+#define QueryFullProcessImageNameA(h, flags, path, n) ((void)(n), FALSE)
 static HMONITOR gameMonitor = nullptr;
 #define MonitorFromWindow(w, how) ((void)(w), gameMonitor)
 #define GetShellWindow() ((HWND)2)
 #define GetWindowRect(w, r) ((void)(w), *(r) = gameWindow, TRUE)
 #define SetCursorPos(x, y) (put = {x, y}, TRUE)
-#define GetTickCount64() (now ? now : (GetTickCount64)())
+#define GetTickCount64() (::now ? ::now.load() : (GetTickCount64)())
 #include "input.h"
 
 int main() {
@@ -87,7 +134,7 @@ int main() {
     }
     assert(events.back().mi.dwFlags == MOUSEEVENTF_LEFTUP);
   }
-  // Read the recorded events only after the watchdog thread has joined.
+  // Read the recorded events after the watchdog is done with this session.
   events.clear();
   ULONGLONG start, last;
   {
@@ -116,6 +163,27 @@ int main() {
   assert(events.size() == 3 && events[2].mi.dwFlags == MOUSEEVENTF_LEFTUP);
   for (int i : {0, 1})
     assert(events[i].mi.dwFlags == MOUSEEVENTF_XUP && events[i].mi.mouseData == (i ? XBUTTON1 : XBUTTON2));
+  // An older Windows keeps its ordinary input path.
+  touchAvailable = false;
+  foreground = 2;
+  assert(!Foreground{}.blocked());
+  foreground = 1;
+  touchAvailable = true;
+  DesktopInput::promptUp = [] { return prompt.load(); };
+  // The session ends before the administrator window goes away.
+  {
+    DesktopInput previous(nullptr);
+    assert(previous.apply({11, 0, 0, 0, 0, 225, 0, 0}));
+    assert(previous.apply({6, 0, 0, 0, 0, 0, 0, 0}));
+    events.clear();
+    foreground = 2;
+    assert(!previous.apply({12, 0, 0, 0, 0, 225, 0, 0}));
+  }
+  assert(events.empty());
+  foreground = 1;
+  DesktopInput::shutdown();
+  assert(events.size() == 2 && events[0].ki.wScan == 0x2A && events[0].ki.dwFlags & KEYEVENTF_KEYUP &&
+         events[1].mi.dwFlags == MOUSEEVENTF_LEFTUP);
   DesktopInput d(nullptr);
   auto send = [&](int kind, int x = 0, int y = 0, WORD key = 0, WORD flags = 0) {
     events.clear();
@@ -128,6 +196,62 @@ int main() {
     assert((m.dwFlags & MOUSEEVENTF_VIRTUALDESK) && (m.dwFlags & MOUSEEVENTF_ABSOLUTE));
     assert(m.dx * 7280 / 65536 - 1920 == x && m.dy * 2520 / 65536 - 1080 == y);
   };
+  {
+    assert(send(11, 0, 0, 225) && send(6));
+    now = 5000;
+    foreground = 2;
+    bool local = false;
+    assert(d.look(false, true, cursorAt, &local) == Held::Shown && local);
+    int before = queries;
+    assert(!send(7) && !send(12, 0, 0, 225) && !send(11, 0, 0, 4));
+    assert(!send(4, 0, 0, 'w') && !send(TYPED) && !send(3, 0, 30) && !send(5));
+    assert(!send(6, 0, 0, 1) && !send(7, 0, 0, 1) && !send(2, 0, 0, 2));
+    assert(send(8, 65535, 0) && events.empty() && !d.observe(cursorAt));
+    assert(!send(6) && send(1, -40) && send(1, 40) && !send(7));
+    assert(queries == before && !touches && !d.dragging());
+    assert(d.observe({-900, -700}) && send(1, 9) && !d.observe({-900, -700}));
+    foreground = 0;
+    assert(!send(6));
+    now += 45;
+    rootAt = 2;
+    assert(!send(7) && !touches && events.empty() && !d.dragging());
+    foreground = 2;
+    rootAt = 1;
+    assert(!send(6) && send(1, 2) && send(7) && !d.dragging());
+    assert(touches == 2 && touched.x == 1920 - 889 && touched.y == 1080 - 700);
+    assert(events.size() == 3 && events[0].ki.dwFlags & KEYEVENTF_KEYUP &&
+           events[1].mi.dwFlags == MOUSEEVENTF_LEFTUP && events[2].mi.dwFlags & MOUSEEVENTF_MOVE);
+    assert(!send(7) && events.empty());
+    assert(d.look(true, true, {-889, -700}, &local, true) == Held::Shown && local);
+    now += 1100;
+    assert(d.look(true, true, {-889, -700}, &local, true) == Held::Shown && !local);
+    // The tap brings nothing forward, and somebody closes the window later.
+    touchActivates = false;
+    foreground = 2;
+    assert(send(2) && touches == 4 && send(1, 30) && events.empty());
+    foreground = 1;
+    d.look(true, true, {-889, -700}, &local, true);
+    assert(events.size() == 1);
+    position(-859, -700);
+    touchActivates = true;
+    assert(d.apply({9, 0, 0, 0, 0, 124, 0, 0}));
+    prompt = true;
+    foreground = 2;
+    assert(!send(1, 10) && !send(2) && touches == 4);
+    prompt = false;
+    assert(send(2) && touches == 6 && !d.dragging());
+    assert(events.size() == 2 && events[0].ki.wVk == VK_RIGHT && events[0].ki.dwFlags & KEYEVENTF_KEYUP);
+    assert(send(11, 0, 0, 4));
+    prompt = true;
+    assert(!send(12, 0, 0, 4));
+    foreground = 3; // unreadable
+    prompt = false;
+    assert(d.apply({1, 1, 0, 0, 0, 0, 0, 0}));
+    assert(events.size() == 2 && events[0].ki.dwFlags & KEYEVENTF_KEYUP);
+    foreground = 1;
+    now = 0;
+    fprintf(stderr, "Passed elevated foreground, prompt priority, held releases, local pointer and taps\n");
+  }
   assert(d.observe({-1200, -620}));
   assert(send(1, 1, -2));
   position(-1199, -622);
