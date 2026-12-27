@@ -155,6 +155,7 @@ pub struct Trackpad {
     device: Option<File>,
     packet: u32,
     last: Option<(i16, i16)>,
+    steady: Steady,
     /// The button held by the pad or a trigger.
     down: Option<MouseButton>,
     /// Mouse motions from Steam and distance on the pad during this touch.
@@ -179,6 +180,38 @@ pub struct Trackpad {
     pub keys: bool,
     key: Keys,
     back: Back,
+}
+
+/// Where the thumb is, without the pad's noise: at rest every report is about a
+/// point off, 250 times a second, each another way (measured on a Deck,
+/// 2026-12-26). So the pointer goes a small part of the way to each report,
+/// which evens the noise out and still arrives after the smallest move. It
+/// never stays further behind than the noise reaches: 3 ms at 1000 points a second.
+#[derive(Default)]
+struct Steady {
+    at: (f32, f32),
+    /// The last place given out.
+    given: (f32, f32),
+}
+impl Steady {
+    const PART: f32 = 0.08;
+    /// In points, as is the smallest move worth giving out.
+    const REACH: f32 = 3.;
+    const STEP: f32 = 0.5;
+    fn land(&mut self, p: (f32, f32)) {
+        (self.at, self.given) = (p, p);
+    }
+    /// How far the pointer goes for this report, if at all.
+    fn moved(&mut self, p: (f32, f32)) -> Option<(f32, f32)> {
+        let away = (p.0 - self.at.0, p.1 - self.at.1);
+        let part = Self::PART.max(1. - Self::REACH / away.0.hypot(away.1).max(Self::REACH));
+        self.at = (self.at.0 + away.0 * part, self.at.1 + away.1 * part);
+        let d = (self.at.0 - self.given.0, self.at.1 - self.given.1);
+        (d.0.hypot(d.1) >= Self::STEP).then(|| {
+            self.given = self.at;
+            d
+        })
+    }
 }
 
 /// The left pad as a wheel, by swipes. As on the Deck's own, down is down.
@@ -283,6 +316,7 @@ impl Trackpad {
             device,
             packet: 0,
             last: None,
+            steady: Steady::default(),
             down: None,
             others: 0,
             moved: 0.,
@@ -403,12 +437,15 @@ impl Trackpad {
             self.steam = Some(self.others >= 3);
         }
         self.idle = if touch { 0 } else { self.idle.saturating_add(1) };
-        if let (true, Some(l)) = (touch, self.last) {
-            let scale = WIDTH / 65536.;
-            let d = ((p.0 as f32 - l.0 as f32) * scale, (l.1 as f32 - p.1 as f32) * scale);
-            self.moved += d.0.hypot(d.1);
-            if self.steam != Some(true) && d != (0., 0.) {
-                self.motion(d, mouse, size);
+        if touch {
+            let at = (f32::from(p.0) * WIDTH / 65536., f32::from(p.1) * -WIDTH / 65536.);
+            if self.last.is_none() {
+                self.steady.land(at);
+            } else if let Some(d) = self.steady.moved(at) {
+                self.moved += d.0.hypot(d.1);
+                if self.steam != Some(true) {
+                    self.motion(d, mouse, size);
+                }
             }
         }
         self.last = touch.then_some(p);
@@ -545,6 +582,51 @@ mod tests {
             e.iter().map(|e| if let Event::MouseMotion { xrel, .. } = e { *xrel } else { 0. }).sum()
         }
     }
+    /// The pad's noise as measured: a point off in x and y, each report anew.
+    fn noise(seed: &mut u32) -> f32 {
+        let mut one = || {
+            *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (*seed >> 16) as f32 / 65536. - 0.5
+        };
+        // The sum of twelve has a deviation of one.
+        (0..12).map(|_| one()).sum()
+    }
+    /// Where the pointer is after each report, for a thumb that is at `path`.
+    fn follow(path: impl Fn(usize) -> f32, reports: usize) -> Vec<(f32, f32)> {
+        let (mut s, mut seed, mut at) = (Steady::default(), 1, (0., 0.));
+        s.land((0., 0.));
+        (0..reports)
+            .map(|i| {
+                if let Some(d) = s.moved((path(i) + noise(&mut seed), noise(&mut seed))) {
+                    at = (at.0 + d.0, at.1 + d.1);
+                }
+                at
+            })
+            .collect()
+    }
+    // A finger at rest on the Deck's pad made the cursor jiggle.
+    #[test]
+    fn a_resting_thumb_leaves_the_pointer_alone_and_a_small_move_arrives() {
+        let rest = follow(|_| 0., 5000);
+        let mut length = 0.;
+        for w in rest.windows(2).skip(250) {
+            length += (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+        }
+        // Points a second, 340 before. It wanders less than two points from the thumb.
+        assert!(length / 19. < 15., "{}", length / 19.);
+        assert!(rest[250..].iter().all(|p| p.0.hypot(p.1) < 2.));
+        // Two points in a tenth of a second get there, and so does the way back.
+        for far in [2., 5., 50.] {
+            let there = follow(|i| far * ((i as f32 - 250.) / 25.).clamp(0., 1.) * f32::from(i < 1000), 2000);
+            let mean = |r: std::ops::Range<usize>| r.clone().map(|i| there[i].0).sum::<f32>() / r.len() as f32;
+            assert!((mean(400..1000) - far).abs() < 0.3 && mean(1200..2000).abs() < 0.3, "{far}: {} {}", mean(400..1000), mean(1200..2000));
+            // Within 100 ms of the thumb it is nearly there.
+            assert!(mean(300..310) > far - 1., "{far}: {}", mean(300..310));
+        }
+        // A swipe is never more than the noise behind.
+        let fast = follow(|i| i as f32 * 4., 200);
+        assert!((50..200).all(|i| i as f32 * 4. - fast[i].0 < 7.));
+    }
     // A touch of the pad took the right stick away.
     #[test]
     fn a_touch_of_the_pad_leaves_the_right_stick() {
@@ -570,13 +652,13 @@ mod tests {
         // Up on the pad is up on the screen.
         let e = p.send(TOUCH, 6554, 3277);
         assert!(matches!(e[..], [Event::MouseMotion { x, y, xrel, yrel, .. }]
-            if (x - 740.).abs() < 0.1 && (y - 350.).abs() < 0.1 && xrel > 99. && yrel < -49.));
+            if (x - 740.).abs() < 3. && (y - 350.).abs() < 3. && xrel > 97. && yrel < -48.));
         assert!(matches!(p.send(TOUCH | PRESS, 6554, 3277)[..],
-            [Event::MouseButtonDown { x, mouse_btn: MouseButton::Left, .. }] if (x - 740.).abs() < 0.1));
+            [Event::MouseButtonDown { x, mouse_btn: MouseButton::Left, .. }] if (x - 740.).abs() < 3.));
         // Lifting the thumb lets go, and the next touch starts where it lands.
         assert!(matches!(p.send(0, 0, 0)[..], [Event::MouseButtonUp { .. }]));
         assert!(!p.0.owns_stick() && p.send(TOUCH, -20000, 0).is_empty());
-        assert!(p.0.at.is_some_and(|a| (a.0 - 740.).abs() < 0.1));
+        assert!(p.0.at.is_some_and(|a| (a.0 - 740.).abs() < 3.));
         // So does one after a pause in reading.
         p.1 += 100;
         assert!(p.send(TOUCH, 20000, 0).is_empty());
@@ -588,9 +670,9 @@ mod tests {
         assert_eq!(p.swipe(true), 0.);
         // Another layout: one swipe to learn it.
         assert_eq!(p.swipe(false), 0.);
-        assert!((p.swipe(false) - 228.9).abs() < 0.1);
+        assert!((p.swipe(false) - 228.9).abs() < 3.1);
         // Without Steam the first swipe is late but whole, and so is a click.
-        assert!((Deck::new(None).swipe(false) - 228.9).abs() < 0.1);
+        assert!((Deck::new(None).swipe(false) - 228.9).abs() < 3.1);
         let mut p = Deck::new(None);
         p.send(TOUCH | PRESS, 0, 0);
         let e: Vec<_> = (0..12).flat_map(|_| p.send(0, 0, 0)).collect();
@@ -600,6 +682,13 @@ mod tests {
         p.send(TOUCH | PRESS, 0, 0);
         p.0.other(true);
         assert!((0..12).all(|_| !p.send(TOUCH | PRESS, 0, 0).iter().any(|e| matches!(e, Event::MouseButtonDown { .. }))));
+        // A thumb that only rests says nothing about it.
+        let (mut p, mut seed) = (Deck::new(Some(true)), 1);
+        for _ in 0..500 {
+            p.send(TOUCH, (noise(&mut seed) * 65.) as i16, (noise(&mut seed) * 65.) as i16);
+        }
+        p.send(0, 0, 0);
+        assert_eq!(p.0.steam, Some(true));
         let mut p = Deck::new(Some(false));
         p.send(TOUCH | STEAM, 0, 0);
         assert!(p.send(TOUCH | STEAM, 9000, 0).is_empty() && !p.0.owns_stick());
