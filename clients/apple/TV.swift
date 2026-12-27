@@ -53,6 +53,7 @@ private extension View {
 
 // Keypad keys and More's rows: focus is a Mist fill with Abyss text.
 struct TVKeyStyle: ButtonStyle {
+  static let row = TVKeyStyle(width: nil, height: 80, leading: true)
   var width: CGFloat? = 150
   var height: CGFloat = 96
   var leading = false
@@ -358,6 +359,46 @@ struct TVHome: View {
   #endif
 }
 
+/// One field per invocation. Only tvOS's full-screen editor takes focus.
+private struct TVTextEntry: UIViewRepresentable {
+  let finish: (String?) -> Void
+
+  final class Field: UITextField, UITextFieldDelegate {
+    var finish: ((String?) -> Void)?
+    override var canBecomeFocused: Bool { false }
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      guard window != nil else { return }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, window != nil, finish != nil else { return }
+        if !becomeFirstResponder() { end(nil) }
+      }
+    }
+    func textFieldDidEndEditing(_ textField: UITextField, reason: UITextField.DidEndEditingReason) {
+      end(reason == .committed ? textField.text : nil)
+    }
+    private func end(_ text: String?) {
+      let done = finish
+      finish = nil
+      done?(text)
+    }
+  }
+  func makeUIView(context: Context) -> Field {
+    let field = Field()
+    field.placeholder = T("Type, or hold the microphone button to dictate")
+    field.returnKeyType = .done
+    field.delegate = field
+    field.finish = finish
+    return field
+  }
+  func updateUIView(_ field: Field, context: Context) {}
+  static func dismantleUIView(_ field: Field, coordinator: ()) {
+    field.finish = nil
+    field.resignFirstResponder()
+  }
+}
+
 // The stream fills the screen. Play/Pause on the Siri Remote, or View and Menu
 // together on any controller, opens the quick menu in the middle: a swipe, the
 // clickpad's edges, a stick or the D-pad light a spot, Select or A takes it, Back
@@ -370,7 +411,6 @@ struct SessionView: View {
   @State private var more = false
   @State private var stats = false
   @State private var typing = false
-  @State private var typed = ""
   @State private var toast: String?
   @State private var touched = Date()
   // Focus left More's buttons for a menu of its own (Bandwidth, Frame rate).
@@ -384,7 +424,8 @@ struct SessionView: View {
     let fps = link.stats.fps > 0 ? decimals(link.stats.fps, 0) : "–"
     return "\(rtt) · \(link.streamHeight)p\(fps) · " + T("\(decimals(link.stats.kbps / 1000, 1)) Mb/s")
   }
-  private var open: Bool { menu.shown || more }
+  private var open: Bool { menu.shown || more || typing }
+  private var connected: Bool { link.active && !link.lost && !link.suspended && link.reconnecting == nil }
   private func openMenu() {
     touched = Date()
     toast = nil
@@ -409,10 +450,11 @@ struct SessionView: View {
       touched = Date()
       inMenu = false
       more = true
+    case .type: typing = connected
     case .search:
       link.press(spot: id)
       // What is searched for has to be typed.
-      if GCKeyboard.coalesced == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { typing = true } }
+      if GCKeyboard.coalesced == nil { typing = connected }
     case nil: if let s = own.shortcut(id) { link.combo(s.keys) }
     default: link.press(spot: id)
     }
@@ -464,13 +506,17 @@ struct SessionView: View {
           Text(summary).font(.system(size: 21, design: .monospaced)).foregroundStyle(Color.haze)
         }
       }.padding(.horizontal, 32).padding(.bottom, 24)
-      // The system keyboard, with its own dictation (hold the remote's
-      // microphone button): what's written goes to the computer.
-      Button { more = false; typing = true } label: { Label(T("Type"), systemImage: "keyboard") }
-        .focused($focus, equals: "type")
       Button { touched = Date(); link.setSoundHere(!link.audio.listen) } label: {
         Label(link.audio.listen ? T("Sound on") : T("Sound off"), systemImage: link.audio.listen ? "speaker.wave.2.fill" : "speaker.slash.fill")
       }.focused($focus, equals: "sound")
+        // Up from the first row is the short way to the last one, and back.
+        .onMoveCommand { if $0 == .up { focus = "end" } }
+      Button {} label: { Label(T("Delete"), systemImage: "delete.left") }
+        .buttonStyle(TVHoldStyle { down in
+          touched = down ? .distantFuture : Date()
+          link.hold(42, down: down)
+        })
+        .focused($focus, equals: "delete")
       Menu {
         ForEach([Bandwidth.standard] + Bandwidth.limits, id: \.self) { mbps in
           Button { link.setLimit(mbps) } label: {
@@ -495,47 +541,35 @@ struct SessionView: View {
       }.focused($focus, equals: "stats")
       Button(role: .destructive) { link.disconnect() } label: { Label(T("End session"), systemImage: "xmark") }
         .focused($focus, equals: "end")
+        .onMoveCommand { if $0 == .down { focus = "sound" } }
       Text(T("Hold the click and let go to right-click. Press and slide to drag."))
         .font(.system(size: 21)).foregroundStyle(Color.haze)
         .frame(maxWidth: .infinity).padding(.top, 8)
     }
     .font(.system(size: 29, weight: .medium))
-    .buttonStyle(TVKeyStyle(width: nil, height: 80, leading: true))
+    .buttonStyle(TVKeyStyle.row)
     .padding(.top, 40).padding([.horizontal, .bottom], 24)
     .frame(width: 640)
     .modifier(RingGlass(shape: RoundedRectangle(cornerRadius: 42, style: .continuous), plain: UIAccessibility.isReduceTransparencyEnabled))
     .foregroundStyle(Color.mist)
     .environment(\.colorScheme, .dark)
-    .onAppear { Task { focus = "type" } }  // defaultFocus isn't followed here.
+    .onAppear { Task { focus = "end" } }  // defaultFocus isn't followed here.
   }
   /// Sends text as typed keys, a line break as Return.
   static func send(_ text: String, to link: Link) {
     for c in text.utf16 { link.key(c == 10 ? 13 : c) }
-  }
-  private var typeSheet: some View {
-    VStack(spacing: 36) {
-      Text(T("Type on \(link.hostName)")).font(.system(size: 38, weight: .bold))
-      TextField(T("Type, or hold the microphone button to dictate"), text: $typed)
-        .onSubmit {
-          Self.send(typed, to: link)
-          typed = ""
-        }
-        .frame(width: 1100)
-      HStack(spacing: 40) {
-        Button {} label: { Label(T("Return"), systemImage: "return") }.buttonStyle(TVHoldStyle(link: link, usage: 40))
-        Button {} label: { Label(T("Delete"), systemImage: "delete.left") }.buttonStyle(TVHoldStyle(link: link, usage: 42))
-        Button {} label: { Label(T("Escape"), systemImage: "escape") }.buttonStyle(TVHoldStyle(link: link, usage: 41))
-        Button(T("Done")) { typing = false }
-      }.buttonStyle(TVKeyStyle(width: 260, height: 84)).font(.system(size: 29, weight: .medium))
-      Text(T("Each line is sent when you finish it."))
-        .font(.system(size: 23)).foregroundStyle(Color.haze)
-    }.padding(80).foregroundStyle(Color.mist)
+    #if FIXTURE
+    if CommandLine.arguments.contains("--tv-typing"), let picture = link.surface {
+      picture.accessibilityValue = (picture.accessibilityValue ?? "") + text
+    }
+    #endif
   }
   var body: some View {
     ZStack {
       Display(link: link).id(link.revision)
         .ignoresSafeArea()
         .disabled(open || link.lost)
+        .focused($focus, equals: "picture")
       #if FIXTURE && targetEnvironment(simulator)
       if CommandLine.arguments.contains("--ui-stream") { ExampleDesktop().ignoresSafeArea().allowsHitTesting(false) }
       #endif
@@ -592,6 +626,12 @@ struct SessionView: View {
       if !link.lost {
         ringView.ignoresSafeArea()
         if more { moreView.transition(.opacity.combined(with: .scale(scale: 0.96))) }
+        if typing && connected {
+          TVTextEntry { text in
+            typing = false
+            if connected, let text, !text.isEmpty { Self.send(text, to: link) }
+          }.frame(width: 0, height: 0).clipped()
+        }
       }
     }
     .animation(.easeOut(duration: 0.14), value: more)
@@ -599,10 +639,14 @@ struct SessionView: View {
     // Back and B close the menu. Without it they never leave the
     // stream: the remote's Back is Escape there (Remote.swift), B the game's.
     .onExitCommand {
+      if typing { return }
       if open { close(); return }
       if link.lost { link.disconnect() }
     }
-    .onPlayPauseCommand { if open { close() } else if !link.lost { openMenu() } }
+    .onPlayPauseCommand {
+      if typing { return }
+      if open { close() } else if !link.lost { openMenu() }
+    }
     .onChange(of: focus) { old, new in
       touched = Date()
       inMenu = more && new == nil && old != nil
@@ -615,9 +659,14 @@ struct SessionView: View {
       }
     }
     .onChange(of: open) {
+      link.controlsOpen = open
       link.surface?.cancelInput()
+      if open { link.mouseButtonsUp() }
       link.pauseControllers(open)
+      if !open && !link.lost { focus = "picture" }
     }
+    .onDisappear { link.controlsOpen = false }
+    .onChange(of: connected) { if !connected { typing = false } }
     .onChange(of: link.lost) { if link.lost { close() } }
     .onReceive(NotificationCenter.default.publisher(for: .init("PadBar"))) { _ in
       if !link.lost && !open { openMenu() }
@@ -634,7 +683,6 @@ struct SessionView: View {
           ? T("Press View and Menu together for the menu") : T("Press Play/Pause for the menu")
       }
     }
-    .sheet(isPresented: $typing) { typeSheet }
     #if FIXTURE
     .task {
       if CommandLine.arguments.contains("--tv-more") { openMenu(); act("laminar"); menu.close(); touched = .distantFuture }

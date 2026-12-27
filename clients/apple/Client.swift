@@ -3362,8 +3362,10 @@ struct ViewerContent: View {
           link.asked = true  // iOS's question before a paste does this too.
           #endif
         }
+        #if os(tvOS)
+        link.pauseControllers(phase != .active || link.controlsOpen)
+        #else
         link.pauseControllers(phase != .active)
-        #if !os(tvOS)
         link.dictation.seen = phase == .active
         #endif
         if phase == .background && link.desired {

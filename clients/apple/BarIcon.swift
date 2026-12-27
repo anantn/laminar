@@ -589,7 +589,7 @@ struct BarShape {
 
 /// The quick menu's spots on every viewer (icons.json "ring"), besides the person's own shortcuts.
 enum RingSpot: String, CaseIterable {
-  case pointer, windows, dictate, search, lockMouse, escape, keyboard, laminar, `return`, fullScreen
+  case pointer, windows, dictate, search, lockMouse, escape, keyboard, laminar, `return`, fullScreen, type
   var title: String {
     switch self {
     case .pointer: return T("Use pointer")
@@ -602,6 +602,7 @@ enum RingSpot: String, CaseIterable {
     case .laminar: return T("Laminar")
     case .return: return T("Return")
     case .fullScreen: return T("Full screen")
+    case .type: return T("Type")
     }
   }
   /// Its title while it is on.
@@ -617,6 +618,7 @@ enum RingSpot: String, CaseIterable {
     case .laminar: return nil
     case .return: return nil
     case .fullScreen: return T("Exit full screen")
+    case .type: return nil
     }
   }
   /// Its letter on a keyboard, while the menu is open.
@@ -632,6 +634,7 @@ enum RingSpot: String, CaseIterable {
     case .laminar: return nil
     case .return: return nil
     case .fullScreen: return "F" // English
+    case .type: return nil
     }
   }
   /// Its title on a Mac computer.
@@ -647,6 +650,7 @@ enum RingSpot: String, CaseIterable {
     case .laminar: return nil
     case .return: return nil
     case .fullScreen: return nil
+    case .type: return nil
     }
   }
   /// Its icon, empty for the logo.
@@ -662,6 +666,7 @@ enum RingSpot: String, CaseIterable {
     case .laminar: return ""
     case .return: return "return"
     case .fullScreen: return "fullScreen"
+    case .type: return "keyboard"
     }
   }
   var thenIcon: String? {
@@ -676,6 +681,7 @@ enum RingSpot: String, CaseIterable {
     case .laminar: return nil
     case .return: return nil
     case .fullScreen: return nil
+    case .type: return nil
     }
   }
   /// The viewers that have it.
@@ -691,11 +697,12 @@ enum RingSpot: String, CaseIterable {
     case .laminar: return ["mac", "iphone", "tv", "android", "windows", "linux", "deck", "web"]
     case .return: return ["iphone", "tv", "android", "deck", "web"]
     case .fullScreen: return ["mac", "windows", "linux", "web"]
+    case .type: return ["tv"]
     }
   }
   static let touch: [RingSpot] = [.pointer, .windows, .dictate, .search, .keyboard, .return, .laminar]
   static let desktop: [RingSpot] = [.lockMouse, .fullScreen, .windows, .dictate, .search, .laminar]
-  static let tv: [RingSpot] = [.escape, .return, .windows, .search, .laminar]
+  static let tv: [RingSpot] = [.escape, .return, .type, .windows, .search, .laminar]
   static let most = (pulled: 8, whole: 8)
 }
 

@@ -24,14 +24,13 @@ extension Link {
   func letGo() { for usage in heldHere.keys { hold(usage, down: false) } }
 }
 
-/// A key of the Type page: down while the remote is pressed.
+/// A row in More that stays down while the remote is pressed.
 struct TVHoldStyle: ButtonStyle {
-  let link: Link
-  let usage: UInt16
+  let changed: (Bool) -> Void
   func makeBody(configuration: Configuration) -> some View {
-    TVKeyStyle(width: 260, height: 84).makeBody(configuration: configuration)
-      .onChange(of: configuration.isPressed) { link.hold(usage, down: configuration.isPressed) }
-      .onDisappear { link.hold(usage, down: false) }
+    TVKeyStyle.row.makeBody(configuration: configuration)
+      .onChange(of: configuration.isPressed) { changed(configuration.isPressed) }
+      .onDisappear { changed(false) }
   }
 }
 
@@ -49,6 +48,12 @@ extension Surface {
   // Indirect UIKit touches preserve lift boundaries even at the center
   // of the remote. A thumbstick on an extended pad never moves the mouse.
   func installRemote() {
+    #if FIXTURE
+    if CommandLine.arguments.contains("--tv-typing") {
+      isAccessibilityElement = true
+      accessibilityIdentifier = "tv-picture"
+    }
+    #endif
     let pan = UIPanGestureRecognizer(target: self, action: #selector(slide))
     pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
     addGestureRecognizer(pan)
