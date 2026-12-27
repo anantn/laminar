@@ -657,7 +657,7 @@ impl Hud {
         self.hits.clear();
         if state == State::Reconnecting {
             dim(c, p, w, h)?;
-            chip(c, p, w, h, host, now - self.quiet_since)?;
+            chip(c, p, w, h, host, now - self.quiet_since, "")?;
         }
         if self.mic == Some(true) && !self.open() {
             // A live mic: one small coral dot; a click opens More.
@@ -1440,13 +1440,24 @@ pub fn dim(c: &mut WindowCanvas, p: &Painter, w: f32, h: f32) -> Result<()> {
     Ok(())
 }
 
-pub fn chip(c: &mut WindowCanvas, p: &mut Painter, w: f32, h: f32, host: &str, secs: f64) -> Result<()> {
-    let text = tr!("Reconnecting to {host}… {seconds} s", host = host, seconds = secs.max(0.) as u64);
+pub fn chip(c: &mut WindowCanvas, p: &mut Painter, w: f32, h: f32, host: &str, secs: f64, cause: &str) -> Result<()> {
+    let (text, more) = if cause == laminar_live::ASKING {
+        (tr!("{name} asks for permission", name = host), Some(tr!("Someone at {name} has to answer.", name = host)))
+    } else {
+        (tr!("Reconnecting to {host}… {seconds} s", host = host, seconds = secs.max(0.) as u64), None)
+    };
     let (tw, _) = p.measure(&text, Font::Semi(14))?;
-    let r = FRect::new((w - tw - 64.) / 2., (h - 44.) / 2., tw + 64., 44.);
+    let (wide, tall) = match &more {
+        Some(line) => (tw.max(p.measure(line, Font::Ui(13))?.0), 58.),
+        None => (tw, 44.),
+    };
+    let r = FRect::new((w - wide - 64.) / 2., (h - tall) / 2., wide + 64., tall);
     p.rrect(c, r, 18., OVERLAY_STRONG)?;
-    p.mark(c, r.x + 16., r.y + 14., 16., State::Reconnecting)?;
-    p.text(c, &text, r.x + 46., r.y + 13., Font::Semi(14), MIST)?;
+    p.mark(c, r.x + 16., h / 2. - 8., 16., State::Reconnecting)?;
+    p.text(c, &text, r.x + 46., r.y + if more.is_some() { 9. } else { 13. }, Font::Semi(14), MIST)?;
+    if let Some(line) = more {
+        p.text(c, &line, r.x + 46., r.y + 30., Font::Ui(13), HAZE)?;
+    }
     Ok(())
 }
 
@@ -1507,6 +1518,8 @@ pub fn lost(
         tr!("Removed from {host}", host = host)
     } else if in_use {
         tr!("{host} is in use", host = host)
+    } else if cause == laminar_live::ASKING {
+        tr!("{name} asks for permission", name = host)
     } else if streamed {
         tr!("Lost connection to {host}", host = host)
     } else {
@@ -1523,6 +1536,8 @@ pub fn lost(
         (tr!("Pair again to connect.").into(), "")
     } else if in_use {
         (tr!("{host} is showing on another device. Take over to show it here.", host = host), "")
+    } else if cause == laminar_live::ASKING {
+        (tr!("Someone at {name} has to answer.", name = host), "")
     } else if streamed {
         (
             laminar_live::viewer::lost_text(host),
@@ -1736,6 +1751,7 @@ mod busy_tests {
         assert!(super::forgotten(laminar_live::FORGOTTEN));
         // Restarting dials again at once; a dropped link keeps trying.
         assert!(!super::ended(laminar_live::RESTARTING));
+        assert!(!super::ended(laminar_live::ASKING));
         assert!(!super::ended("UDP consent expired"));
     }
     #[test]

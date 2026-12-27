@@ -587,7 +587,10 @@ fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedL
     ) {
         if (link.says.isNotEmpty()) LockedNotice(link.says, null, {}) { link.says = "" }
         else if (locked != 0 && !hidden) LockedNotice(
-            if (locked == 2) F("{name} asks for permission", title) else F("{name} is locked", title), if (!allowed) null else if (locked == 2) T("Answer here") else T("Unlock here"), answer,
+            if (locked == 2) F("{name} asks for permission", title) +
+                (if (allowed) "" else "\n" + F("End the session to answer at {name}.", title))
+            else F("{name} is locked", title),
+            if (!allowed) null else if (locked == 2) T("Answer here") else T("Unlock here"), answer,
         ) { hidden = true }
     }
 }
@@ -762,7 +765,7 @@ private fun LockedSetup(computer: String, pc: String, addresses: List<String>, c
     }
     val (title, text) = when {
         !lock -> T("Set a screen lock first") to F("This phone has to check that it’s you before it opens {name}.", pc)
-        end == null -> F("Type this on {name}", pc) to F("On {name}, open Laminar, choose Let a device in when locked, and type these digits.", pc)
+        end == null -> F("Type this on {name}", pc) to F("At {name} itself, open Laminar, choose Let a device in when locked, and type these digits.", pc)
         end == End.Joined -> F("{name} is ready", pc) to T("You can answer its permission prompts and sign in from this phone.")
         end == End.WrongCode -> T("Those weren’t the digits") to F("Get a new code and type it on {name}.", pc)
         end == End.Unreachable -> F("{name} doesn’t answer", pc) to T("It may be off, or on another network.")

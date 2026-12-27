@@ -612,6 +612,15 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   /// What locks it is a permission prompt.
   @Published var hostAsks = false
+  enum PermissionNotice { case allowed, connected, retrying }
+  func permissionNotice(_ state: PermissionNotice) -> String {
+    let title = T("\(hostName) asks for permission")
+    switch state {
+    case .allowed: return title
+    case .connected: return title + "\n" + T("End the session to answer at \(hostName).")
+    case .retrying: return title + "\n" + T("Someone at \(hostName) has to answer.")
+    }
+  }
   #if !os(tvOS)
   /// The PC's lock screen, sign-in screen and prompts.
   let lockedScreens = LockedLink()
@@ -1012,6 +1021,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   // Final reasons (live_end): 2 Disconnect, 3 this device removed, 6 no
   // HEVC decoder. Like takenOver, Lost says why and nothing retries.
   @Published var endedWhy: Int32 = 0
+  @Published var retryAsking = false
   // The host said it is restarting (an install): keep dialling for 30 s.
   private var restarting: Date?
   /// Nothing answered, or the code was wrong: the pairing page says which.
@@ -1469,6 +1479,7 @@ final class Link: ObservableObject, @unchecked Sendable {
             return
           }
           #endif
+          self.retryAsking = false
           // The first window's session is over, or the monitor is gone.
           if refused { self.reconnecting = nil }
           // A busy answer always ends in Take over, never in core's text.
@@ -1645,6 +1656,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         self.takesCopies = false
         self.macLocked = false
         self.hostAsks = false
+        self.retryAsking = false
         self.consumeModifiers(clearAll: true)
         self.remoteWindows = windows
         self.remoteMac = mac
@@ -1967,6 +1979,7 @@ final class Link: ObservableObject, @unchecked Sendable {
       DispatchQueue.main.async {
         self.stop(drain: false, switching: switching)
         self.leftCleanly = false
+        self.retryAsking = why == 5
         if taken || why == 2 || why == 3 || why == 6 {
           self.worker.async { self.endFresh() }
           if why == 6 { self.desired = false }
@@ -2098,6 +2111,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     status = ""
     shownCode = nil
     reconnecting = nil
+    retryAsking = false
     lost = false
     takenOver = false
     endedWhy = 0
@@ -3169,6 +3183,8 @@ struct ViewerContent: View {
             }
           }
           link.macLocked = CommandLine.arguments.contains("--ui-mac-locked")
+          // --ui-asks: a permission prompt is up there, also with --ui-reconnecting.
+          if CommandLine.arguments.contains("--ui-asks") { (link.macLocked, link.hostAsks, link.retryAsking) = (true, true, true) }
           if let text = argument("--ui-copying") { link.copying = text }
           if CommandLine.arguments.contains("--ui-reconnecting") { link.reconnecting = Date() }
           if CommandLine.arguments.contains("--ui-lost") { link.lost = true }
@@ -3199,12 +3215,13 @@ struct ViewerContent: View {
           if CommandLine.arguments.contains("--ui-half-open") { link.posture(true) }
           if let words = argument("--ui-dictate") { words.isEmpty ? link.dictation.previewLoading() : link.dictation.preview(words) }
           if CommandLine.arguments.contains("--ui-mic") { link.audio.mic = true }
-          // --ui-locked asks|locked|says|prompt|again|signin|setup, with --ui-locked-picture FILE.
+          // --ui-locked asks|asks-there|locked|says|prompt|again|signin|setup, with --ui-locked-picture FILE.
           if let what = argument("--ui-locked") {
             var pc = Computer(id: "locked-test", address: "Office PC", name: "Office PC")
             pc.windows = true
+            if what == "asks-there" { pc.id = "not-let-in" }
             link.selected = pc
-            (link.macLocked, link.hostAsks) = (true, what == "asks")
+            (link.macLocked, link.hostAsks) = (true, what == "asks" || what == "asks-there")
             if what == "says" { link.lockedScreens.says = "Office PC can’t show this screen\nSomeone at Office PC has to answer." }
             if let file = argument("--ui-locked-picture"), let picture = UIImage(contentsOfFile: file)?.cgImage {
               link.lockedScreens.preview(what == "signin" ? .lock : .prompt, picture, name: "Office PC",

@@ -705,12 +705,7 @@ impl<'a> Locked<'a> {
         let (text, action) = if !self.says.is_empty() {
             (self.says.clone(), None)
         } else if self.is != 0 && !self.hidden {
-            let (what, act) = if self.is == 2 {
-                (tr!("{name} asks for permission", name = self.name), tr!("Answer here"))
-            } else {
-                (tr!("{name} is locked", name = self.name), tr!("Unlock here"))
-            };
-            (what, self.allowed.then_some(act))
+            notice_words(&self.name, self.is, self.allowed)
         } else {
             return Ok(());
         };
@@ -842,7 +837,7 @@ impl<'a> Locked<'a> {
     /// For the pictures of `bar_shot`.
     pub fn example(&mut self, what: &str, picture: Option<String>) -> Result<()> {
         self.name = "Office PC".into();
-        (self.allowed, self.is) = (cfg!(windows), if what == "asks" { 2 } else { 1 });
+        (self.allowed, self.is) = (cfg!(windows) && what != "asks-there", if matches!(what, "asks" | "asks-there") { 2 } else { 1 });
         if what == "says" {
             self.says = "Office PC can’t show this screen\nSomeone at Office PC has to answer.".into(); // English
         }
@@ -867,12 +862,32 @@ impl Drop for Locked<'_> {
     }
 }
 
+fn notice_words(name: &str, is: u32, allowed: bool) -> (String, Option<&'static str>) {
+    if is == 2 {
+        let mut text = tr!("{name} asks for permission", name = name);
+        if !allowed {
+            text.push('\n');
+            text.push_str(&tr!("End the session to answer at {name}.", name = name));
+        }
+        (text, allowed.then_some(tr!("Answer here")))
+    } else {
+        (tr!("{name} is locked", name = name), allowed.then_some(tr!("Unlock here")))
+    }
+}
+
 /// How long to go on dialling after someone signed in from here: the host
 /// starts with their desktop.
 pub fn signed_in() -> Instant {
     Instant::now() + Duration::from_secs(60)
 }
 
+#[test]
+fn who_can_answer() {
+    assert_eq!(notice_words("PC", 2, false), ("PC asks for permission\nEnd the session to answer at PC.".into(), None)); // English
+    assert_eq!(notice_words("PC", 2, true), ("PC asks for permission".into(), Some("Answer here"))); // English
+    assert_eq!(notice_words("PC", 1, false), ("PC is locked".into(), None)); // English
+    assert_eq!(notice_words("PC", 1, true), ("PC is locked".into(), Some("Unlock here"))); // English
+}
 #[test]
 fn an_address_without_its_port() {
     for (from, to) in [("gamepc:49761", "gamepc"), ("gamepc", "gamepc"), ("[fe80::1]:49761", "fe80::1"), ("fe80::1", "fe80::1"), ("10.0.0.2:1", "10.0.0.2")] {

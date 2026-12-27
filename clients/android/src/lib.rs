@@ -283,7 +283,7 @@ fn tell(state: &Mutex<State>, notice: impl Into<String>) {
 fn say(state: &Mutex<State>, phase: &'static str, text: impl Into<String>) {
     let mut s = state.lock().unwrap();
     s.streamed |= phase == "streaming";
-    (s.phase, s.text) = (phase, text.into());
+    (s.phase, s.text, s.why) = (phase, text.into(), "");
 }
 enum Event {
     /// The stream's window, or none while the app is away, and its pixels
@@ -641,7 +641,9 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         };
         {
             let mut s = state.lock().unwrap();
-            (s.phase, s.why, s.streamed) = (phase, why, streamed);
+            // Asking retries just like a dropped connection. Only the words differ.
+            let shown = if cause == laminar_live::ASKING { "asking" } else { why };
+            (s.phase, s.why, s.streamed) = (phase, shown, streamed);
             let title = computer.title();
             s.text = if title.is_empty() { &r.address } else { title }.into();
         }

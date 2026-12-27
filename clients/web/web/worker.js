@@ -3,7 +3,11 @@ import { bytes, load, save, speak, start } from './system.js';
 import { T, set } from './say.js';
 
 const post = (m, move = []) => postMessage(m, move);
-const end = (e) => post({ do: 'end', why: e.message, final: e.final, away: e.away });
+const end = (e) => post({
+  do: 'end', why: e.message, final: e.final, away: e.away,
+  // web_step returns the translated text of laminar_live::ASKING.
+  asking: e.message === T`Windows is asking for permission on the computer. Someone there needs to answer it.`,
+});
 
 let wasm, w;
 const loaded = start().then((e) => { wasm = e; });

@@ -307,7 +307,10 @@ class Main : ComponentActivity() {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), Alignment.Center) {
                     Row(Modifier.glass(CircleShape).padding(18.dp, 11.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                         Mark(1)
-                        Text(F("Reconnecting to {name}…", state.getString("text")))
+                        val host = state.getString("text")
+                        if (state.optString("why") == "asking") {
+                            Text(F("{name} asks for permission", host) + "\n" + F("Someone at {name} has to answer.", host))
+                        } else Text(F("Reconnecting to {name}…", host))
                     }
                 }
             }
@@ -353,6 +356,7 @@ class Main : ComponentActivity() {
             while (!away) { away = access.answers(target.routes); delay(4000) }
         }
         val (title, text) = if (away) F("{name} is locked", host) to T("Nobody is signed in there. Sign in from here to go on.") else when (state.getString("why")) {
+            "asking" -> F("{name} asks for permission", host) to F("Someone at {name} has to answer.", host)
             "taken" -> T("Another device took over") to F("Reconnect to take {name} back.", host)
             "ended" -> F("{name} ended the session", host) to T("Someone pressed Disconnect there.")
             "removed" -> F("Removed from {name}", host) to T("Pair again to connect.")

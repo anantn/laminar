@@ -517,14 +517,15 @@ struct LockedSays: View {
   @ObservedObject var link: Link
   @ObservedObject var locked: LockedLink
   @State private var hidden = false
-  @State private var allowed = false
+  @State private var allowed: Bool?
   var body: some View {
     Group {
       if !locked.open {
         if !locked.says.isEmpty {
           LockedNotice(text: locked.says, act: {}, dismiss: { locked.says = "" })
         } else if link.macLocked && !hidden {
-          LockedNotice(text: link.hostAsks ? T("\(link.hostName) asks for permission") : T("\(link.hostName) is locked"),
+          let allowed = allowed ?? (LockedAccess.of(link.selected) != nil)
+          LockedNotice(text: link.hostAsks ? link.permissionNotice(allowed ? .allowed : .connected) : T("\(link.hostName) is locked"),
                        action: !allowed ? nil : link.hostAsks ? T("Answer here") : T("Unlock here"),
                        act: { link.showLocked() }, dismiss: { hidden = true })
         }
@@ -532,7 +533,7 @@ struct LockedSays: View {
     }
     .onChange(of: link.macLocked, initial: true) {
       hidden = false
-      allowed = link.macLocked && LockedAccess.of(link.selected) != nil
+      allowed = link.macLocked ? LockedAccess.of(link.selected) != nil : nil
       if !link.macLocked { locked.says = "" }
     }
     .onChange(of: link.hostAsks) { hidden = false }
@@ -932,7 +933,7 @@ struct LockedSetup: View {
   }
   func text(_ pc: String) -> String {
     switch end {
-    case nil: T("On \(pc), open Laminar, choose Let a device in when locked, and type these digits.")
+    case nil: T("At \(pc) itself, open Laminar, choose Let a device in when locked, and type these digits.")
     case .joined: T("You can answer its permission prompts and sign in from this \(LockedLink.device).")
     case .wrongCode: T("Get a new code and type it on \(pc).")
     case .unreachable: T("It may be off, or on another network.")
