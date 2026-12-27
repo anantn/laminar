@@ -39,6 +39,7 @@ struct Desk {
   wl_display *d = nullptr;
   wl_registry *registry = nullptr;
   bool dataControl = false;
+  bool hyprland = false; // it announces protocols of its own
   uint32_t management = 0;
   wl_shm *shm = nullptr;
   wl_seat *seat = nullptr;
@@ -102,6 +103,7 @@ private:
   static void added(void *self, wl_registry *r, uint32_t name, const char *is, uint32_t v) {
     auto &me = *static_cast<Desk *>(self);
     std::string_view s = is;
+    if (s.starts_with("hyprland_")) me.hyprland = true;
     if (s == "ext_data_control_manager_v1") me.dataControl = true;
     else if (s == "zwlr_output_manager_v1") me.management = name;
     else if (s == wl_shm_interface.name) take(me.shm, r, name, wl_shm_interface, v, 1);

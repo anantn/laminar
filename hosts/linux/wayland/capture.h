@@ -9,6 +9,7 @@ struct Shown : Pages {
   std::array<Shared, 4> memory;
   ext_image_capture_source_v1 *source = nullptr;
   std::unique_ptr<Shots> shots;
+  std::atomic<bool> paint{false};
   std::string id;
   int hz = 60000;
   bool turned = false; // red and blue are swapped
@@ -28,12 +29,16 @@ struct Shown : Pages {
     if (!o) return fprintf(stderr, "No monitor %s\n", want.c_str()), false;
     id = o->id, hz = o->hz;
     source = ext_output_image_capture_source_manager_v1_create_source(desk->sources, o->it);
-    shots = std::make_unique<Shots>();
-    shots->open(ext_image_copy_capture_manager_v1_create_session(desk->capture, source, 0)); // without the pointer
+    session(false);
     for (int i = 0; i < 100 && !shots->settled && !shots->over; ++i)
       if (!desk->turn(20)) return false;
     w = shots->w, h = shots->h;
     return shots->settled && w && h;
+  }
+  void session(bool cursor) {
+    shots = std::make_unique<Shots>();
+    shots->open(ext_image_copy_capture_manager_v1_create_session(desk->capture, source,
+        cursor ? EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_OPTIONS_PAINT_CURSORS : 0));
   }
   bool prepare() {
     // Use the formats offered for capture. Even a 10-bit output can give 8 bits a colour.
@@ -63,13 +68,19 @@ struct Shown : Pages {
       auto next = steady_clock::now();
       unsigned w = shots->w, h = shots->h;
       int bad = 0;
+      bool painted = false;
       while (!stop.stop_requested()) {
         if (faster) std::this_thread::sleep_until(next);
-        shots->ask(memory[back - &slots[0]], w, h);
-        while (shots->now == Shots::Waiting && !shots->over) {
+        shots->end();
+        while (!shots->over) {
           if (stop.stop_requested()) return;
+          // Only a new session can change this. On a still screen the
+          // outstanding request might never finish.
+          if (bool want = paint.load(); want != painted) session(painted = want);
+          if (shots->settled && shots->now == Shots::Idle) shots->ask(memory[back - &slots[0]], w, h);
+          if (shots->now == Shots::Ready || shots->now == Shots::Failed) break;
           if (!desk->turn(100)) return fail("The desktop is gone");
-          if (shots->w != w || shots->h != h) return fail("The screen changed its size");
+          if (shots->settled && (shots->w != w || shots->h != h)) return fail("The screen changed its size");
         }
         if (shots->over) return fail("The desktop ended the capture");
         if (shots->now == Shots::Failed) {

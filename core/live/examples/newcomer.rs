@@ -121,6 +121,8 @@ fn see(viewer: Dialed, seconds: u64, steps: &[&str]) -> Result<()> {
             println!("{:.2} s: {}", start.elapsed().as_secs_f32(), ["open", "locked", "asks for permission"][s.locked.min(2) as usize]);
         }
         if let Some((shape, pixels)) = viewer.cursor() {
+            let visible = pixels.chunks_exact(4).any(|p| p[3] != 0);
+            println!("{:.2} s: cursor {}x{} visible={visible}", start.elapsed().as_secs_f32(), shape.width, shape.height);
             let locked = shape.width == 1 && shape.height == 1 && pixels == [0; 4];
             if cursor != Some(locked) {
                 println!("{:.2} s: pointer {}", start.elapsed().as_secs_f32(), if locked { "locked" } else { "free" });
