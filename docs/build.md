@@ -29,7 +29,7 @@ Please use rustup instead of your system's `cargo` package, because it installs 
 
 ## On a Mac
 
-You need a Mac with an Apple chip and macOS 27 or later.
+You need a Mac with an Apple chip and macOS 26 or later.
 
 1. Install Xcode 27.3 from the App Store and open it once. If the build finds only the command line tools, run `sudo xcode-select --switch /Applications/Xcode.app`.
 2. Install [CMake](https://cmake.org/download/) (or run `brew install cmake`).

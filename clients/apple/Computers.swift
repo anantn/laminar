@@ -1278,19 +1278,23 @@ struct ComputerList: View {
     } description: {
       Text(T("Open Laminar on a computer on this network, or add one by its address."))
     } actions: {
-      if computers.local != .notAsked { LocalSearch(computers: computers, centred: true).font(.callout).multilineTextAlignment(.center) }
       #if os(macOS)
       // Below each other where a language's words are too long for one row.
       // One view with the message: macOS puts several actions beside each other, out of the window.
       VStack {
+        search.fixedSize(horizontal: false, vertical: true)
         ViewThatFits(in: .horizontal) { HStack { emptyActions }; VStack { emptyActions }.fixedSize() }
         messages.font(.callout).foregroundStyle(.secondary)
       }
       #else
+      search
       emptyActions
       messages.font(.callout).foregroundStyle(.secondary)
       #endif
     }
+  }
+  @ViewBuilder private var search: some View {
+    if computers.local != .notAsked { LocalSearch(computers: computers, centred: true).font(.callout).multilineTextAlignment(.center) }
   }
   #endif
   @ViewBuilder private var content: some View {

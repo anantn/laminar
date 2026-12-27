@@ -81,6 +81,8 @@ struct GuidePlan: Equatable {
   /// Has Laminar ask macOS for this permission once more.
   var ask: (String) -> Void = { _ in }
   let app: URL
+  /// Which dialogs macOS shows. The tests set it.
+  var version = ProcessInfo.processInfo.operatingSystemVersion
   private var panel: NSPanel?
   private var timer: Timer?
   private var from = NSPoint.zero
@@ -115,13 +117,13 @@ struct GuidePlan: Equatable {
   /// The engine has just asked macOS.
   func wasAsked(_ id: String) {
     guard id == self.id, opening != nil else { return }
-    let silent = id == "control" && ControlAccess.asks(ProcessInfo.processInfo.operatingSystemVersion)
+    let silent = id == "control" && ControlAccess.asks(version)
     opening = Date(timeIntervalSinceNow: silent ? 0.2 : 1)
   }
 
   func begin(_ id: String) {
     (self.id, step, picking, next, unclear, asked) = (id, 0, false, nil, nil, false)
-    if let panel { panel.contentView = Hosting(rootView: GuideCard(guide: self, plan: .of(id))) }
+    if let panel { panel.contentView = Hosting(rootView: GuideCard(guide: self, plan: .of(id, version))) }
   }
 
   func again() {
@@ -185,7 +187,7 @@ struct GuidePlan: Equatable {
   func take(_ scene: GuideScene, now: Date = Date()) {
     guard let id else { return }
     if picking != scene.picker { picking = scene.picker }
-    guard let at = GuidePlan.of(id).step(scene), at != step else { unclear = nil; return }
+    guard let at = GuidePlan.of(id, version).step(scene), at != step else { unclear = nil; return }
     if at < step {
       let since = unclear ?? now
       unclear = since
@@ -247,7 +249,7 @@ struct GuidePlan: Equatable {
     panel.isReleasedWhenClosed = false
     panel.becomesKeyOnlyIfNeeded = true
     panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.modalPanelWindow)) + 1)
-    panel.contentView = Hosting(rootView: GuideCard(guide: self, plan: .of(id ?? "screen")))
+    panel.contentView = Hosting(rootView: GuideCard(guide: self, plan: .of(id ?? "screen", version)))
     self.panel = panel
     return panel
   }
