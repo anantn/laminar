@@ -11,6 +11,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -145,15 +146,37 @@ class Main : ComponentActivity() {
         if (!top) Native.set(7, 0)
     }
 
+    /**
+     * Whether this phone's decoders take the desktop at 2x, both ways up, at the rate it asks for.
+     * Some stop near 1080p, and a picture that is too large for them would never show.
+     */
+    private fun sharp(width: Int, height: Int, density: Float, larger: Boolean, av1: Boolean): Boolean {
+        val request = mapOf("op" to "desktop", "width" to width, "height" to height, "density" to density, "larger" to larger)
+        val sizes = JSONObject(Native.ask(JSONObject(request).toString())).getJSONArray("sizes")
+        val chosen = settings.getInt("rate", 0)
+        val rate = if (chosen > 0) chosen.toDouble() else 60.0  // what hosts send for Automatic
+        val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { !it.isEncoder }
+        return listOfNotNull("video/hevc", "video/av01".takeIf { av1 }).all { type ->
+            // The first is the one that Android opens for a type.
+            val video = codecs.firstOrNull { type in it.supportedTypes }?.getCapabilitiesForType(type)?.videoCapabilities
+            (0 until sizes.length()).all { i ->
+                val size = sizes.getJSONArray(i)
+                video?.areSizeAndRateSupported(size.getInt(0), size.getInt(1), rate) == true
+            }
+        }.also { Log.i("Laminar", "desktop at 2x: $it, $sizes at $rate") }
+    }
+
     /** Pairs with or opens a computer, asking for a screen of this phone's shape. */
     private fun start(to: Target, code: String) {
         val screen = windowManager.maximumWindowMetrics.bounds
         val av1 = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any {
             !it.isEncoder && it.isHardwareAccelerated && "video/av01" in it.supportedTypes
         }
+        val density = resources.displayMetrics.density
+        val larger = settings.getBoolean("larger", false)
         val request = mapOf(
             "dir" to filesDir.path, "address" to to.address, "routes" to JSONArray(to.routes), "name" to to.name, "code" to code, "width" to screen.width(), "height" to screen.height(),
-            "density" to resources.displayMetrics.density, "larger" to settings.getBoolean("larger", false),
+            "density" to density, "larger" to larger, "sharp" to sharp(screen.width(), screen.height(), density, larger, av1),
             "device" to device,
             "rate" to settings.getInt("rate", 0), "logs" to settings.getBoolean("logs", true), "av1" to av1,
         )

@@ -390,6 +390,15 @@ impl Viewer {
         let mut l = desktop();
         l.clip = clipboard();
         l.monitor = monitor.into();
+        // An Android phone gives points, and the scale its screen would like
+        // beside them (live_desktop_scale). The others give pixels.
+        let display = display.map(|[w, h, scale]| match cfg!(target_os = "android") {
+            true => {
+                l.desktop_scale = scale;
+                [w, h, 1]
+            }
+            false => [w, h, scale],
+        });
         live_pairing(&mut l, Some(compare), 0);
         #[cfg(not(target_vendor = "apple"))]
         {
