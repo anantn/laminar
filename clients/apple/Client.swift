@@ -869,6 +869,54 @@ final class Link: ObservableObject, @unchecked Sendable {
   var gapStart: Double?
   #endif
   var suspended = false
+  // The same ask may still be waiting when the app comes back.
+  private var pairWasAway = false
+  #if !os(macOS)
+  private var pairTask = UIBackgroundTaskIdentifier.invalid
+  #endif
+  @MainActor func suspend() {
+    guard !suspended else { return }
+    suspended = true
+    guard code == newCode && !active else {
+      stop(drain: false, away: true)
+      return
+    }
+    pairWasAway = true
+    #if !os(macOS)
+    pairTask = UIApplication.shared.beginBackgroundTask { [weak self] in
+      self?.endPairTask()
+    }
+    #endif
+  }
+  @MainActor private func endPairTask() {
+    #if !os(macOS)
+    guard pairTask != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(pairTask)
+    pairTask = .invalid
+    #endif
+  }
+  /// The host closing the card and a socket lost while asleep both give ASK_LATE.
+  @MainActor func retryPair(_ failure: String) -> Bool {
+    endPairTask()
+    guard pairWasAway else { return false }
+    pairWasAway = false
+    if failure.isEmpty || failure == "Nobody typed the code on the computer in time." { return true } // English
+    suspended = false  // Keep the answer, for instance a refusal.
+    return false
+  }
+  /// Session.connect has already put the pairing in the Keychain.
+  @MainActor func pairedWhileAway(_ computer: Computer?, _ pin: String?, _ name: String) -> Bool {
+    pairWasAway = false
+    code = ""
+    guard suspended else { return false }
+    if var paired = Self.latest(selected, computer) {
+      paired.pinID = pin
+      if !name.isEmpty { paired.name = name }
+      selected = paired
+      saveComputer?(paired)
+    }
+    return true
+  }
   /// The code this device shows while it waits to be let in: type it on the computer.
   @Published var shownCode: String?
   /// The link whose connect shows it: the prompt's callback has no context.
@@ -1206,6 +1254,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     desired = true
     shownCode = nil
     #if !os(macOS)
+    pairWasAway = false
     Self.asking = self
     #endif
     if waking == nil { status = T("Connecting…") }
@@ -1330,7 +1379,11 @@ final class Link: ObservableObject, @unchecked Sendable {
       for route in meeting.isEmpty ? routes : [hostID] where adopted == nil {
         tried = route
         // Cancelled before the computer was asked: no card appears there.
+        #if os(macOS)
         if secret == newCode && self.lock.withLock({ self.closing }) { break }
+        #else
+        if secret == newCode && DispatchQueue.main.sync(execute: { !self.desired || self.connects != turn }) { return }
+        #endif
         let began = CACurrentMediaTime()
         connected = (via.isEmpty || s.paired) && s.connect(Self.dial(route, beside, s), code: secret, stun: server, rendezvous: meeting)
         #if FIXTURE
@@ -1340,6 +1393,10 @@ final class Link: ObservableObject, @unchecked Sendable {
         _ = began
         #endif
         if connected || !meeting.isEmpty { break }
+        #if !os(macOS)
+        // A pairing answer (including a refusal) settles all the addresses.
+        if secret == newCode && !s.path.isEmpty { break }
+        #endif
         if route != unproven && (s.path.hasPrefix("This computer is showing on another device") || s.path.hasPrefix("This computer doesn’t know")) { break }
       }
       #if os(macOS)
@@ -1370,6 +1427,12 @@ final class Link: ObservableObject, @unchecked Sendable {
         DispatchQueue.main.async {
           // One that End session left behind says nothing about the connect after it.
           guard self.desired, self.connects == turn, self.waking == waking else { return }
+          #if !os(macOS)
+          if secret == newCode && self.retryPair(failure) {
+            if !self.suspended { self.connect() }
+            return
+          }
+          #endif
           // The first window's session is over, or the monitor is gone.
           if refused { self.reconnecting = nil }
           // A busy answer always ends in Take over, never in core's text.
@@ -1414,6 +1477,19 @@ final class Link: ObservableObject, @unchecked Sendable {
         }
         return
       }
+      let authenticatedName = String(cString: live_computer(s.handle))
+      let pinID = s.discoveryID
+      #if !os(macOS)
+      if secret == newCode && DispatchQueue.main.sync(execute: {
+        guard self.desired, self.connects == turn else { return true }
+        return self.pairedWhileAway(computer, pinID, authenticatedName)
+      }) {
+        live_away(s.handle)
+        live_close(s.handle)
+        DispatchQueue.main.async { if self.connects == turn { self.endPairTask() } }
+        return
+      }
+      #endif
       DispatchQueue.main.async {
         self.person = false
         self.waking = nil
@@ -1430,8 +1506,6 @@ final class Link: ObservableObject, @unchecked Sendable {
       live_further(s.handle, &offer, offer.count)
       let further = try? JSONDecoder().decode([Computer.Monitor].self, from: Data(String(cString: offer).utf8))
       let screenFailed = live_screen_failed(s.handle) != 0
-      let authenticatedName = String(cString: live_computer(s.handle))
-      let pinID = s.discoveryID
       let width = Int(s.settings.width)
       let height = Int(s.settings.height)
       let phoneSession = s.settings.phone_session != 0
@@ -1476,6 +1550,8 @@ final class Link: ObservableObject, @unchecked Sendable {
         guard self.desired else { return }
         #if os(macOS)
         guard self.connects == turn else { return }
+        #else
+        if secret == newCode && (self.suspended || self.connects != turn) { return }
         #endif
         self.restarting = nil
         #if os(iOS) || os(tvOS)
@@ -1924,6 +2000,8 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// own and takes over; a Take over still on offer stays an offer.
   @MainActor func resume(wasShowing: Bool) {
     suspended = false
+    endPairTask()
+    if pairWasAway { return }
     if endedWhy == 6 { return }
     if !wasShowing && !lost && !busyElsewhere { person = true }
     connect()
@@ -1969,6 +2047,10 @@ final class Link: ObservableObject, @unchecked Sendable {
   func disconnect() {
     #if os(macOS)
     pendingResize?.cancel()
+    #else
+    MainActor.assumeIsolated { endPairTask() }
+    pairWasAway = false
+    suspended = false
     #endif
     if code == newCode && desired && !active { stopAsking() }
     desired = false
@@ -2872,7 +2954,6 @@ struct ViewerContent: View {
   @State var size = 0
   @Environment(\.displayScale) var density
   @StateObject var computers = Computers()
-  @State var suspended = false
   // A session was showing when the app went to the background.
   @State var wasShowing = false
   @Environment(\.scenePhase) var phase
@@ -3287,15 +3368,12 @@ struct ViewerContent: View {
         #endif
         if phase == .background && link.desired {
           wasShowing = link.active && !link.lost
-          link.suspended = true
-          suspended = true
-          link.stop(drain: false, away: true)
+          link.suspend()
           // This tells the host at once, so a busy answer on return means
           // another device: no grace. Only if a session of ours was there.
           link.leftCleanly = wasShowing
         }
-        if phase == .active && suspended {
-          suspended = false
+        if phase == .active && link.suspended {
           link.resume(wasShowing: wasShowing)
         }
       }

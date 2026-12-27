@@ -62,6 +62,31 @@ import Foundation
     b.finishedPairing(1)
     precondition(!Link.pairingBusy)
 
+    // The result can reach the main thread on either side of resume.
+    func asking() -> Link {
+      let link = Link()
+      link.desired = true
+      link.code = newCode
+      link.shownCode = "4827"
+      link.suspend()
+      return link
+    }
+    let waiting = asking()
+    waiting.resume(wasShowing: false)
+    precondition(waiting.shownCode == "4827" && waiting.connects == 0 && !waiting.suspended)
+    let late = "Nobody typed the code on the computer in time."
+    precondition(waiting.retryPair(late) && !waiting.retryPair(late))
+    let expired = asking()
+    precondition(expired.retryPair(late) && expired.suspended && expired.code == newCode)
+    let refused = asking()
+    precondition(!refused.retryPair("Someone at the computer said no.") && !refused.suspended)
+    let accepted = asking()
+    var kept: Computer?
+    accepted.saveComputer = { kept = $0 }
+    precondition(accepted.pairedWhileAway(old, "new pin", "Office"))
+    precondition(kept?.pinID == "new pin" && kept?.name == "Office")
+    precondition(accepted.suspended && !accepted.active && accepted.code.isEmpty)
+
     for link in [a, b] {
       link.audio.previewReady()
       link.audio.mic = true

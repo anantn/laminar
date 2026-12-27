@@ -21,10 +21,17 @@ nonisolated(unsafe) private var calls = 0
     let link = Link(), began = Date()
     func say(_ what: String) { print(String(format: "%5.1f s  %@: wanted %d, status \"%@\"", Date().timeIntervalSince(began), what, link.desired ? 1 : 0, link.status)) }
     link.address = "127.0.0.1:\(UInt16(bigEndian: at.sin_port))"
-    link.code = "12345678"
+    link.code = newCode
     link.connect()
     try? await Task.sleep(for: .seconds(1)); say("the first dial waits"); let waited = link.desired
-    link.disconnect(); link.connect(); say("ended, and connected again")
+    let shown = link.shownCode
+    link.suspend()
+    link.resume(wasShowing: false)
+    precondition(shown != nil && link.shownCode == shown && link.connects == 1)
+    link.disconnect()
+    precondition(link.shownCode == nil && !link.desired)
+    link.code = "12345678"
+    link.connect(); say("ended, and connected again")
     while Date().timeIntervalSince(began) < 9 { try? await Task.sleep(for: .milliseconds(100)) }
     say("the second one still waits for its answer")
     let fine = waited && calls > 0 && link.desired && link.status != Link.unreached

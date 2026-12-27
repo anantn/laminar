@@ -205,6 +205,7 @@ struct TVPairing: View {
   let close: () -> Void
   @State private var asking = TVAsking()
   @State private var codes = 0
+  @Environment(\.scenePhase) private var phase
   /// A phone can let this TV in instead, on every computer it can reach.
   @StateObject private var invite = Inviting()
   private var shown: TVAsking {
@@ -247,8 +248,12 @@ struct TVPairing: View {
     // The phone was quicker than the code: that computer no longer needs one.
     .onChange(of: invite.added) { if invite.added != nil { stop() } }
     .onChange(of: link.active) { if link.active { invite.stop() } }
+    .onChange(of: phase) { if phase == .background { codes = 0 } }
     .onChange(of: link.shownCode) {
-      guard let code = link.shownCode else { return }
+      guard let code = link.shownCode else {
+        if link.status == T("Connecting…") { asking = TVAsking() }
+        return
+      }
       codes += 1
       asking = TVAsking(code: code, until: Date().addingTimeInterval(180), wrong: codes > 1)
     }
