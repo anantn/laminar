@@ -4,6 +4,7 @@
 extern crate laminar_live;
 mod base;
 mod bridge;
+mod cursor;
 mod past;
 mod sessions;
 #[cfg(any(not(target_vendor = "apple"), test))]
@@ -843,8 +844,10 @@ fn connect(
         }
         let focused = app.canvas.window().has_input_focus();
         app.parent.connected(focused);
+        if deck() {
+            app.sdl.mouse().show_cursor(false);
+        }
         streamed = true;
-        app.sdl.mouse().show_cursor(false);
         trace(&format!("session host {} started", viewer.report_id()));
         #[cfg(target_os = "linux")]
         if deck() {
@@ -876,7 +879,11 @@ fn connect(
         {
             (app.trackpad, app.pads.4) = (None, [false; 3]);
         }
-        app.sdl.mouse().show_cursor(true);
+        if deck() {
+            app.sdl.mouse().show_cursor(true);
+        } else if app.sdl.mouse().relative_mouse_mode(app.canvas.window()) {
+            app.sdl.mouse().set_relative_mouse_mode(app.canvas.window(), false);
+        }
         if !deck() && beside().is_none() {
             shell::left_full_screen(
                 &host.address,
@@ -886,7 +893,6 @@ fn connect(
         app.canvas.window_mut().set_keyboard_grab(false);
         #[cfg(windows)]
         {
-            app.sdl.mouse().set_relative_mouse_mode(app.canvas.window(), false);
             if session().is_none() {
                 app.canvas.window().set_title("Laminar")?;
             }

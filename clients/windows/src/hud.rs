@@ -307,6 +307,10 @@ impl Hud {
     pub fn open(&self) -> bool {
         self.more || self.ring.shown()
     }
+    pub fn over(&self, p: (f32, f32), width: f32) -> bool {
+        self.stop.is_some_and(|r| super::cursor::inside(r, p))
+            || self.mic == Some(true) && super::cursor::inside(mic_dot(width), p)
+    }
     pub fn close(&mut self) {
         self.ring.close();
         (self.more, self.sub, self.edit, self.press, self.keyed) = (false, None, None, None, false);
@@ -498,12 +502,11 @@ impl Hud {
             }
             Event::MouseButtonDown { x, y, .. } => {
                 let (x, y) = (x / k, y / k);
-                if self.stop.is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+                if self.stop.is_some_and(|r| super::cursor::inside(r, (x, y))) {
                     return Action::StopCopy;
                 }
                 if !self.open() {
-                    let dot = mic_dot(w);
-                    if self.mic == Some(true) && !super::deck() && x >= dot.x && x < dot.x + dot.w && y >= dot.y && y < dot.y + dot.h {
+                    if !super::deck() && self.over((x, y), w) {
                         self.call(None, (w, h), false, now);
                         self.take(STAYS);
                         return Action::Consumed;
