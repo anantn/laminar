@@ -1,4 +1,4 @@
-use super::{App, Key, input::Input};
+use super::{App, Key, cursor::{self, Place, Shape}, input::Input};
 use anyhow::{Result, ensure};
 use laminar_live::{Sample, viewer::Viewer, viewport::*};
 use sdl3::{
@@ -37,6 +37,13 @@ impl App {
         let mut movie = vec![0; (w * h * 4) as usize];
         let creator = self.canvas.texture_creator();
         let texture = |w, h| creator.create_texture_streaming(PixelFormat::BGRA32, w, h);
+        let sprite = |(w, h), mut pixels: Vec<u8>| -> Result<_> {
+            cursor::straight(&mut pixels);
+            let mut t = texture(w, h)?;
+            t.set_blend_mode(BlendMode::Blend);
+            t.update(None, &pixels, 4 * w as usize)?;
+            Ok(((w, h), t))
+        };
         let mut canvas = texture(w, h)?;
         #[cfg(not(target_vendor = "apple"))]
         let cpu_video = gpu.is_none();
@@ -51,10 +58,12 @@ impl App {
         // then filtered once (see the draw below).
         #[cfg(not(target_vendor = "apple"))]
         let mut composite: Option<sdl3::render::Texture> = None;
+        let deck = super::deck();
+        let mut system = (!deck).then(|| cursor::System::new(self.sdl.mouse()));
+        let mut shape = None;
         let mut cursor = None;
-        // Host cursor: 0 visible, 1 hidden (draw no arrow, stay absolute),
-        // 2 pointer-locked (a 1x1 clear sprite): capture the mouse.
-        let mut host_cursor = 0u8;
+        let mut last_drawn = None;
+        let mut host_cursor = Shape::Visible;
         #[cfg(any(windows, target_os = "linux"))]
         let mut auto_captured = false;
         // Input actions sent: absolute moves, relative moves, buttons, other.
@@ -357,7 +366,7 @@ impl App {
                     self.sdl.mouse().warp_mouse_in_window(self.canvas.window(), x as f32 / 2., y as f32 / 2.);
                 }
             }
-            if bare != (hud.open() && !hud.pad && (input.relative || host_cursor != 0)) {
+            if deck && bare != (hud.open() && !hud.pad && (input.relative || host_cursor != Shape::Visible)) {
                 bare = !bare;
                 self.sdl.mouse().show_cursor(bare || locked.open);
             }
@@ -402,7 +411,7 @@ impl App {
                             }
                             hud.close();
                         }
-                        if locked.open != was {
+                        if deck && locked.open != was {
                             self.sdl.mouse().show_cursor(locked.open);
                         }
                         taken
@@ -689,7 +698,7 @@ impl App {
                 }
                 // Back while a game still holds the mouse: the host only says so once.
                 #[cfg(any(windows, target_os = "linux"))]
-                if host_cursor == 2
+                if host_cursor == Shape::Held
                     && !input.relative
                     && matches!(event, Some(Event::Window { win_event: super::WindowEvent::FocusGained, .. }))
                 {
@@ -734,7 +743,7 @@ impl App {
                 for a in input.actions(event, now) {
                     // A pointer-locked host reads absolute moves as huge jumps
                     // from its warp center: send only relative motion then.
-                    if host_cursor == 2 && matches!(a.kind, 8 | 9) {
+                    if host_cursor == Shape::Held && matches!(a.kind, 8 | 9) {
                         continue;
                     }
                     // Beside the picture or on the bar there is no click, and
@@ -870,7 +879,7 @@ impl App {
                 if locked.clock() {
                     viewer.combo(&[super::locked::NO_KEY]);
                 }
-                if was && !locked.open {
+                if deck && was && !locked.open {
                     self.sdl.mouse().show_cursor(false);
                 }
                 let state = (s.locked, s.controlling);
@@ -912,36 +921,32 @@ impl App {
                     frames += 1;
                     input.dirty = true;
                 }
-                if let Some((meta, mut pixels)) = viewer.cursor() {
-                    let clear = pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 0);
-                    host_cursor = match (clear, meta.width == 1 && meta.height == 1) {
-                        (false, _) => 0,
-                        (true, false) => 1,
-                        (true, true) => 2,
-                    };
+                if let Some((mut meta, mut pixels)) = viewer.cursor() {
+                    host_cursor = cursor::shape(meta, &pixels);
                     #[cfg(any(windows, target_os = "linux"))]
-                    if host_cursor == 2 && !input.relative && input.focused {
+                    if host_cursor == Shape::Held && !input.relative && input.focused {
                         input.relative = true;
                         auto_captured = true;
                         self.sdl.mouse().set_relative_mouse_mode(self.canvas.window(), true);
-                    } else if host_cursor != 2 && std::mem::take(&mut auto_captured) {
+                    } else if host_cursor != Shape::Held && std::mem::take(&mut auto_captured) {
                         input.relative = false;
                         self.sdl.mouse().set_relative_mouse_mode(self.canvas.window(), false);
                     }
-                    let mut sprite = texture(meta.width, meta.height)?;
-                    sprite.set_blend_mode(BlendMode::Blend);
-                    for px in pixels.as_chunks_mut::<4>().0 {
-                        let alpha = px[3].max(1) as u16;
-                        for c in &mut px[..3] {
-                            *c = (*c as u16 * 255 / alpha).min(255) as u8;
+                    if let Some(system) = &mut system {
+                        if host_cursor == Shape::Visible {
+                            cursor::edge(&mut meta, &mut pixels);
                         }
+                        system.changed();
+                        input.dirty |= last_drawn.is_some();
+                        cursor = None;
+                    } else {
+                        cursor = Some(sprite((meta.width, meta.height), std::mem::take(&mut pixels))?);
+                        input.dirty = true;
                     }
-                    sprite.update(None, &pixels, 4 * meta.width as usize)?;
-                    cursor = Some((meta, sprite));
-                    input.dirty = true;
+                    shape = Some((meta, pixels));
                 }
                 input.dirty |= state != (s.locked, s.controlling);
-                input.dirty |= pointer != (s.pointer_x, s.pointer_y);
+                input.dirty |= deck && pointer != (s.pointer_x, s.pointer_y);
                 pointer = (s.pointer_x, s.pointer_y);
             }
             // Alt+Tab, the Windows key and the like go to the host. The Deck's Game Mode has none.
@@ -952,26 +957,54 @@ impl App {
                     window.set_keyboard_grab(grab);
                 }
             }
+            hud.link(now, viewer.link());
             let hover = self.sdl.mouse().focused_window_id() == Some(self.canvas.window().id());
             #[cfg(target_os = "linux")]
             let at = self.trackpad.as_mut().and_then(|t| {
-                t.desktop = host_cursor == 0 && !input.relative;
+                t.desktop = host_cursor == Shape::Visible && !input.relative;
                 t.keys = t.desktop && viewer.physical_keys() && viewer.pad_idle() && !self.pads.2 && input.focused;
                 t.at
             });
             #[cfg(not(target_os = "linux"))]
             let at = None;
-            let local = ((hover || at.is_some()) && !input.relative).then(|| {
+            let (ww, wh) = self.canvas.window().size();
+            let (sw, sh) = self.canvas.output_size()?;
+            let scale = live_scale(input.view);
+            let (dw, dh) = (sw as f32 * scale.x, sh as f32 * scale.y);
+            let (left, top) = (
+                sw as f32 * 0.5 - input.view.focus.x * dw,
+                sh as f32 * 0.5 - input.view.focus.y * dh,
+            );
+            let area = FRect::new(left, top, dw, dh);
+            let local = ((hover || at.is_some()) && (!input.relative || !deck && freed && hud.open())).then(|| {
                 let m = self.events.mouse_state();
                 let (x, y) = at.unwrap_or((m.x(), m.y()));
-                let (ww, wh) = self.canvas.window().size();
-                let (ow, oh) = self.canvas.output_size().unwrap_or((ww, wh));
-                (x * ow as f32 / ww.max(1) as f32, y * oh as f32 / wh.max(1) as f32)
-            });
-            input.dirty |= local != last_local;
+                (x * sw as f32 / ww.max(1) as f32, y * sh as f32 / wh.max(1) as f32)
+            }).filter(|&p| deck || cursor::inside(FRect::new(0., 0., sw as f32, sh as f32), p));
+            input.dirty |= (deck || hud.open()) && local != last_local;
             last_local = local;
+            let host = (pointer.0 >= 0.).then_some((left + pointer.0 * dw, top + pointer.1 * dh));
+            let place = if deck {
+                local.or(host).map_or(Place::Hidden, Place::Draw)
+            } else if frames == 0 || locked.open || hud.open() || hud.stalled(now) || local.is_some_and(|p| {
+                let point = (p.0 / painter.k, p.1 / painter.k);
+                !cursor::inside(area, p) || hud.over(point, sw as f32 / painter.k) || locked.over_notice(point)
+            }) {
+                Place::Arrow
+            } else if let (Some(system), Some(shape)) = (&mut system, &shape) {
+                cursor::place(host_cursor, s.controlling != 0, local, host, || {
+                    system.wear(shape, dw, sw as f32 / ww.max(1) as f32)
+                })
+            } else {
+                Place::Arrow
+            };
+            let drawn = place.drawn();
+            // Who only watches sees the computer's pointer and their own arrow, as on the Mac.
+            let own = if s.controlling == 0 { Place::Arrow } else { place };
+            if !deck {
+                input.dirty |= drawn != last_drawn;
+            }
             {
-                hud.link(now, viewer.link());
                 let copying = clip.as_ref().and_then(|c| c.copying(&self.v1_host));
                 if copying != hud.copying {
                     hud.copying = copying;
@@ -1119,14 +1152,6 @@ impl App {
             let paced_wait = false;
             if input.dirty && frames > 0 && !paced_wait {
                 let c = &mut self.canvas;
-                let (sw, sh) = c.output_size()?;
-                let scale = live_scale(input.view);
-                let (dw, dh) = (sw as f32 * scale.x, sh as f32 * scale.y);
-                let (left, top) = (
-                    sw as f32 * 0.5 - input.view.focus.x * dw,
-                    sh as f32 * 0.5 - input.view.focus.y * dh,
-                );
-                let area = FRect::new(left, top, dw, dh);
                 c.set_draw_color(Color::BLACK);
                 c.clear();
                 // Exact pixels over video, scaled: filtering each layer on its
@@ -1174,23 +1199,13 @@ impl App {
                 {
                     c.copy(v, None, area)?
                 }
-                if let Some((m, sprite)) = &cursor
-                    && (pointer.0 >= 0. || local.is_some())
-                {
-                    let k = dw / m.desktop_w as f32;
-                    // Over the window in absolute mode, the cursor follows the
-                    // local mouse with no network delay; otherwise the host's.
-                    let (px, py) = local.unwrap_or((left + pointer.0 * dw, top + pointer.1 * dh));
-                    c.copy(
-                        sprite,
-                        None,
-                        FRect::new(
-                            px - k * m.hot_x as f32,
-                            py - k * m.hot_y as f32,
-                            k * m.width as f32,
-                            k * m.height as f32,
-                        ),
-                    )?;
+                if let (Some((m, pixels)), Some(point)) = (&shape, drawn) {
+                    let (size, rect) = cursor::target(*m, point, dw, deck);
+                    if cursor.as_ref().is_none_or(|(old, _)| *old != size) {
+                        cursor = Some(sprite(size, cursor::resize(*m, pixels, size))?);
+                    }
+                    let (_, sprite) = cursor.as_ref().unwrap();
+                    c.copy(sprite, None, rect)?;
                 }
                 if let Some((at, text)) = &toast {
                     if now - at < 3. {
@@ -1234,6 +1249,10 @@ impl App {
                 #[cfg(any(windows, target_os = "linux"))]
                 let handed = Instant::now();
                 ensure!(super::present(c), "SDL present failed");
+                if let Some(system) = &system {
+                    system.show(own);
+                }
+                last_drawn = drawn;
                 locked.presented();
                 #[cfg(any(windows, target_os = "linux"))]
                 {
@@ -1262,7 +1281,7 @@ impl App {
                         queued as f32 / 384.,
                         sent,
                         input.relative,
-                        host_cursor,
+                        host_cursor as u8,
                     )?;
                 }
                 #[cfg(not(windows))]
@@ -1277,6 +1296,9 @@ impl App {
                 presented += 1;
                 input.dirty = false;
             } else {
+                if let Some(system) = &system && place.ready(last_drawn) {
+                    system.show(own);
+                }
                 held = updated;
                 #[cfg(target_os = "linux")]
                 if undecoded {

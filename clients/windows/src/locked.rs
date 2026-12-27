@@ -638,7 +638,7 @@ impl<'a> Locked<'a> {
     /// `k`: event units a point. True: it was for the page or the notice.
     pub fn event(&mut self, e: &Event, k: f32) -> bool {
         let hit = |hits: &[(Hit, FRect)], x: f32, y: f32| {
-            hits.iter().find(|(_, r)| x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h).map(|h| h.0)
+            hits.iter().find(|(_, r)| super::cursor::inside(*r, (x, y))).map(|h| h.0)
         };
         if !self.open {
             // The press that is taken here never reaches the PC, nor does its end.
@@ -693,6 +693,10 @@ impl<'a> Locked<'a> {
             _ => return false,
         }
         true
+    }
+
+    pub fn over_notice(&self, p: (f32, f32)) -> bool {
+        self.hits.iter().any(|(_, r)| super::cursor::inside(*r, p))
     }
 
     /// The notice over the picture. `bar` is where the bar is, empty if closed.
