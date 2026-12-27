@@ -408,6 +408,7 @@ struct ViewerControls: View {
     }
     switch spot {
     case .laminar: withAnimation(.easeOut(duration: 0.14)) { open = true }
+    case .type: break  // Only on Apple TV.
     case .dictate: if link.dictation.ready { link.dictate() } else { toast = T("\(link.hostName) has no dictation") }
     case .windows, .escape, .return: link.press(spot: id)
     case .search:

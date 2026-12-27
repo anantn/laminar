@@ -64,13 +64,14 @@
       {"id": "keyboard", "title": "Show keyboard", "then": "Hide keyboard", "icon": "keyboard", "on": ["iphone", "android"]},
       {"id": "laminar", "title": "Laminar", "icon": "", "on": ["mac", "iphone", "tv", "android", "windows", "linux", "deck", "web"]},
       {"id": "return", "title": "Return", "icon": "return", "on": ["iphone", "tv", "android", "deck", "web"]},
-      {"id": "fullScreen", "title": "Full screen", "then": "Exit full screen", "key": "F", "icon": "fullScreen", "on": ["mac", "windows", "linux", "web"]}
+      {"id": "fullScreen", "title": "Full screen", "then": "Exit full screen", "key": "F", "icon": "fullScreen", "on": ["mac", "windows", "linux", "web"]},
+      {"id": "type", "title": "Type", "icon": "keyboard", "on": ["tv"]}
     ],
     "default": {
       "touch": ["pointer", "windows", "dictate", "search", "keyboard", "return", "laminar"],
       "desktop": ["lockMouse", "fullScreen", "windows", "dictate", "search", "laminar"],
       "deck": ["escape", "return", "windows", "dictate", "search", "laminar"],
-      "tv": ["escape", "return", "windows", "search", "laminar"]
+      "tv": ["escape", "return", "type", "windows", "search", "laminar"]
     }
   },
  "page": {

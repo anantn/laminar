@@ -13,6 +13,8 @@ final class TVFocusTests: XCTestCase {
   }
 
   private func walk(_ name: String) throws {
+    if name == "typing" { return try typing() }
+    if name == "more" { return try more() }
     let home = name.hasPrefix("home-") || ["busy", "forgotten", "not-asked", "denied"].contains(name)
     let expected: Int
     var mode = name, extra: [String] = []
@@ -111,6 +113,81 @@ final class TVFocusTests: XCTestCase {
         if !bottom.contains(from) { XCTAssertNotEqual(from, moves[from]![1], "\(name) down") }
       }
     }
+  }
+
+  /// More opens on End session. Down from there is the first row, and up from that End session.
+  private func more() throws {
+    app.launchArguments = ["-AppleLanguages", "(en)", "--ui-preview", "--ui-stream", "1920x1080", "--tv-more"]
+    app.launch()
+    defer { app.terminate() }
+    let lit = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == YES")).firstMatch
+    func row(after press: XCUIRemote.Button? = nil) throws -> String {
+      if let press { XCUIRemote.shared.press(press) }
+      guard lit.waitForExistence(timeout: 5) else { throw Failure(app.debugDescription) }
+      Thread.sleep(forTimeInterval: 0.5)
+      return lit.label
+    }
+    _ = app.buttons["End session"].waitForExistence(timeout: 10)
+    XCTAssertEqual(try row(), "End session")
+    let first = try row(after: .down)
+    XCTAssertTrue(first.hasPrefix("Sound"), first)
+    XCTAssertEqual(try row(after: .up), "End session")
+    XCTAssertEqual(try row(after: .down), first)
+    var rows = [first]
+    for _ in 0..<5 { rows.append(try row(after: .down)) }
+    // Bandwidth and Frame rate, the third and fourth, say no name while they are lit.
+    XCTAssertEqual([rows[1], rows[4], rows[5]], ["Delete", "Show stats", "End session"])
+    XCTAssertEqual(try row(after: .up), rows[4])
+  }
+
+  private func typing() throws {
+    app.launchArguments = ["-AppleLanguages", "(en)", "--ui-preview", "--ui-stream", "1920x1080", "--tv-typing"]
+    app.launch()
+    defer { app.terminate() }
+    let remote = XCUIRemote.shared
+    let elements = app.descendants(matching: .any)
+    let picture = elements["tv-picture"]
+    let letter = elements.matching(NSPredicate(format: "label ==[c] 'a'")).firstMatch
+    let done = elements.matching(NSPredicate(format: "label ==[c] 'Done'")).firstMatch
+
+    // The keyboard opens on its first letter and reports the focus as a whole:
+    // the lit key is only drawn larger. Done stands below everything.
+    func first() throws -> String {
+      guard letter.waitForExistence(timeout: 5) else { throw Failure(app.debugDescription) }
+      for _ in 0..<20 {
+        if letter.frame.width > elements.matching(NSPredicate(format: "label ==[c] 'b'")).firstMatch.frame.width {
+          remote.press(.select)
+          return letter.label
+        }
+        Thread.sleep(forTimeInterval: 0.1)
+      }
+      throw Failure("The first letter isn’t lit\n\(app.debugDescription)")
+    }
+    func finish() throws {
+      for _ in 0..<8 where !done.hasFocus { remote.press(.down) }
+      guard done.hasFocus else { throw Failure("Couldn’t reach Done\n\(app.debugDescription)") }
+      remote.press(.select)
+    }
+    func checkPicture(_ expected: String) {
+      XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+      XCTAssertTrue(letter.waitForNonExistence(timeout: 5))
+      XCTAssertTrue(picture.wait(for: \.hasFocus, toEqual: true, timeout: 5))
+      XCTAssertEqual(picture.value as? String, expected)
+    }
+
+    let expected = try first()
+    try finish()
+    checkPicture(expected)
+
+    // Type is the top spot on the six-spot menu. Reopen it in the same session.
+    remote.press(.playPause)
+    guard app.buttons["Close"].waitForExistence(timeout: 3) else { throw Failure(app.debugDescription) }
+    remote.press(.up)
+    guard app.buttons["Type"].waitForExistence(timeout: 3) else { throw Failure(app.debugDescription) }
+    remote.press(.select)
+    _ = try first()
+    remote.press(.menu)
+    checkPicture(expected)
   }
 
   private struct Failure: Error {

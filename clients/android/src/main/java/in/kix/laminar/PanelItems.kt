@@ -41,7 +41,8 @@ enum class RingSpot(val id: String, val title: String, val then: String?, val ma
     Keyboard("keyboard", "Show keyboard", "Hide keyboard", null, "keyboard", null, setOf("iphone", "android")),
     Laminar("laminar", "Laminar", null, null, "", null, setOf("mac", "iphone", "tv", "android", "windows", "linux", "deck", "web")),
     Return("return", "Return", null, null, "return", null, setOf("iphone", "tv", "android", "deck", "web")),
-    FullScreen("fullScreen", "Full screen", "Exit full screen", null, "fullScreen", null, setOf("mac", "windows", "linux", "web"));
+    FullScreen("fullScreen", "Full screen", "Exit full screen", null, "fullScreen", null, setOf("mac", "windows", "linux", "web")),
+    Type("type", "Type", null, null, "keyboard", null, setOf("tv"));
 
     companion object {
         val touch = listOf("pointer", "windows", "dictate", "search", "keyboard", "return", "laminar")
