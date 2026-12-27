@@ -36,9 +36,18 @@ struct TVTiles: Layout {
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     let n = columns(bounds.width)
     for (i, view) in subviews.enumerated() {
-      view.place(at: CGPoint(x: bounds.minX + CGFloat(i % n) * (tile.width + gap),
-                             y: bounds.minY + CGFloat(i / n) * (tile.height + gap)), proposal: ProposedViewSize(tile))
+      let x = bounds.minX + CGFloat(i % n) * (tile.width + gap)
+      let y = bounds.minY + CGFloat(i / n) * (tile.height + gap)
+      let last = (i + 1) % n == 0 || i + 1 == subviews.count
+      view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: last ? bounds.maxX - x : tile.width, height: tile.height))
     }
+  }
+}
+
+// Catch up and down even in the empty part of a row. Only the button scales.
+private extension View {
+  func focusArea() -> some View {
+    frame(maxWidth: .infinity, alignment: .leading).focusSection()
   }
 }
 
@@ -194,10 +203,10 @@ struct TVHome: View {
         if scanning { FlowMark(state: .reconnecting, height: 20) }
       }
       TVTiles {
-        ForEach(rows) { tile($0) }
+        ForEach(rows) { tile($0).focusArea() }
         if add {
-          addTile(T("Add with your phone"), "qrcode") { known = Set(computers.saved.map(\.id)); inviting = true }.focused($focus, equals: "scan")
-          addTile(T("Add by address"), "plus") { editing = Computer(id: "", address: "") }
+          addTile(T("Add with your phone"), "qrcode") { known = Set(computers.saved.map(\.id)); inviting = true }.focused($focus, equals: "scan").focusArea()
+          addTile(T("Add by address"), "plus") { editing = Computer(id: "", address: "") }.focusArea()
         }
       }
     }
@@ -232,23 +241,23 @@ struct TVHome: View {
           Text(link.busyText).font(.system(size: 29)).foregroundStyle(Color.coral)
             .fixedSize(horizontal: false, vertical: true)
           Button(link.lostAction) { link.lostChosen() }
-            .buttonStyle(TVKeyStyle(width: 380, height: 90)).font(.system(size: 29, weight: .medium))
+            .buttonStyle(TVKeyStyle(width: 380, height: 90)).font(.system(size: 29, weight: .medium)).focusArea()
         }
         // Forgotten: offer pairing here; never start it.
         if link.forgotten && !link.active && !busy && pairing == nil {
           Text(link.forgottenText).font(.system(size: 29)).foregroundStyle(Color.coral)
             .fixedSize(horizontal: false, vertical: true)
           Button(link.lostAction) { link.lostChosen() }
-            .buttonStyle(TVKeyStyle(width: 380, height: 90)).font(.system(size: 29, weight: .medium))
+            .buttonStyle(TVKeyStyle(width: 380, height: 90)).font(.system(size: 29, weight: .medium)).focusArea()
         }
         if computers.local == .notAsked {
           Button { computers.scan() } label: { Label(T("Scan for computers"), systemImage: "dot.radiowaves.left.and.right") }
-            .buttonStyle(TVKeyStyle(width: 460, height: 90)).font(.system(size: 29, weight: .medium))
+            .buttonStyle(TVKeyStyle(width: 460, height: 90)).font(.system(size: 29, weight: .medium)).focusArea()
         } else if !computers.notice.isEmpty {
           Text(computers.notice).font(.system(size: 29)).foregroundStyle(Color.haze).fixedSize(horizontal: false, vertical: true)
           if computers.local == .denied {
             Button(T("Open Settings")) { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
-              .buttonStyle(TVKeyStyle(width: 380, height: 90)).font(.system(size: 29, weight: .medium))
+              .buttonStyle(TVKeyStyle(width: 380, height: 90)).font(.system(size: 29, weight: .medium)).focusArea()
           }
         }
         section(paired.isEmpty ? T("Pair a computer") : T("Paired"), paired, add: true)
@@ -330,9 +339,17 @@ struct TVHome: View {
   #if FIXTURE
   private func preview(_ mode: String) {
     guard mode != "empty" else { return }
+    if mode == "busy" || mode == "forgotten" { link.selected = computers.saved.first }
+    if mode == "busy" { link.busyElsewhere = true }
+    if mode == "forgotten" { link.forgotten = true }
     if mode == "controllers" { testing = true }
     if mode.hasPrefix("ask") || mode.hasPrefix("scan") { made = mode }
-    if mode.hasPrefix("sessions") { history = computers.saved.first { $0.id == (mode == "sessions" ? "studio" : "desk") } }
+    if mode.hasPrefix("sessions") {
+      history = computers.saved.first { $0.id == (mode == "sessions" ? "studio" : "desk") }
+      if let peer = history?.historyPeer, CommandLine.arguments.contains("--focus-history") {
+        HistoryReader.open[peer] = HistoryReader(folder: viewerDirectory.appendingPathComponent("focus"), peer: peer)
+      }
+    }
     if mode == "pair" { pairing = Computer(id: "office", address: "127.0.0.1:9", name: "Office PC") }
     if mode == "add" { editing = Computer(id: "", address: "") }
     if mode == "edit" { editing = computers.saved.first { $0.id == "studio" } }

@@ -260,6 +260,9 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
   /// so it counts only once the app is in front again.
   private var refused = false
   func scan() {
+    #if FIXTURE && os(tvOS)
+    if argument("--tv-preview") != nil { return }
+    #endif
     UserDefaults.standard.set(true, forKey: "local.asked")
     local = .looking
     browser?.cancel()
@@ -336,6 +339,17 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
     if let preview = argument("--tv-preview") {
       if preview != "empty" {
         if argument("--local-search") == nil { local = .looking }
+        let parts = preview.split(separator: "-")
+        if parts.count == 3, parts[0] == "home", let p = Int(parts[1]), let n = Int(parts[2]),
+           (0...7).contains(p), (0...7).contains(n) {
+          saved = (0..<p).map { i in
+            Computer(id: "paired-\(i)", address: "192.0.2.1\(i):49761", name: "Desk \(i + 1)", pinID: "demo-\(i)")
+          }
+          nearby = (0..<n).map { i in
+            Nearby(id: "found-\(i)", name: "Office \(i + 1)", address: "192.0.2.2\(i):49761")
+          }
+          return
+        }
         saved = [Computer(id: "studio", address: "192.168.1.20:49761", name: "Workshop", pinID: "demo"),
                  Computer(id: "desk", address: "192.168.1.42:49790", name: "Office PC", pinID: "a", windows: true),
                  Computer(id: "steam", address: "192.168.1.15:49873", name: "Living room", pinID: "c")]
