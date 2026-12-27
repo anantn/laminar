@@ -162,7 +162,7 @@ struct State {
   // "id  name" lines from live_viewers, less removals pending.
   void list(const Settings &s, const std::string &live) {
     Settings copy = s;
-    char names[2048] = {};
+    char names[8192] = {};
     std::string out = "[";
     if (live_viewers(&copy, names) == 1) {
       std::lock_guard l(m);
@@ -185,7 +185,7 @@ struct State {
         }
         auto last = seen.find(id);
         // The devices it let in, which go with it when it is removed.
-        char added[2048] = {};
+        char added[8192] = {};
         std::string with;
         if (live_viewer_added(&copy, id.c_str(), added) == 1)
           for (const char *at = added; *at;) {

@@ -8,11 +8,11 @@ struct PairedDevice: Identifiable {
 
   static func list(_ settings: LiveSettings) -> [Self] {
     var copy = settings
-    var buffer = [CChar](repeating: 0, count: 2048)
+    var buffer = [CChar](repeating: 0, count: 8192)
     guard live_viewers(&copy, &buffer) == 1 else { return [] }
     return String(cString: buffer).split(separator: "\n").map {
       let id = String($0.prefix(16))
-      var added = [CChar](repeating: 0, count: 2048)
+      var added = [CChar](repeating: 0, count: 8192)
       let some = live_viewer_added(&copy, id, &added) == 1
       return Self(id: id, name: String($0.dropFirst(18)),
                   added: some ? String(cString: added).split(separator: "\n").map(String.init) : [])
@@ -331,6 +331,10 @@ struct HostPopover: View {
       row("back") { Label(T("Paired devices"), systemImage: "chevron.left") }
     }
     if menu.viewers.isEmpty { Text(T("None yet")).foregroundStyle(.secondary) }
+    // A long list scrolls, so that the panel fits on a small screen.
+    if menu.viewers.count > 11 { ScrollView { VStack(alignment: .leading, spacing: 0) { list } }.frame(height: 480) } else { list }
+  }
+  private var list: some View {
     ForEach(menu.viewers) { device in
       row(device.id) {
         if removal?.id == device.id {

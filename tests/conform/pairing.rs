@@ -22,7 +22,7 @@ fn dial(host: &mut Live, hs: &mut Settings, vs: &mut Settings, code: &str) -> Re
 }
 
 fn list(s: &Settings) -> String {
-    let mut buf = [0; 2048];
+    let mut buf = [0; 8192];
     assert_eq!(unsafe { live_viewers(s, buf.as_mut_ptr()) }, 1);
     unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap().into()
 }
@@ -218,11 +218,11 @@ fn full_list_does_not_evict_or_block_known_viewers() -> Result<()> {
     let mut first = settings(320, 240);
     dial(&mut host, &mut hs, &mut first, CODE)?;
     let first_id = guid(&hs);
-    for _ in 1..8 {
+    for _ in 1..16 {
         dial(&mut host, &mut hs, &mut settings(320, 240), CODE)?;
     }
     let before = hs.credentials()?.to_vec();
-    assert_eq!(list(&hs).lines().count(), 8);
+    assert_eq!(list(&hs).lines().count(), 16);
     let mut extra = settings(320, 240);
     assert_eq!(dial(&mut host, &mut hs, &mut extra, CODE).unwrap_err().to_string(), pair::FULL);
     assert_eq!(hs.credentials()?, before);

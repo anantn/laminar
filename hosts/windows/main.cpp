@@ -427,7 +427,7 @@ int main(int argc, char **argv) try {
       if (live_remove_viewer(&s, removeViewer) != 1) return 1;
       vault(s, file, true);
     }
-    char names[2048];
+    char names[8192];
     if (live_viewers(&s, names) != 1) return 1;
     fputs(names, stdout);
     return 0;
@@ -714,7 +714,7 @@ int main(int argc, char **argv) try {
       return sh.removals.count(id) != 0;
     }
     live_pairings(live.get(), &s);
-    char names[2048] = {};
+    char names[8192] = {};
     Settings copy = s;
     return live_viewers(&copy, names) != 1 || ("\n" + std::string(names)).find("\n" + id) == std::string::npos;
   };
@@ -825,7 +825,7 @@ int main(int argc, char **argv) try {
       // Removals made while no one was connected: the viewer that just
       // authenticated is listed first; if it was removed, end it now.
       auto &sh = share::state();
-      char names[2048] = {};
+      char names[8192] = {};
       Settings copy = s;
       std::string contact = live_viewers(&copy, names) == 1 ? std::string(names).substr(0, std::string(names).find('\n')) : "";
       std::string id = contact.size() >= 18 ? contact.substr(0, 16) : "", who = contact.size() >= 18 ? contact.substr(18) : "";

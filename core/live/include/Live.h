@@ -1422,13 +1422,13 @@ void live_stop_asking(void);
 void live_show_code(struct Live *l);
 
 /**
- * Write viewer IDs and names only. Output must have room for 2048 bytes.
+ * Write viewer IDs and names only. Output must have room for 8192 bytes.
  */
 int32_t live_viewers(const struct Settings *s, char *out);
 
 /**
  * The names of the devices that `id` let in, and those they did, one on each
- * line: live_remove_viewer removes them too. Room for 2048 bytes.
+ * line: live_remove_viewer removes them too. Room for 8192 bytes.
  */
 int32_t live_viewer_added(const struct Settings *s, const char *id, char *out);
 

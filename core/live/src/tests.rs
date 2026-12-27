@@ -1816,7 +1816,7 @@ mod pairing_tests {
     // in the meantime, so a new one may pair, in the same wait.
     #[test]
     fn a_removal_makes_room_while_the_host_waits() -> Result<()> {
-        let (listener, addr, mut hs, vs) = pair_viewers(8)?;
+        let (listener, addr, mut hs, vs) = pair_viewers(16)?;
         let file = settings_with(&hs);
         let left = std::sync::OnceLock::new();
         let mut new = settings(320, 240);
@@ -1883,7 +1883,7 @@ mod pairing_tests {
         let (all, id) = (ids(&hs)?, |s: &Settings| -> Result<String> {
             Ok(format!("{:016x}", serde_json::from_slice::<pair::Vault>(s.credentials()?)?.viewer_id()))
         });
-        assert!(all.len() == 8 && all.contains(&id(&new)?) && !all.contains(&id(&vs[3])?), "{all:?}");
+        assert!(all.len() == 16 && all.contains(&id(&new)?) && !all.contains(&id(&vs[3])?), "{all:?}");
         Ok(())
     }
     fn settings_with(s: &Settings) -> Settings {

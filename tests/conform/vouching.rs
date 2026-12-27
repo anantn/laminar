@@ -311,7 +311,7 @@ fn a_removed_device_takes_those_it_let_in_along() {
         boxed(&s)
     };
     let id = CString::new(format!("{:016x}", 1)).unwrap();
-    let mut names = [0; 2048];
+    let mut names = [0; 8192];
     let mut both = fresh();
     assert_eq!(unsafe { live_viewer_added(&both, id.as_ptr(), names.as_mut_ptr()) }, 1);
     assert_eq!(unsafe { CStr::from_ptr(names.as_ptr()) }, c"d2\nd3\n");

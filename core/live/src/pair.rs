@@ -99,7 +99,11 @@ impl Rates {
 pub fn unix_time() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
 }
-const MAX_VIEWERS: usize = 8;
+/// As many as surely fit in [MOST].
+const MAX_VIEWERS: usize = 16;
+/// The room for the pairings in Settings, in bytes. Hosts up to 0.13 don't
+/// start with a longer list, so a larger one needs another way to keep it.
+const MOST: usize = 8192;
 /// The viewers this process has removed, in order. A host that waits has a list
 /// of its own and takes them off that.
 pub(crate) static GONE: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
@@ -142,6 +146,20 @@ pub const ASKING: &str = crate::listed!("Windows is asking for permission on the
 pub const RETRY: &str = "host released its session";
 pub const PEER_ENDED: &str = "peer ended session";
 impl Vault {
+    /// What is saved. The oldest link speeds go when the pairings need their
+    /// room: they only help the start of a session.
+    pub fn bytes(&mut self) -> Result<Vec<u8>> {
+        loop {
+            let out = serde_json::to_vec(self)?;
+            if out.len() <= MOST {
+                return Ok(out);
+            }
+            let all = std::iter::once(&mut self.current).chain(&mut self.others);
+            // Each contact's own oldest is its last.
+            let rates = all.map(|c| &mut c.rates.0).filter(|r| !r.is_empty());
+            rates.min_by_key(|r| r.last().map(|r| r.1)).context(FULL)?.pop();
+        }
+    }
     pub fn rates(&mut self, pin: &str) -> Option<&mut Rates> {
         std::iter::once(&mut self.current)
             .chain(&mut self.others)
@@ -183,9 +201,7 @@ impl Vault {
             };
             vault.add(contact)?;
         }
-        let out = serde_json::to_vec(&vault)?;
-        ensure!(out.len() <= 8192, "vault too large");
-        Ok(out)
+        vault.bytes()
     }
     /// `saved` without the viewers `ids`. None: it has none of them.
     #[cfg(not(target_family = "wasm"))]
@@ -1091,8 +1107,7 @@ pub fn pair_busy(
         rates: Rates::default(),
         by: 0,
     })?;
-    let stored = serde_json::to_vec(&vault)?;
-    ensure!(stored.len() <= 8192, "vault too large");
+    let stored = vault.bytes()?;
     ensure!(Instant::now() < expires, "pairing expired");
     hello.paired = true;
     hello.viewer_id = id;
@@ -1387,7 +1402,7 @@ impl Pair {
             // Only while the list still fits: a longer one would refuse this viewer.
             if host && vault.current.name.is_empty() && !remote.computer.trim().is_empty() {
                 vault.current.name = viewer_name(&remote.computer);
-                if serde_json::to_vec(&vault)?.len() > 8192 {
+                if vault.bytes().is_err() {
                     vault.current.name.clear();
                 }
             }
@@ -1395,8 +1410,7 @@ impl Pair {
         if !host && !remote.wake.is_empty() {
             vault.wake = crate::wake::accept(&remote.wake);
         }
-        let saved = serde_json::to_vec(&vault)?;
-        ensure!(saved.len() <= 8192, "vault too large");
+        let saved = vault.bytes()?;
         let viewer = if host && pairing { hello.viewer_id } else { vault.viewer_id() };
         if host {
             tx.take().context("duplicate seal")?.send(&mut tcp, &hello)?;
@@ -1556,6 +1570,42 @@ mod tests {
         assert_eq!(rates.lookup("wifi", false, 0, 200), 0);
         host.remove(&format!("{:016x}", host.current.id))?;
         assert!(host.rates(&pin).is_none());
+        Ok(())
+    }
+
+    /// A host from before 0.14 reads the longest list too: 8192 bytes, and
+    /// 2048 for the names. It needs some room left for link speeds.
+    #[test]
+    fn a_full_list_fits_older_hosts() -> Result<()> {
+        let (host, _) = attempt(&[], &[], "12345678");
+        let mut vault: Vault = serde_json::from_slice(&host?)?;
+        vault.remove(&format!("{:016x}", vault.current.id))?;
+        for i in 0..MAX_VIEWERS as u64 {
+            vault.add(Contact {
+                pin: format!("sha-256 {}{i:02X}", "AB:".repeat(31)),
+                secret: vec![255; 32],
+                id: u64::MAX - i,
+                name: "A".repeat(40),
+                rates: Rates::default(),
+                by: u64::MAX,
+            })?;
+        }
+        assert!(vault.add(Contact::default()).is_err());
+        let bare = vault.bytes()?.len();
+        assert!(bare <= MOST - 512, "{bare}");
+        assert!(vault.list().len() < 2048);
+        for i in 0..MAX_VIEWERS as u64 {
+            for k in 0..4 {
+                let rates = vault.rates(&format!("sha-256 {}{i:02X}", "AB:".repeat(31))).unwrap();
+                rates.save(&format!("tailscale{k}"), false, 5_000_000, 1_798_000_000 + 4 * i + k, 123_456_789);
+            }
+        }
+        assert!(serde_json::to_vec(&vault)?.len() > MOST);
+        let kept: Vault = serde_json::from_slice(&vault.bytes()?)?;
+        assert_eq!(kept.contacts().count(), MAX_VIEWERS);
+        // The newest speed is still there, the oldest isn't.
+        let times: Vec<_> = kept.contacts().flat_map(|c| &c.rates.0).map(|r| r.1).collect();
+        assert!(times.contains(&(1_798_000_000 + 63)) && !times.contains(&1_798_000_000), "{times:?}");
         Ok(())
     }
 
