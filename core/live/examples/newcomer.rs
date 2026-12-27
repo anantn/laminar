@@ -3,6 +3,9 @@
 //!     newcomer code HOST:PORT FILE   shows a code, and keeps the pairing in FILE
 //!     newcomer qr FILE               the QR code's text, then what a phone gave it
 //!     newcomer again HOST:PORT FILE  connects with the pairing in FILE
+//!     newcomer resizes HOST:PORT FILE MS TIMES HOW  the same, and MS after each connect its window
+//!                                    has another size: it hangs up and dials again, TIMES times.
+//!                                    HOW: resize says so to the host, leave only leaves
 //!     newcomer hear HOST:PORT FILE S the same, stays S seconds, and prints each second
 //!                                    how many sound packets came and how loud they were
 //!     newcomer talk HOST:PORT FILE S the same, and is a microphone that hears a tone,
@@ -279,6 +282,33 @@ fn main() -> Result<()> {
             drop(dialed?);
         }
         ["again", host, file] => drop(dial(host, "", &mut fs::read(file)?)?),
+        ["resizes", host, file, ms, times, how] => {
+            let (mut saved, times) = (fs::read(file)?, times.parse::<usize>()?);
+            for i in 0..=times {
+                let size = if i % 2 == 0 { [1280, 720, 1] } else { [1440, 900, 1] };
+                let (start, mut refused) = (Instant::now(), 0);
+                let v = loop {
+                    match Viewer::dial(host, "", &mut saved, Some(size), 0, false, 0, None, i == 0, "", "", show, false) {
+                        Err(e) if e.to_string() == laminar_live::BUSY && start.elapsed() < Duration::from_secs(15) => refused += 1,
+                        v => break v?,
+                    }
+                    sleep(Duration::from_millis(250));
+                };
+                println!("{size:?} in after {:.2} s, refused {refused} times", start.elapsed().as_secs_f32());
+                if i == times {
+                    see(v, 8, &[])?;
+                    break;
+                }
+                let (mut v, end) = (blind(v), Instant::now() + Duration::from_millis(ms.parse()?));
+                while Instant::now() < end {
+                    v.step()?;
+                    sleep(Duration::from_millis(1));
+                }
+                if how == "resize" {
+                    v.resizing();
+                }
+            }
+        }
         ["hear", host, file, seconds] => {
             hear(dial(host, "", &mut fs::read(file)?)?, seconds.parse()?)?
         }

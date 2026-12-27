@@ -60,6 +60,9 @@ pub struct Settings {
     /// connect starts the same way. Every setting is the last one used.
     #[serde(default)]
     pub full_screen: std::collections::BTreeMap<String, bool>,
+    /// The viewer's monitor and window, beside the full screen choice above.
+    #[serde(default)]
+    pub places: std::collections::BTreeMap<String, super::placement::Place>,
     /// The quick menu as arranged here (Edit menu), its spots and the person's
     /// shortcuts, by `bar_of`'s name for the computer.
     #[serde(default)]
@@ -90,11 +93,6 @@ pub fn keep_microphone(address: &str, on: bool) {
             turn(set, address, "microphone", on);
         }
     });
-}
-
-/// Keep how a computer's session was left: full screen or in a window.
-pub fn left_full_screen(address: &str, full: bool) {
-    let _ = change(|set| { set.full_screen.insert(address.into(), full); });
 }
 
 /// The fixed picture sizes offered after Match window (the Mac's list).

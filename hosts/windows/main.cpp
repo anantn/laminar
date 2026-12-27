@@ -850,7 +850,7 @@ int main(int argc, char **argv) try {
     std::unique_ptr<DisplayAwake> awake;
     std::unique_ptr<Player> player;
     unsigned movieW = 0, movieH = 0;
-    bool disconnected = false;
+    std::atomic<bool> disconnected = false;
     bool endedHere = false; // Disconnect, or the device was removed: it doesn't come back
     // While a permission prompt is up, Windows refuses display changes:
     // end only this session, with a reason the viewer shows, and keep
@@ -974,56 +974,60 @@ int main(int argc, char **argv) try {
         phone.disconnect();
         continue;
       }
-      // Windows may refuse the new display's capture for seconds. The wait goes on
-      // beside the session, as attach does: a viewer that hears nothing for 5 s
-      // takes the host for gone and dials again (23 Dec 2026, a Mac viewer to
-      // the Windows PC: two dials, the monitors dark for one that had left).
-      // The display is looked up anew at every try. Once the viewer has left, 5 s are enough:
-      // the monitors are dark meanwhile.
-      std::atomic<bool> gone = false;
-      const auto waiting = GetTickCount64();
-      auto itemJob = std::async(std::launch::async, [&, attachedMonitor] {
-        return std::make_unique<capture::Source>(
-            attachedMonitor, nullptr, 15000u,
-            [&] {
-              if (gone && GetTickCount64() - waiting > 5000)
-                throw std::runtime_error("the viewer left while Windows refused the capture");
-              session->stayAlone();
-              return session->monitorNow();
-            },
-            ABI::Windows::Graphics::SizeInt32{int(s.width), int(s.height)});
-      });
-      while (!interrupted && !disconnected && pending(itemJob)) {
-        if (live_step(live.get()) < 0)
-          disconnected = true;
+      if (!disconnected && !interrupted) {
+        // Windows may refuse the new display's capture for seconds. The wait goes on
+        // beside the session, as attach does: a viewer that hears nothing for 5 s
+        // takes the host for gone and dials again (23 Dec 2026, a Mac viewer to
+        // the Windows PC: two dials, the monitors dark for one that had left).
+        // The display is looked up anew at every try. Stop retrying as soon as the viewer leaves.
+        auto itemJob = std::async(std::launch::async, [&, attachedMonitor] {
+          return std::make_unique<capture::Source>(
+              attachedMonitor, nullptr, 15000u,
+              [&] {
+                if (disconnected || interrupted)
+                  throw std::runtime_error("the viewer left while Windows refused the capture");
+                session->stayAlone();
+                return session->monitorNow();
+              },
+              ABI::Windows::Graphics::SizeInt32{int(s.width), int(s.height)});
+        });
+        while (!interrupted && !disconnected && pending(itemJob)) {
+          if (live_step(live.get()) < 0)
+            disconnected = true;
+        }
+        // On disconnect the future joins at the end of this block and drops the item.
+        if (!disconnected && !interrupted) source = itemJob.get();
       }
-      gone = true; // or the item is there
-      source = itemJob.get();
-      monitor = source->monitor;
-      source->configure(display);
-      // Ours alone: 200% for a dense viewer, else 100%, since Windows
-      // remembers a display's scaling by its identity. A Mac sends its size
-      // in pixels with scale 2, a phone its points doubled (Hello::scaled):
-      // both see text as large as on their own desktop, as the Mac and Linux
-      // hosts draw it. The display goes with the session; this PC's own
-      // monitors are never scaled.
-      if (!kept) {
-        unsigned got = scale::get(monitor);
-        if (got != want)
-          got = scale::fit(monitor, want, true);
-        if (!got)
-          fprintf(stderr, "Could not set the virtual display's scaling\n");
-        else
-          note(got == want ? "Virtual display at %u%%\n" : "Virtual display at %u%%, the most Windows allows at this size\n", got);
+      if (!disconnected && !interrupted) {
+        monitor = source->monitor;
+        source->configure(display);
+        // Ours alone: 200% for a dense viewer, else 100%, since Windows
+        // remembers a display's scaling by its identity. A Mac sends its size
+        // in pixels with scale 2, a phone its points doubled (Hello::scaled):
+        // both see text as large as on their own desktop, as the Mac and Linux
+        // hosts draw it. The display goes with the session; this PC's own
+        // monitors are never scaled.
+        if (!kept) {
+          unsigned got = scale::get(monitor);
+          if (got != want)
+            got = scale::fit(monitor, want, true);
+          if (!got)
+            fprintf(stderr, "Could not set the virtual display's scaling\n");
+          else
+            note(got == want ? "Virtual display at %u%%\n" : "Virtual display at %u%%, the most Windows allows at this size\n", got);
+        }
+        if (selectable) {
+          if (shepherd)
+            shepherd->resized(monitor);
+          else
+            shepherd = std::make_unique<Shepherd>(monitor, *session);
+        }
+        if (display.w != s.width || display.h != s.height)
+          throw std::runtime_error("WGC and negotiated display sizes differ");
+      } else if (disconnected && shepherd && attachedMonitor) {
+        // Or it forgets the windows it moved, and the next size doesn't fit them.
+        shepherd->resized(attachedMonitor);
       }
-      if (selectable) {
-        if (shepherd)
-          shepherd->resized(monitor);
-        else
-          shepherd = std::make_unique<Shepherd>(monitor, *session);
-      }
-      if (display.w != s.width || display.h != s.height)
-        throw std::runtime_error("WGC and negotiated display sizes differ");
     } else if (!play || window) {
       if (!source && !window)
         captureMonitor(monitor);
@@ -1071,7 +1075,7 @@ int main(int argc, char **argv) try {
     bool reelFinished = false;
     WindowsIO io;
     io.running = [&] {
-      if (interrupted || disconnected) return false;
+      if (interrupted) return false;
       // The viewer is told why, so it doesn't dial straight back.
       if (share::state().disconnect.exchange(false)) {
         endedHere = true;
@@ -1237,7 +1241,8 @@ int main(int argc, char **argv) try {
     // Whatever a session's capture or encoder throws ends that session,
     // not the host: it keeps listening and the viewer dials again.
     try {
-      io.run(live.get());
+      // live_host_run clears live_left on entry. Keep the negotiation's reason.
+      if (!disconnected) io.run(live.get());
     } catch (const std::exception &e) {
       if (play)
         throw;

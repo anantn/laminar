@@ -42,6 +42,7 @@ impl App {
     pub fn stream(
         &mut self,
         viewer: &mut Viewer,
+        streamed: &mut bool,
         // The GPU movie plane; None (Linux `--cpu-video`) uses the BGRA texture path.
         #[cfg(not(target_vendor = "apple"))] gpu: Option<&super::gpu::Decoder>,
         #[cfg(windows)] requested: [u32; 3],
@@ -170,9 +171,6 @@ impl App {
             .find_map(|a| a.strip_prefix("--flight=").map(std::fs::File::create))
             .transpose()?
             .map(std::io::LineWriter::new);
-        #[cfg(windows)]
-        let saved = self.placement.mac_keys;
-        #[cfg(not(windows))]
         let saved = self.keys.mac_keys;
         input.swap = super::input::mac_keys(viewer.mac_host(), saved);
         input.physical = viewer.physical_keys();
@@ -180,10 +178,7 @@ impl App {
             input.focused = self.canvas.window().has_input_focus();
         }
         #[cfg(windows)]
-        {
-            self.canvas.window().set_title(&self.v1_host)?;
-            self.remember()?;
-        }
+        self.canvas.window().set_title(&self.v1_host)?;
         let spec =
             AudioSpec { freq: Some(48000), channels: Some(2), format: Some(AudioFormat::F32LE) };
         // On Linux SDL takes 21 ms at a time unless told otherwise.
@@ -270,7 +265,7 @@ impl App {
             let (x, y) = self.canvas.window().size();
             #[cfg(windows)]
             if !fixed && !self.canvas.window().is_minimized() && !viewer.mirrored() {
-                let current = super::windows::display(self.canvas.window())?;
+                let current = super::placement::display(self.canvas.window(), None)?;
                 if current == requested {
                     resize = None;
                 } else if let Some((last, at)) = resize
@@ -386,21 +381,7 @@ impl App {
                 bare = !bare;
                 self.sdl.mouse().show_cursor(bare || locked.open);
             }
-            // Full screen or a window is kept for this computer as it
-            // changes (F, More, F11, the window's own button), not only at the
-            // end: a viewer closed by an update or a crash comes back the same.
-            let full = self.canvas.window().fullscreen_state() != FullscreenType::Off;
-            hud.full = full;
-            if !super::deck() {
-                use std::sync::atomic::{AtomicU8, Ordering};
-                static KEPT: AtomicU8 = AtomicU8::new(2);
-                if KEPT.swap(full as u8, Ordering::Relaxed) != full as u8 {
-                    let address = super::shell::CURRENT.lock().unwrap().clone();
-                    if !address.is_empty() && super::beside().is_none() {
-                        super::shell::left_full_screen(&address, full);
-                    }
-                }
-            }
+            hud.full = self.canvas.window().fullscreen_state() != FullscreenType::Off;
             #[cfg(target_os = "linux")]
             self.news.find(self.canvas.window(), &self.pads);
             let mut fell = false;
@@ -619,17 +600,8 @@ impl App {
                                 viewer.input(event)?;
                             }
                             input.swap = !input.swap;
-                            #[cfg(windows)]
-                            {
-                                self.placement.mac_keys = Some(input.swap);
-                                self.placement.save_keys()?;
-                                self.remember()?;
-                            }
-                            #[cfg(not(windows))]
-                            {
-                                self.keys.mac_keys = Some(input.swap);
-                                self.keys.save()?;
-                            }
+                            self.keys.mac_keys = Some(input.swap);
+                            self.keys.save()?;
                             continue;
                         }
                         Key::Q => break 'session,
@@ -692,6 +664,8 @@ impl App {
                             continue;
                         }
                         Key::F => {
+                            // A move just before F may still be waiting to be saved.
+                            self.remember(true);
                             let window = self.canvas.window_mut();
                             window
                                 .set_fullscreen(window.fullscreen_state() == FullscreenType::Off)?;
@@ -1297,6 +1271,7 @@ impl App {
                         unseen.push_back((count, s.generation, turns.came_at));
                     }
                 }
+                *streamed = true;
                 #[cfg(windows)]
                 if updated && let Some(flight) = &mut flight {
                     // 48 kHz stereo f32: 384 bytes per ms.

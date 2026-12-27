@@ -215,6 +215,10 @@ private let sideScreen = DisplayState(id: 2, uuid: "side", x: 1920, y: -200, wid
     veil.lift()
     veil.want(true)
     precondition(!veil.on && shop.black == 0)
+    let ended = DispatchWorkItem {}
+    var steps: [Int32] = [0, 1, -1]
+    negotiateDisplay(ended) { steps.removeFirst() }
+    precondition(ended.isCancelled, "a viewer left during display setup")
     precondition(keepScreen(left: 1, silent: 0, keep: 30_000) == 0, "left on purpose")
     precondition(keepScreen(left: 0, silent: 200, keep: 30_000) == 29_800, "from the last sign of life")
     precondition(keepScreen(left: 0, silent: 29_500, keep: 30_000) == 0 && keepScreen(left: 0, silent: 90_000, keep: 30_000) == 0)

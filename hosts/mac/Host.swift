@@ -385,9 +385,10 @@ private final class MacIO {
     }
     return nil
   }
-  @MainActor static func arrange(_ settings: Settings, hz: Int = 60, _ session: OpaquePointer) async throws -> (
+  @MainActor static func arrange(_ settings: Settings, hz: Int, _ session: OpaquePointer, _ ended: DispatchWorkItem) async throws -> (
     SCContentFilter, Target?, Float, CGDirectDisplayID?
   ) {
+    guard !ended.isCancelled else { throw CancellationError() }
     var w = settings.width
     var h = settings.height
     #if FIXTURE
@@ -450,6 +451,7 @@ private final class MacIO {
     if desktop {
       // Before anything asks for the displays: a sleeping one can't be captured.
       if !(await wakeDisplays()) { note("The displays stay off") }
+      guard !ended.isCancelled else { throw CancellationError() }
       if settings.phone_session != 0 {
         let scale = backing(settings)
         // 2x needs even sides: one pixel more, which the capture leaves out.
@@ -461,6 +463,7 @@ private final class MacIO {
       }
       OneApp.screen = display ?? CGMainDisplayID()
     }
+    guard !ended.isCancelled else { throw CancellationError() }
     let content = try await SCShareableContent.excludingDesktopWindows(
       !desktop && !mirrorTest, onScreenWindowsOnly: true)
     if desktop || mirrorTest {
@@ -879,17 +882,42 @@ private final class MacIO {
       // Drive negotiation while the display and capture stream are created.
       // Join the pump before making any other calls on the session.
       let negotiation = Task.detached(priority: .userInitiated) {
-        while !Task.isCancelled && live_step(session.handle) >= 0 { usleep(500) }
+        negotiateDisplay(ended) { live_step(session.handle) }
       }
       defer { negotiation.cancel() }
       // Automated trials must never change the owner's audio settings.
       let restoreSpeakers = Speakers.start(keepPlaying: alone || keepPlaying)
       defer { restoreSpeakers?() }
-      // A session on a display that failed: the viewer dials again at once and
-      // gets this Mac's own screen, for ten minutes.
-      func shareInstead(_ error: Error) async throws {
+      let once = flags.contains("--once")
+      func closeSession() async {
+        await Task.detached(priority: .high) { live_close(session.handle) }.value
+        if !alone && live_save_rate(session.handle, &session.settings) == 1 {
+          session.saveCredentials(update: true)
+        }
+      }
+      func finishScreen() async {
+        let wait = keepScreen(
+          left: endedHere ? 1 : live_left(session.handle), silent: live_silent_ms(session.handle), keep: UInt64(KEEP_MS))
+        if !once && wait > 0 {
+          if screen.active { note("Keeping the display for", wait, "ms") }
+          screen.leave(after: Double(wait) / 1000)
+        } else {
+          await screen.end()
+        }
+      }
+      func failedToStart(_ error: Error) async throws {
         negotiation.cancel()
         await negotiation.value
+        if ended.isCancelled {
+          // A display that really failed counts, also for a viewer that has gone.
+          if !(error is CancellationError), desktop, session.settings.phone_session != 0 {
+            sharedUntil = CACurrentMediaTime() + 600
+          }
+          await closeSession()
+          await finishScreen()
+          return
+        }
+        // Only a display failure switches to this Mac's own screen for ten minutes.
         guard desktop, session.settings.phone_session != 0 else { throw error }
         print("No display at the viewer's size, sharing this Mac's own screen instead", error)
         sharedUntil = CACurrentMediaTime() + 600
@@ -898,8 +926,12 @@ private final class MacIO {
         await screen.end()
       }
       let arranged: (SCContentFilter, Target?, Float, CGDirectDisplayID?)
-      do { arranged = try await arrange(session.settings, hz: Int(gameHz), session.handle) } catch {
-        try await shareInstead(error)
+      do {
+        arranged = try await arrange(session.settings, hz: Int(gameHz), session.handle, ended)
+        guard !ended.isCancelled else { throw CancellationError() }
+      } catch {
+        try await failedToStart(error)
+        if once && ended.isCancelled { return }
         continue
       }
       let (filter, xHeight, display) = (arranged.0, arranged.2, arranged.3)
@@ -943,18 +975,28 @@ private final class MacIO {
       menu.shareAudio = audio.share
       audio.configure(config)
       let stream = SCStream(filter: filter, configuration: config, delegate: sink)
-      try stream.addStreamOutput(
-        sink, type: .screen, sampleHandlerQueue: DispatchQueue(label: "capture", qos: .userInteractive))
       do {
+        try stream.addStreamOutput(
+          sink, type: .screen, sampleHandlerQueue: DispatchQueue(label: "capture", qos: .userInteractive))
         try audio.attach(stream, filter)
+        guard !ended.isCancelled else { throw CancellationError() }
         try await stream.startCapture()
       } catch {
         await audio.stop()
-        try await shareInstead(error)
+        try await failedToStart(error)
+        if once && ended.isCancelled { return }
         continue
       }
       negotiation.cancel()
       await negotiation.value
+      if ended.isCancelled {
+        await closeSession()
+        await audio.stop()
+        try? await stream.stopCapture()
+        await finishScreen()
+        if once { return }
+        continue
+      }
       #if FIXTURE
         if mirrorTest, let path = argument("--quality") {
           guard live_quality(session.handle, path) > 0 else { exit(2) }
@@ -1174,11 +1216,8 @@ private final class MacIO {
           }
         }
         plain?()  // after the keys that were still held are up
-        live_close(session.handle)
       }.value
-      if !alone && live_save_rate(session.handle, &session.settings) == 1 {
-        session.saveCredentials(update: true)
-      }
+      await closeSession()
       #if FIXTURE
         pages?.playback?.invalidate()
       #endif
@@ -1202,18 +1241,8 @@ private final class MacIO {
             try await pages.web.evaluateJavaScript("window.observed.join(',')") as Any)
         }
       #endif
-      let wait = keepScreen(
-        left: endedHere ? 1 : live_left(session.handle), silent: live_silent_ms(session.handle), keep: UInt64(KEEP_MS))
-      if wait > 0 {
-        if screen.active { note("Keeping the display for", wait, "ms") }
-        screen.leave(after: Double(wait) / 1000)
-      } else {
-        await screen.end()
-      }
-      if flags.contains("--once") {
-        await screen.end()
-        return
-      }
+      await finishScreen()
+      if once { return }
     }
   }
 }

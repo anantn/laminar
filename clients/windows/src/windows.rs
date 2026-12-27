@@ -1,6 +1,6 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use laminar_live::{Sample, viewer::Viewer};
-use sdl3::video::{FullscreenType, Window, WindowPos};
+use sdl3::video::Window;
 use std::{
     fs,
     io::{BufWriter, Write},
@@ -66,114 +66,6 @@ pub fn vault(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
         LocalFree(out.pbData.cast());
         Ok(data)
     }
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Default, Clone, PartialEq)]
-pub struct Placement {
-    window: Option<(i32, i32, u32, u32)>,
-    monitor: (i32, i32),
-    fullscreen: bool,
-    /// Ctrl as Command on Mac hosts, once the person chose (`input::mac_keys`).
-    /// The old `swap` was saved false without anyone choosing, so it's ignored.
-    #[serde(default)]
-    pub mac_keys: Option<bool>,
-}
-
-impl Placement {
-    pub fn restore(window: &mut Window) -> Result<Self> {
-        let mut saved: Self = fs::read(file("window", "json")?)
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
-        let mut displays = window
-            .subsystem()
-            .displays()?
-            .iter()
-            .filter_map(|d| d.get_bounds().ok())
-            .collect::<Vec<_>>();
-        displays.sort_by_key(|r| (r.x(), r.y()));
-        let requested =
-            std::env::args().find_map(|s| s.strip_prefix("--monitor=")?.parse::<usize>().ok());
-        let selected = if let Some(i) = requested {
-            Some(displays.get(i.saturating_sub(1)).context("unknown monitor")?)
-        } else {
-            displays.iter().find(|r| (r.x(), r.y()) == saved.monitor)
-        };
-        let (x, y, w, h) = saved.window.unwrap_or((0, 0, 1280, 720));
-        let mut pos = None;
-        if let Some(rect) = selected {
-            let (w, h) =
-                (w.clamp(540, rect.width().max(540)), h.clamp(300, rect.height().max(300)));
-            window.set_size(w, h)?;
-            pos = Some(
-                if requested.is_none() && saved.window.is_some() && rect.contains_point((x, y)) {
-                    (x, y)
-                } else {
-                    (
-                        rect.x() + (rect.width().saturating_sub(w) / 2) as i32,
-                        rect.y() + (rect.height().saturating_sub(h) / 2) as i32,
-                    )
-                },
-            );
-        }
-        if let Some((x, y)) = pos {
-            window.set_position(WindowPos::Positioned(x), WindowPos::Positioned(y));
-        }
-        let old_keys = saved.mac_keys;
-        if std::env::args().any(|s| s == "--ctrl-cmd") {
-            saved.mac_keys = Some(true);
-        }
-        if std::env::args().any(|s| s == "--win-cmd") {
-            saved.mac_keys = Some(false);
-        }
-        if saved.mac_keys != old_keys {
-            saved.save_keys()?;
-        }
-        let full = (saved.fullscreen || std::env::args().any(|s| s == "--fullscreen"))
-            && !std::env::args().any(|s| s == "--windowed");
-        window.sync();
-        window.set_fullscreen(full)?;
-        window.sync();
-        Ok(saved)
-    }
-
-    pub fn save_keys(&self) -> Result<()> {
-        super::storage::change(&file("window", "json")?, |p: &mut Self| p.mac_keys = self.mac_keys)?;
-        Ok(())
-    }
-
-    pub fn remember(&mut self, window: &Window) -> Result<()> {
-        if window.is_minimized() {
-            return Ok(());
-        }
-        let before = self.clone();
-        self.fullscreen = window.fullscreen_state() != FullscreenType::Off;
-        let rect = window.get_display()?.get_bounds()?;
-        self.monitor = (rect.x(), rect.y());
-        if !self.fullscreen && !window.is_maximized() {
-            let (x, y) = window.position();
-            let (w, h) = window.size();
-            self.window = Some((x, y, w, h));
-        }
-        if *self != before {
-            super::storage::change(&file("window", "json")?, |p: &mut Self| {
-                if self.window != before.window { p.window = self.window; }
-                if self.monitor != before.monitor { p.monitor = self.monitor; }
-                if self.fullscreen != before.fullscreen { p.fullscreen = self.fullscreen; }
-            })?;
-        }
-        Ok(())
-    }
-}
-
-pub fn display(window: &Window) -> Result<[u32; 3]> {
-    let (w, h) = window.size_in_pixels();
-    ensure!(
-        w.min(h) >= 120 && w.max(h) <= 3840 && w * h <= 3840 * 2160,
-        "Resize to at most 3840 x 2160 pixels"
-    );
-    let scale = if window.display_scale() >= 1.5 && (w | h) & 1 == 0 { 2 } else { 1 };
-    Ok([w, h, scale])
 }
 
 pub struct Flight {

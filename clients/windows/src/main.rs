@@ -31,6 +31,7 @@ mod locked;
 mod mic;
 mod options;
 mod panel;
+mod placement;
 mod shell;
 mod stream;
 mod storage;
@@ -109,11 +110,8 @@ struct App {
     dropped: (Vec<std::path::PathBuf>, bool),
     /// The click that goes before them, last event first.
     drop_click: Vec<Event>,
-    #[cfg(windows)]
-    placement: windows::Placement,
-    /// Ctrl as Command on Mac hosts, once chosen (`input::mac_keys`). Windows
-    /// keeps it with the window's placement.
-    #[cfg(not(windows))]
+    placement: Option<placement::Memory>,
+    /// Ctrl as Command on Mac hosts, once chosen (`input::mac_keys`).
     keys: Keys,
     v1_host: String,
     /// The address being dialled, for plain words when it can't be reached.
@@ -329,6 +327,7 @@ impl App {
     }
     fn event(&mut self) -> Option<Event> {
         self.commands();
+        self.remember(false);
         if let Some(click) = self.drop_click.pop() {
             return Some(click);
         }
@@ -367,6 +366,9 @@ impl App {
             Event::Quit { .. } | Event::Window { win_event: WindowEvent::CloseRequested, .. } => {
                 self.quit = true
             }
+            Event::Window { win_event: WindowEvent::Moved(..) | WindowEvent::Resized(..)
+                | WindowEvent::DisplayChanged(_) | WindowEvent::Restored | WindowEvent::Shown, .. } => self.moved(),
+            Event::Window { win_event: WindowEvent::EnterFullscreen | WindowEvent::LeaveFullscreen, .. } => self.remember(true),
             Event::Window { win_event: WindowEvent::FocusGained, .. } => self.parent.focused(),
             Event::DropBegin { .. } => self.dropped = Default::default(),
             Event::DropFile { ref filename, .. } => self.dropped.0.push(filename.into()),
@@ -477,30 +479,38 @@ fn flag(name: &str, saved: bool) -> bool {
     let key = format!("--{name}=");
     std::env::args().find_map(|s| s.strip_prefix(&key).map(|v| v == "1")).unwrap_or(saved)
 }
-#[cfg(not(windows))]
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct Keys {
     #[serde(default)]
     mac_keys: Option<bool>,
+    #[cfg_attr(windows, serde(flatten))]
+    #[cfg_attr(not(windows), serde(skip))]
+    old: placement::Old,
 }
-#[cfg(not(windows))]
 impl Keys {
     fn path() -> Result<std::path::PathBuf> {
+        #[cfg(windows)]
+        return windows::file("window", "json");
+        #[cfg(not(windows))]
         Ok(sdl3::filesystem::get_pref_path("Laminar", "Desktop")?.join("keys.json")) // English
     }
-    fn load() -> Self {
+    fn load() -> Result<Self> {
         let mut keys: Self = Self::path()
             .ok()
             .and_then(|p| fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let before = keys.mac_keys;
         if std::env::args().any(|s| s == "--ctrl-cmd") {
             keys.mac_keys = Some(true);
         }
         if std::env::args().any(|s| s == "--win-cmd") {
             keys.mac_keys = Some(false);
         }
-        keys
+        if cfg!(windows) && keys.mac_keys != before {
+            keys.save()?;
+        }
+        Ok(keys)
     }
     fn save(&self) -> Result<()> {
         storage::change(&Self::path()?, |keys: &mut Self| keys.mac_keys = self.mac_keys)?;
@@ -542,12 +552,49 @@ fn keep(host: &Computer, hosts: &mut Vec<Computer>, path: &std::path::Path) -> R
     Ok(())
 }
 
+fn retry_delay(retry: u32, quick: bool, steady: bool, resized: Option<Duration>) -> Duration {
+    if quick || resized.is_some_and(|age| age < laminar_live::BUSY_GRACE) {
+        Duration::from_millis(250)
+    } else if steady {
+        Duration::from_millis(laminar_live::REDIAL_MS.into())
+    } else {
+        Duration::from_millis(250 << retry.min(5))
+    }
+}
+
+fn dial_event(retry: u32) -> &'static str {
+    if retry > 0 { "reconnecting" } else { "connecting" }
+}
+
 fn connect(
+    ui: &RefCell<App>,
+    host: Computer,
+    code: &str,
+    hosts: &mut Vec<Computer>,
+    path: &std::path::Path,
+) -> Result<()> {
+    ui.borrow_mut().v1_address = host.address.clone();
+    let full = ui.borrow_mut().place(Some(&host.address));
+    // A direct launch also needs the window to show a placement error.
+    if cfg!(windows) && session().is_none() && !screenshot() {
+        let mut app = ui.borrow_mut();
+        app.canvas.window_mut().show();
+        app.canvas.window().sync();
+    }
+    let result = dial(ui, host, code, hosts, path, full?);
+    let mut app = ui.borrow_mut();
+    app.remember(true);
+    app.placement = None;
+    result
+}
+
+fn dial(
     ui: &RefCell<App>,
     mut host: Computer,
     code: &str,
     hosts: &mut Vec<Computer>,
     path: &std::path::Path,
+    full: Option<sdl3::video::Display>,
 ) -> Result<()> {
     let game_hz = std::env::args()
         .find_map(|s| s.strip_prefix("--game-hz=").map(str::parse::<u32>))
@@ -557,8 +604,10 @@ fn connect(
     // The first attempt and a Reconnect press are a person's own connect,
     // which takes the session from another device. Automatic retries are not.
     let mut person = true;
-    // Until a stream has run, failures read as Connecting, not Reconnecting.
+    let mut connected = false;
+    // The first picture can come several dials after the first connection.
     let mut streamed = false;
+    let mut resized: Option<std::time::Instant> = None;
     // The host said it is restarting (an install): dial every 250 ms for a
     // while instead of backing off, so the picture is back in seconds.
     let mut restarting: Option<std::time::Instant> = None;
@@ -569,20 +618,6 @@ fn connect(
     ui.borrow_mut().v1_waking = false;
     ui.borrow_mut().v1_look = None;
     ui.borrow_mut().v1_signed = None;
-    ui.borrow_mut().v1_address = host.address.clone();
-    // Full screen or a window, as this computer's session was last left
-    // (before the dial: the window's size is the picture's).
-    if let Some(&full) = shell::settings().full_screen.get(&host.address)
-        && !deck()
-        && !std::env::args().any(|s| s == "--fullscreen" || s == "--windowed")
-    {
-        let mut app = ui.borrow_mut();
-        let window = app.canvas.window_mut();
-        if (window.fullscreen_state() != sdl3::video::FullscreenType::Off) != full {
-            window.set_fullscreen(full)?;
-            window.sync();
-        }
-    }
     'dial: loop {
         // Before any stream the wait counts from the first try, so Can't
         // reach shows after about 5 s even while one attempt is slow.
@@ -593,13 +628,7 @@ fn connect(
             let quick = restarting.is_some_and(|t| t.elapsed() < Duration::from_secs(30))
                 || ui.borrow().v1_signed.is_some_and(|t| std::time::Instant::now() < t);
             let steady = lost.is_some_and(|t| t.elapsed() < Duration::from_millis(laminar_live::REDIAL_FOR_MS.into()));
-            let delay = Duration::from_millis(if quick || ui.borrow().v1_waking {
-                250
-            } else if steady {
-                laminar_live::REDIAL_MS.into()
-            } else {
-                250 << retry.min(5)
-            });
+            let delay = retry_delay(retry, quick || ui.borrow().v1_waking, steady, resized.map(|t| t.elapsed()));
             if !ui.borrow_mut().v1_wait(delay, &last, streamed)? {
                 // The computer doesn't know this device: the list offers
                 // pairing again (the saved pairing stays until that works).
@@ -617,7 +646,7 @@ fn connect(
             if app.v1_since.is_none() {
                 app.v1_waking = false;
             }
-            if person && !streamed && !app.v1_waking && laminar_live::wake::silent(&last) {
+            if person && !connected && !app.v1_waking && laminar_live::wake::silent(&last) {
                 app.v1_waking = laminar_live::wake::start(&host.saved, None);
                 if app.v1_waking {
                     for by in hosts.iter().filter(|h| h.address != host.address && !h.saved.is_empty()) {
@@ -629,27 +658,15 @@ fn connect(
                 }
             }
         }
-        emit(
-            serde_json::json!({"event": if retry > 0 { "reconnecting" } else { "connecting" }, "cause": last}),
-        );
-        ui.borrow_mut().v1_connecting(streamed && retry > 0, &last)?;
+        emit(serde_json::json!({"event": dial_event(retry), "cause": last}));
+        ui.borrow_mut().v1_connecting(streamed, &last)?;
         // A fixed picture size chosen for this computer, or the window's.
         let chosen = shell::size(&shell::settings(), &host.address);
         *shell::CURRENT.lock().unwrap() = host.address.clone();
-        #[cfg(windows)]
         let display = if chosen > 0 {
             [chosen, shell::size_height(chosen), 1]
         } else {
-            windows::display(ui.borrow().canvas.window())?
-        };
-        // Linux and the Deck: a separate display at the window's size, like Windows,
-        // so the host renders and encodes only the pixels this screen shows.
-        #[cfg(not(windows))]
-        let display = if chosen > 0 {
-            [chosen, shell::size_height(chosen), 1]
-        } else {
-            let (w, h) = ui.borrow().canvas.window().size_in_pixels();
-            [w.clamp(120, 3840), h.clamp(120, 2160), 1]
+            placement::display(ui.borrow().canvas.window(), full)?
         };
         #[cfg(windows)]
         let gpu = Some(gpu::Decoder::new(&ui.borrow().canvas)?);
@@ -763,7 +780,7 @@ fn connect(
                 }
                 Ok(_) => app.v1_code = None,
                 Err(_) if app.v1_code.is_some() => app.v1_show_code()?,
-                Err(_) => app.v1_connecting(streamed && retry > 0, &last)?,
+                Err(_) => app.v1_connecting(streamed, &last)?,
             }
         };
         *WORDS.lock().unwrap() = None;
@@ -784,6 +801,7 @@ fn connect(
             Ok(viewer) => {
                 person = false;
                 restarting = None;
+                resized = None;
                 lost = None;
                 // Just paired: the pairing it saved dials alongside from now
                 // on, so this first session also comes back from a silent host.
@@ -796,7 +814,7 @@ fn connect(
             }
             // The computer said no: the first window's session is over, or the monitor is gone.
             Err(e) if beside().is_some() && e.to_string() == laminar_live::NO_FURTHER => {
-                return if streamed { Ok(()) } else { Err(e) };
+                return if connected { Ok(()) } else { Err(e) };
             }
             // A paired host that restarts or is busy comes back: keep trying.
             Err(e) if !host.saved.is_empty() && !ui.borrow().quit => {
@@ -839,8 +857,14 @@ fn connect(
             }
             app.canvas.window().set_title(&app.v1_host)?;
         }
-        app.canvas.window_mut().show();
-        if !app.parent.managed() || !streamed && app.canvas.window().subsystem().current_video_driver() != "wayland" {
+        if !connected {
+            if session().is_some() && !screenshot() {
+                app.canvas.window_mut().show();
+                app.canvas.window().sync();
+            }
+            app.remember(true);
+        }
+        if !app.parent.managed() || !connected && app.canvas.window().subsystem().current_video_driver() != "wayland" {
             app.canvas.window_mut().raise();
         }
         let focused = app.canvas.window().has_input_focus();
@@ -848,7 +872,9 @@ fn connect(
         if deck() {
             app.sdl.mouse().show_cursor(false);
         }
-        streamed = true;
+        connected = true;
+        // The host answered. Even a resize before its first picture is no longer a wake.
+        app.v1_waking = false;
         trace(&format!("session host {} started", viewer.report_id()));
         #[cfg(target_os = "linux")]
         if deck() {
@@ -856,6 +882,7 @@ fn connect(
         }
         let result = app.stream(
             &mut viewer,
+            &mut streamed,
             #[cfg(not(target_vendor = "apple"))]
             gpu.as_ref(),
             #[cfg(windows)]
@@ -885,31 +912,20 @@ fn connect(
         } else if app.sdl.mouse().relative_mouse_mode(app.canvas.window()) {
             app.sdl.mouse().set_relative_mouse_mode(app.canvas.window(), false);
         }
-        if !deck() && beside().is_none() {
-            shell::left_full_screen(
-                &host.address,
-                app.canvas.window().fullscreen_state() != sdl3::video::FullscreenType::Off,
-            );
-        }
         app.canvas.window_mut().set_keyboard_grab(false);
         #[cfg(windows)]
         {
             if session().is_none() {
                 app.canvas.window().set_title("Laminar")?;
             }
-            app.remember()?;
             if gpu.as_ref().is_some_and(|g| g.failed()) {
                 trace("session host: D3D11 video decode or composition failed");
                 anyhow::bail!("D3D11 video decode or composition failed");
             }
         }
-        match &result {
-            Ok(false) => trace("session host ended"),
-            Ok(true) => trace("session host resizes"),
-            Err(_) => {}
-        }
         match result {
             Ok(false) => {
+                trace("session host ended");
                 // The person ended it: take the picture away now. Closing
                 // (when `viewer` goes) waits for the host to confirm.
                 app.canvas.set_draw_color(ui::ABYSS);
@@ -917,7 +933,16 @@ fn connect(
                 app.canvas.present();
                 return Ok(());
             }
-            Ok(true) => retry = 0, // resize
+            Ok(true) => {
+                // Dial at once, then frequently while the host closes the old session.
+                retry = 0;
+                last.clear();
+                if app.switch.is_none() {
+                    trace("session host resizes");
+                    viewer.resizing();
+                    resized = Some(std::time::Instant::now());
+                }
+            }
             // The window it stands beside has closed, or this one's computer ended both.
             Err(e) if beside().is_some() && hud::ended(&format!("{e:#}")) => return Ok(()),
             // A stream that ran ends only by the host going away: reconnect.
@@ -932,14 +957,6 @@ fn connect(
             }
             Err(e) => return Err(e),
         }
-    }
-}
-
-#[cfg(windows)]
-impl App {
-    fn remember(&mut self) -> Result<()> {
-        if beside().is_some() { return Ok(()); }
-        self.placement.remember(self.canvas.window())
     }
 }
 
@@ -993,6 +1010,17 @@ pub fn ui_scale(window: &sdl3::video::Window) -> f32 {
     if deck() { 1.5 } else { window.display_scale().max(1.) }
 }
 
+/// The window's size until this computer has one of its own.
+fn first_size() -> (u32, u32) {
+    std::env::args()
+        .find_map(|a| a.strip_prefix("--ui-size=").and_then(|v| v.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+        .unwrap_or((1280, 720))
+}
+
+fn screenshot() -> bool {
+    ["LAMINAR_UI_SHOT", "LAMINAR_WAIT_SHOT", "LAMINAR_BAR_SHOT"].iter().any(|v| std::env::var_os(v).is_some())
+}
+
 fn run() -> Result<()> {
     // Text is unpacked on threads that soon end, and glibc keeps memory for each: 850 MB
     // on a Deck while an article scrolled, 430 with one store for all, at the same speed.
@@ -1042,7 +1070,7 @@ fn run() -> Result<()> {
     if !deck() {
         sdl3::hint::set("SDL_APP_ID", activation::ID);
     }
-    let screenshot = ["LAMINAR_UI_SHOT", "LAMINAR_WAIT_SHOT", "LAMINAR_BAR_SHOT"].iter().any(|v| std::env::var_os(v).is_some());
+    let screenshot = screenshot();
     let mut launch = streams::Launch::new();
     #[cfg(target_os = "linux")]
     let owner = if streams::desktop() && !screenshot {
@@ -1053,16 +1081,15 @@ fn run() -> Result<()> {
     #[cfg_attr(any(windows, target_vendor = "apple"), expect(unused_mut))]
     let mut video = sdl.video()?;
     // --ui-size=WxH: the window's size in points, for pictures (1280x800 is the Deck).
-    let (ww, wh) = std::env::args()
-        .find_map(|a| a.strip_prefix("--ui-size=").and_then(|v| v.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
-        .unwrap_or((1280, 720));
+    let (ww, wh) = first_size();
+    let probe = cfg!(windows) && std::env::args().any(|a| a == "--probe-video");
     let shape = |video: &sdl3::VideoSubsystem| {
         let mut window = video.window("Laminar", ww, wh);
         // Without the last one Wayland would enlarge a small picture on a dense screen.
         window.resizable().position_centered().high_pixel_density();
-        // The list shows connecting. A stream shows itself for its picture,
-        // a question or a failed dial.
-        if session().is_some() {
+        // A direct launch on Windows first places the window in connect.
+        // The list's stream stays hidden until a session, question or failed dial.
+        if session().is_some() || cfg!(windows) && !probe {
             window.hidden();
         }
         // Screenshots (LAMINAR_UI_SHOT, which also has the pairing code, LAMINAR_WAIT_SHOT) never show a window.
@@ -1070,7 +1097,7 @@ fn run() -> Result<()> {
             window.hidden();
         }
         #[cfg(not(windows))]
-        if deck() || !streams::desktop() && std::env::args().any(|s| s == "--fullscreen") {
+        if deck() {
             window.fullscreen();
         }
         window
@@ -1127,11 +1154,9 @@ fn run() -> Result<()> {
     // --paced keeps vsync but presents just before each vblank.
     gpu::set_show(&canvas, gpu::Show::from_args().unwrap_or(gpu::Show::Tear));
     #[cfg(windows)]
-    if std::env::args().any(|arg| arg == "--probe-video") {
+    if probe {
         return gpu::probe(&mut canvas, &mut sdl.event_pump()?);
     }
-    #[cfg(windows)]
-    let placement = windows::Placement::restore(canvas.window_mut())?;
     canvas.window_mut().set_minimum_size(540, 300)?;
     video.text_input().start(canvas.window());
     let mut app = RefCell::new(App {
@@ -1154,10 +1179,8 @@ fn run() -> Result<()> {
         quit: false,
         dropped: Default::default(),
         drop_click: vec![],
-        #[cfg(windows)]
-        placement,
-        #[cfg(not(windows))]
-        keys: Keys::load(),
+        placement: None,
+        keys: Keys::load()?,
         v1_host: String::new(),
         v1_address: String::new(),
         v1_toasted: false,
@@ -1202,7 +1225,15 @@ fn run() -> Result<()> {
             window.set_minimum_size((480. * k).max(720.) as u32, (320. * k).max(480.) as u32)?;
         }
         #[cfg(windows)]
-        windows::dark_caption(app.get_mut().canvas.window());
+        {
+            windows::dark_caption(app.get_mut().canvas.window());
+            if !screenshot && session().is_none() && launch.address(&hosts).is_none() {
+                if std::env::args().any(|s| s == "--fullscreen" || s.starts_with("--monitor=")) {
+                    app.get_mut().place(None)?;
+                }
+                app.get_mut().canvas.window_mut().show();
+            }
+        }
         loop {
             shell::run(&app, &mut hosts, &path, launch)?;
             let Some(next) = app.get_mut().closed_list() else { break };
@@ -1210,8 +1241,6 @@ fn run() -> Result<()> {
             launch = next;
         }
     }
-    #[cfg(windows)]
-    app.get_mut().remember()?;
     Ok(())
 }
 
@@ -1548,4 +1577,20 @@ fn the_log_never_names_a_peer() {
     assert_eq!(scrub("connect 100.64.0.12:49873: timed out"), "connect ADDR timed out");
     assert_eq!(scrub("to [fd7a:115c::1]:9, (os error 10055)"), "to ADDR (os error 10055)");
     assert_eq!(scrub("session host 1797900000000001 started"), "session host 1797900000000001 started");
+}
+
+#[test]
+fn resize_retries_stay_short_while_the_host_is_busy() {
+    for retry in 1..=5 {
+        let age = Duration::from_millis(900 * u64::from(retry));
+        assert_eq!(retry_delay(retry, false, false, Some(age)), Duration::from_millis(250));
+    }
+    assert_eq!(retry_delay(5, false, false, Some(laminar_live::BUSY_GRACE)), Duration::from_secs(8));
+    assert_eq!(retry_delay(1, false, false, None), Duration::from_millis(500));
+}
+
+#[test]
+fn the_first_dial_and_a_resize_start_with_connecting() {
+    assert_eq!(dial_event(0), "connecting");
+    assert_eq!(dial_event(1), "reconnecting");
 }

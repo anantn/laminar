@@ -691,6 +691,18 @@ enum ScreenChild {
   }
 #endif
 
+/// Handing off to the session loop cancels the task. A failed step ends
+/// the session itself, even if the display isn't ready yet.
+func negotiateDisplay(_ ended: DispatchWorkItem, step: () -> Int32) {
+  while !Task.isCancelled && !ended.isCancelled {
+    if step() < 0 {
+      ended.cancel()
+      return
+    }
+    usleep(500)
+  }
+}
+
 /// Milliseconds to keep the display after a session, the same on every host.
 /// `left` is live_left. A viewer that left on purpose (1): everything goes back
 /// at once. One that lost its link or was put away (0) is waited for from its

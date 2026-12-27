@@ -43,7 +43,13 @@ fn two_processes_keep_both_computers() -> Result<()> {
         let path = Path::new(&dir);
         for i in 0..25 {
             let address = format!("{}-{i}", std::process::id());
-            change(&path.join("ui.json"), |set: &mut Settings| choose(set, &address, 2, 1920))?;
+            let place: super::placement::Place = serde_json::from_value(serde_json::json!({
+                "name": address, "monitor": [0, 0], "window": [i, i, 900, 600],
+            }))?;
+            change(&path.join("ui.json"), |set: &mut Settings| {
+                choose(set, &address, 2, 1920);
+                place.keep(set, &address, i % 2 == 0);
+            })?;
             computers(&path.join("computers.json"), |all| {
                 all.push(Computer { address, saved: vec![1], ..Default::default() });
             })?;
@@ -58,6 +64,12 @@ fn two_processes_keep_both_computers() -> Result<()> {
     let set: Settings = serde_json::from_slice(&fs::read(dir.path().join("ui.json"))?)?;
     let hosts = super::load(&dir.path().join("computers.json"))?;
     assert_eq!((hosts.len(), set.sizes.len()), (50, 50));
+    assert_eq!((set.places.len(), set.full_screen.len()), (50, 50));
+    for (address, place) in &set.places {
+        assert_eq!(serde_json::to_value(place)?["name"], *address);
+        let (_, i) = address.split_once('-').unwrap();
+        assert_eq!(set.full_screen[address], i.parse::<usize>()? % 2 == 0);
+    }
     assert!(hosts.iter().all(|h| h.saved == [1] && super::shell::size(&set, &h.address) == 1920));
     Ok(())
 }

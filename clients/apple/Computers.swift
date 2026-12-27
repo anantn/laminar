@@ -1430,7 +1430,7 @@ struct ComputerList: View {
         link.saveComputer = { computers.save($0) }
         selection = saved?.id
         link.native = !CommandLine.arguments.contains("--desktop")
-        link.resize(NSScreen.main?.frame.size ?? CGSize(width: 1280, height: 800), NSScreen.main?.backingScaleFactor ?? 2)
+        link.resize(Link.streamSize(saved), Link.streamScreen(saved)?.backingScaleFactor ?? 2)
         // A launch with --connect is a person asking, as on iOS.
         link.connectAsPerson()
       }
