@@ -15,6 +15,7 @@ struct Held {
     bool covers = false;                   // the program in front fills the monitor
     const void *front = nullptr;           // its window
     uint64_t ms = 0;
+    uint64_t wait = 250;                   // how long a film may take to show its cursor
   };
   enum State { Shown, Hidden, Holds };
   const char *why = "";
@@ -40,7 +41,7 @@ struct Held {
     // A cursor that a game draws itself comes here too. It follows steps as well as places.
     // With one monitor this is a game's only sign: confined to all of it looks like not confined.
     // Two moves are enough, as at the picture's edge no more come. One may be the pointer coming in.
-    if (!holds && l.covers && steps > 1 && travel > 60 && l.ms - since > 250)
+    if (!holds && l.covers && steps > 1 && travel > 60 && l.ms - since > l.wait)
       holds = true, why = "the cursor stays hidden while the mouse moves";
     return holds ? Holds : Hidden;
   }

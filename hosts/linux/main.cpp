@@ -256,7 +256,7 @@ struct Host : Session<Host> {
   Display *d;
   Home &home;
   Input input{d};
-  Pointer cursor;
+  Pointer cursor{home.windows};
   Capture capture;
   unsigned rootW = 0, rootH = 0; // the screen's size at the session's start
   // --remove-viewer runs as its own process: pick up its change before the
@@ -366,14 +366,12 @@ struct Host : Session<Host> {
       auto host = static_cast<Host *>(p);
       if (!host->input.inject(a)) return false;
       // Echo applied motion at once, acknowledging it, as the other hosts do.
-      if (a.kind == 1 || a.kind == 8) host->cursor.echo(host->d, host->live, host->input.w, host->input.h);
+      if (a.kind == 1 || a.kind == 8) host->cursor.echo(host->live, host->input.w, host->input.h);
       return true;
     };
     adapter.cursor = [](void *p, bool position) {
       auto host = static_cast<Host *>(p);
-      host->cursor.warped = host->input.warping(std::chrono::steady_clock::now());
-      host->cursor.report(host->d, host->live, host->input.w, host->input.h, position);
-      host->input.locked = host->cursor.locked;
+      host->cursor.report(host->live, host->input, position);
     };
     if (viewOnly) adapter.inject = nullptr;
     attach(adapter, beside);

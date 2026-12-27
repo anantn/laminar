@@ -1,7 +1,6 @@
-#include "place.h"
+#include "mouse.h"
 #include <X11/extensions/XTest.h>
 #include <X11/keysym.h>
-#include <chrono>
 #include <utility>
 
 // X scrolls in clicks. As on Windows one is 40 points, and what is left over
@@ -21,17 +20,12 @@ struct Wheel {
 };
 
 // Private Xvfb default US layout. Shortcuts use the core's HID usages.
-struct Input {
+struct Input : Mouse {
+  explicit Input(Display *display) : d(display) {}
   Display *d;
   InputPolicy policy{};
   std::array<bool, 256> held{};
-  unsigned w = 1, h = 1; // current screen; Display's copy goes stale after RandR
-  bool locked = false;    // another client holds pointer lock
-  bool stepped = false;   // the last movement was a captured step
-  XPoint last{-1, -1}, placed{-1, -1};
   Wheel wheel{};
-  std::chrono::steady_clock::time_point warped{};
-  bool warping(std::chrono::steady_clock::time_point now) const { return now - warped < std::chrono::milliseconds(500); }
   // Characters the layout lacks, as dictation may type, go on keys without a
   // meaning, in turn: an app may look one up well after the key was pressed.
   std::vector<std::pair<KeyCode, KeySym>> spare{};
@@ -129,15 +123,6 @@ struct Input {
                         XK_Control_R, XK_Shift_R, XK_Alt_R, XK_Super_R}[k - 224];
     return NoSymbol;
   }
-  XPoint inside(int x, int y) const {
-    return {short(std::clamp(x, place.x, place.x + int(w) - 1)), short(std::clamp(y, place.y, place.y + int(h) - 1))};
-  }
-  // An app put the pointer elsewhere on this monitor. On another one it is there for the
-  // viewer's window that shows that one (--beside).
-  bool moved(int x, int y) const {
-    auto in = inside(x, y);
-    return placed.x >= 0 && (x != placed.x || y != placed.y) && in.x == x && in.y == y;
-  }
   bool inject(Action a) {
     if (a.kind == TYPED) return untap(), XFlush(d), true;
     Injection e{};
@@ -152,43 +137,21 @@ struct Input {
       XTestFakeButtonEvent(d, n, False, 0);
     };
     switch (a.kind) {
-    case 1: {
-      // Captured viewer: relative steps. An app that re-centres the cursor between
-      // them holds pointer lock, the same signal as for absolute motion below.
-      bool past = false;
-      Window root, child;
-      int px, py, wx, wy;
-      unsigned mask;
-      if (XQueryPointer(d, DefaultRootWindow(d), &root, &child, &px, &py, &wx, &wy, &mask)) {
-        if (moved(px, py)) warped = std::chrono::steady_clock::now();
-        placed = inside(px + a.x, py + a.y);
-        // Never onto a monitor that the viewer doesn't see. A game that holds the pointer gets every step.
-        past = place.part && !locked && !warping(std::chrono::steady_clock::now()) && (placed.x != px + a.x || placed.y != py + a.y);
-      }
-      if (past) XTestFakeMotionEvent(d, 0, placed.x, placed.y, 0);
-      else XTestFakeRelativeMotionEvent(d, a.x, a.y, 0);
-      stepped = true;
-      break;
-    }
+    case 1:
     case 8: {
-      // Pointer lock in a browser or game re-centres the cursor and reads offsets.
-      // Seeing the cursor somewhere we did not put it means that; then viewer
-      // positions go in as steps, not as warps that read as huge offsets.
-      int x = place.x + (int64_t(a.x) * (w - 1) + 32767) / 65535, y = place.y + (int64_t(a.y) * (h - 1) + 32767) / 65535;
-      Window root, child;
-      int px, py, wx, wy;
-      unsigned mask;
-      auto now = std::chrono::steady_clock::now();
-      if (XQueryPointer(d, DefaultRootWindow(d), &root, &child, &px, &py, &wx, &wy, &mask) && moved(px, py)) warped = now;
-      // Right after captured steps nobody holds it any more, and `last` is from before them.
-      if (bool after = std::exchange(stepped, false); (locked || (warping(now) && !after)) && last.x >= 0) {
-        XTestFakeRelativeMotionEvent(d, x - last.x, y - last.y, 0);
-        placed = inside(px + x - last.x, py + y - last.y);
-      } else {
-        XTestFakeMotionEvent(d, 0, x, y, 0);
-        placed = {short(x), short(y)};
+      int x = a.x, y = a.y;
+      if (a.kind == 8) {
+        x = place.x + (int64_t(a.x) * (w - 1) + 32767) / 65535;
+        y = place.y + (int64_t(a.y) * (h - 1) + 32767) / 65535;
       }
-      last = {short(x), short(y)};
+      Window root, child;
+      Point at;
+      int wx, wy;
+      unsigned mask;
+      if (!XQueryPointer(d, DefaultRootWindow(d), &root, &child, &at.x, &at.y, &wx, &wy, &mask)) at = {};
+      auto move = motion(a.kind == 1, x, y, at, live_clock() / 1'000'000);
+      if (move.relative) XTestFakeRelativeMotionEvent(d, move.x, move.y, 0);
+      else XTestFakeMotionEvent(d, 0, move.x, move.y, 0);
       break;
     }
     case 2:

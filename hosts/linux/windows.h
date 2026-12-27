@@ -43,11 +43,12 @@ struct Windows {
     std::copy(all, all + 5, m.xclient.data.l);
     XSendEvent(d, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &m);
   }
-  bool at(Window w, Place &p) {
+  bool at(Window w, Place &p, bool visible = false) {
     XWindowAttributes a;
     Window child;
     int x, y;
-    if (!XGetWindowAttributes(d, w, &a) || !XTranslateCoordinates(d, w, root, 0, 0, &x, &y, &child)) return false;
+    if (!XGetWindowAttributes(d, w, &a) || (visible && a.map_state != IsViewable) ||
+        !XTranslateCoordinates(d, w, root, 0, 0, &x, &y, &child)) return false;
     return p = {x, y, a.width, a.height}, true;
   }
   // Before the screen's size or the scale changes. `away`: they are a viewer's already.
