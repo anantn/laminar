@@ -680,7 +680,7 @@ private final class MacIO {
         else { print("Expected a saved viewer ID from --list-viewers"); exit(2) }
         session.saveCredentials(update: true)
       }
-      var viewers = [CChar](repeating: 0, count: 2048)
+      var viewers = [CChar](repeating: 0, count: 8192)
       guard live_viewers(&session.settings, &viewers) == 1 else { exit(1) }
       print(String(cString: viewers), terminator: "")
       return

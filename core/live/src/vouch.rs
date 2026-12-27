@@ -231,8 +231,7 @@ impl Vouched {
         let secret = rand::random::<[u8; 32]>().to_vec();
         vault.add(Contact { secret: secret.clone(), ..contact() })?;
         self.contact = Some(Contact { secret: secret.clone(), ..contact() });
-        let saved = serde_json::to_vec(&vault)?;
-        ensure!(saved.len() <= 8192, FULL);
+        let saved = vault.bytes()?;
         Ok((saved, Added { name: self.name.clone(), by, contact: Contact { secret, ..contact() } }))
     }
     /// Tells the phone. `why` not, or empty once the pairing is saved.
@@ -264,9 +263,7 @@ impl Added {
             vault.remove(&format!("{:016x}", self.contact.id))?;
         }
         vault.add(self.contact)?;
-        let out = serde_json::to_vec(&vault)?;
-        ensure!(out.len() <= 8192, "vault too large");
-        Ok(out)
+        vault.bytes()
     }
 }
 

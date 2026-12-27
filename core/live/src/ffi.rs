@@ -411,7 +411,7 @@ extern "C" fn live_save_rate(l: &Live, s: &mut Settings) -> i32 {
         let mut vault: pair::Vault = serde_json::from_slice(s.credentials()?)?;
         let Some(rates) = vault.rates(pin) else { return Ok(0) };
         rates.save(&l.timing.interface, l.timing.relay, rtt, pair::unix_time(), rate);
-        s.store(&serde_json::to_vec(&vault)?)?;
+        s.store(&vault.bytes()?)?;
         Ok(1)
     })
 }
@@ -595,7 +595,7 @@ pub(super) extern "C" fn live_stop_asking() {
 pub(super) extern "C" fn live_show_code(l: &mut Live) {
     l.gate.requested = l.host;
 }
-/// Write viewer IDs and names only. Output must have room for 2048 bytes.
+/// Write viewer IDs and names only. Output must have room for 8192 bytes.
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn live_viewers(s: &Settings, out: *mut c_char) -> i32 {
     status(|| {
@@ -606,13 +606,13 @@ pub(super) unsafe extern "C" fn live_viewers(s: &Settings, out: *mut c_char) -> 
         };
         let bytes = std::ffi::CString::new(list)?;
         let n = bytes.as_bytes_with_nul().len();
-        ensure!(n <= 2048 && !out.is_null());
+        ensure!(n <= 8192 && !out.is_null());
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n) };
         Ok(1)
     })
 }
 /// The names of the devices that `id` let in, and those they did, one on each
-/// line: live_remove_viewer removes them too. Room for 2048 bytes.
+/// line: live_remove_viewer removes them too. Room for 8192 bytes.
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn live_viewer_added(s: &Settings, id: *const c_char, out: *mut c_char) -> i32 {
     status(|| {
@@ -621,7 +621,7 @@ pub(super) unsafe extern "C" fn live_viewer_added(s: &Settings, id: *const c_cha
         let names: String = vault.added_by(id).iter().filter_map(|id| vault.name(*id)).map(|n| format!("{n}\n")).collect();
         let bytes = std::ffi::CString::new(names)?;
         let n = bytes.as_bytes_with_nul().len();
-        ensure!(n <= 2048 && !out.is_null());
+        ensure!(n <= 8192 && !out.is_null());
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n) };
         Ok(1)
     })

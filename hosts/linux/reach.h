@@ -108,7 +108,7 @@ struct Reach {
       if (live_remove_viewer(&s, remove) != 1) return 1;
       vault.save(s);
     }
-    char names[2048];
+    char names[8192];
     if (live_viewers(&s, names) != 1) return 1;
     fputs(names, stdout);
     return 0;

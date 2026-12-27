@@ -603,7 +603,7 @@ int main(int argc, char **argv) try {
       if (live_remove_viewer(&settings, remove) != 1) return 1;
       vault.save(settings);
     }
-    char names[2048];
+    char names[8192];
     if (live_viewers(&settings, names) != 1) return 1;
     fputs(names, stdout);
     return 0;

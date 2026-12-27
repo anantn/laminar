@@ -96,7 +96,7 @@ A new device shows four digits. Type them on this computer in a second terminal,
 target/linux/laminar --pair 1234
 ```
 
-Up to eight viewers can reconnect without another code. Disconnect the active viewer before switching. Anyone approved can see and control everything on this desktop. The host stores credentials in a mode 0600 file under `~/.laminar` (0700), for each display and address. Treat it as a private key. To revoke access, stop the host and start it once with the same display and address and `--list-viewers`, then with `--remove-viewer ID`. Changing from a Tailscale address to `--lan` alone means pairing again.
+Up to 16 viewers can reconnect without another code. Disconnect the active viewer before switching. Anyone approved can see and control everything on this desktop. The host stores credentials in a mode 0600 file under `~/.laminar` (0700), for each display and address. Treat it as a private key. To revoke access, stop the host and start it once with the same display and address and `--list-viewers`, then with `--remove-viewer ID`. Changing from a Tailscale address to `--lan` alone means pairing again.
 
 It listens again after a viewer leaves. `--once` ends it after one session.
 

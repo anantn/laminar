@@ -19,7 +19,7 @@ private final class OffscreenWindow: NSWindow {
 
 @main @MainActor struct MacUITests {
   static var scheme = ColorScheme.dark
-  static let hostShots: Set = ["ready", "ask", "ask-again", "let-in", "remove-added", "watching", "devices", "remove", "paired"]
+  static let hostShots: Set = ["ready", "ask", "ask-again", "let-in", "remove-added", "watching", "devices", "devices-many", "remove", "paired"]
   // Real screenshots need the window on screen: the sidebar's glass, the key
   // window's accent colour and sheets are composited by the window server.
   // Opt in with LAMINAR_ONSCREEN=1 (shows windows briefly; needs Screen Recording).
@@ -1065,6 +1065,9 @@ private final class OffscreenWindow: NSWindow {
     UserDefaults.standard.register(defaults: [before[1].id: Date().addingTimeInterval(-7200)])
     menu.devices = true
     try snapshot("devices", HostPopover(menu: menu))
+    menu.viewers = (1...16).map { PairedDevice(id: String(format: "%016x", $0), name: "Device \($0)") }
+    try snapshot("devices-many", HostPopover(menu: menu))
+    menu.viewers = before
     try snapshot("remove", HostPopover(menu: menu, removal: before[1]))
     menu.devices = false
     precondition(menu.accept(&stale, new: [before[0].id]) && menu.paired == before[0].name)
