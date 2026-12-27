@@ -45,7 +45,7 @@ struct Cursor {
     if (icon.hbmColor)
       DeleteObject(icon.hbmColor);
     int w = b.bmWidth, h = icon.hbmColor ? b.bmHeight : b.bmHeight / 2;
-    if (w < 1 || h < 1 || w > 96 || h > 96)
+    if (w < 1 || h < 1 || w > SPRITE_SOURCE || h > SPRITE_SOURCE)
       return;
     BITMAPINFO info{};
     info.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB, 0, 0, 0, 0, 0};

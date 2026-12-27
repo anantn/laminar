@@ -217,10 +217,17 @@ private func pairingPrompt(_ event: Int32, _ bytes: UnsafePointer<CChar>?, _ sec
     if position { _ = live_pointer(session.handle, -1, -1) }
     return
   }
+  defer {
+    if position {
+      _ = live_pointer(
+        session.handle, min(1, Float((point.x - bounds.minX) / (bounds.width - 1))),
+        min(1, Float((point.y - bounds.minY) / (bounds.height - 1))))
+    }
+  }
   let cursor = NSCursor.currentSystem ?? .arrow
   let image = cursor.image
-  let w = max(1, min(96, Int(image.size.width)))
-  let h = max(1, min(96, Int(image.size.height)))
+  let w = max(1, Int(image.size.width)), h = max(1, Int(image.size.height))
+  guard w <= SPRITE_SOURCE, h <= SPRITE_SOURCE else { return }
   var meta = Sprite(
     width: UInt32(w), height: UInt32(h),
     hot_x: UInt32(max(0, min(w - 1, Int(cursor.hotSpot.x)))),
@@ -236,10 +243,6 @@ private func pairingPrompt(_ event: Int32, _ bytes: UnsafePointer<CChar>?, _ sec
     context.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
     _ = live_sprite(session.handle, &meta, context.data!.assumingMemoryBound(to: UInt8.self))
   }
-  guard position else { return }
-  _ = live_pointer(
-    session.handle, min(1, Float((point.x - bounds.minX) / (bounds.width - 1))),
-    min(1, Float((point.y - bounds.minY) / (bounds.height - 1))))
 }
 
 // The callbacks run synchronously on the session worker.

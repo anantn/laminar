@@ -18,23 +18,8 @@ struct Teller {
     if (!here || x < 0 || y < 0 || x >= width || y >= height) live_pointer(live, -1, -1);
     else live_pointer(live, float(x / (width - 1)), float(y / (height - 1)));
   }
-  // `lock`: a program holds the pointer. One larger than the engine takes is made smaller.
+  // `lock`: a program holds the pointer.
   void picture(Live *live, std::vector<uint32_t> bgra, unsigned w, unsigned h, int hotX, int hotY, unsigned width, unsigned height, bool lock) {
-    unsigned by = (std::max(w, h) + 95) / 96;
-    if (by > 1) {
-      unsigned nw = w / by, nh = h / by;
-      std::vector<uint32_t> small(size_t(nw) * nh);
-      for (unsigned y = 0; y < nh; ++y)
-        for (unsigned x = 0; x < nw; ++x) {
-          unsigned sum[4]{};
-          for (unsigned i = 0; i < by * by; ++i) {
-            auto p = bgra[size_t(y * by + i / by) * w + x * by + i % by];
-            for (int c = 0; c < 4; ++c) sum[c] += p >> 8 * c & 255;
-          }
-          for (int c = 0; c < 4; ++c) small[size_t(y) * nw + x] |= sum[c] / (by * by) << 8 * c;
-        }
-      bgra = std::move(small), w = nw, h = nh, hotX /= int(by), hotY /= int(by);
-    }
     bool clear = std::none_of(bgra.begin(), bgra.end(), [](uint32_t p) { return p >> 24; });
     Sprite s{w, h, unsigned(std::clamp(hotX, 0, std::max(1, int(w)) - 1)), unsigned(std::clamp(hotY, 0, std::max(1, int(h)) - 1)), width, height};
     hidden = clear;

@@ -160,6 +160,8 @@ pub(super) extern "C" fn live_close(l: &mut Live) {
     l.down.clear();
     l.held = Default::default();
     l.timing.pacer.take();
+    l.timing.sprite = None;
+    l.timing.waiting_sprite = None;
     // Sound is kept only while its phrase is recognized, and the model for a session.
     l.dictation.reset();
     // The decision rows' sender first, so the frame writer can finish.
@@ -1712,18 +1714,24 @@ pub(super) extern "C" fn live_injected(l: &mut Live) {
     l.reports.event(&line);
 }
 
-/// Premultiplied BGRA. Host provides width*height*4 bytes, viewer reserves 96*96*4.
+/// Premultiplied BGRA. Host provides width*height*4 bytes, at most SPRITE_SOURCE
+/// each way, viewer reserves SPRITE_SIDE*SPRITE_SIDE*4.
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn live_sprite(l: &mut Live, s: &mut Sprite, pixels: *mut u8) -> i32 {
     status(|| {
         if l.host {
-            let raw = unsafe { std::slice::from_raw_parts(pixels, s.length()?) };
-            if l.timing.sprite.as_ref().is_some_and(|(old, p)| old == s && p == raw) {
+            let raw = unsafe { slice::from_raw_parts(pixels, s.length(SPRITE_SOURCE)?) };
+            let same = |(old, p): &(Sprite, Vec<u8>)| old == s && p == raw;
+            let t = &mut l.timing;
+            if t.waiting_sprite.as_ref().is_some_and(same) {
                 return Ok(0);
             }
-            l.control(Message::Shape(*s, zstd::bulk::compress(raw, 1)?))?;
-            l.flush()?;
-            l.timing.sprite = Some((*s, raw.to_vec()));
+            // Back to the shape the viewer already has: cancel the one still here.
+            if t.sprite.as_ref().is_some_and(same) {
+                return Ok(i32::from(t.waiting_sprite.take().is_some()));
+            }
+            t.waiting_sprite = Some((*s, raw.to_vec()));
+            l.send_sprite()?;
         } else if let Some((meta, raw)) = l.timing.sprite.take() {
             *s = meta;
             unsafe { std::ptr::copy_nonoverlapping(raw.as_ptr(), pixels, raw.len()) };

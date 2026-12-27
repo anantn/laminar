@@ -44,7 +44,7 @@ public static class Shapes {
     DeleteObject(icon.mask); if (colour) DeleteObject(icon.color);
     int w = b.w, h = colour ? b.h : b.h / 2;
     string meta = String.Format("{{\"w\":{0},\"h\":{1},\"hot_x\":{2},\"hot_y\":{3},\"desktop_w\":1920,\"mono\":{4},\"sent\":{5}}}",
-      w, h, icon.x, icon.y, colour ? "false" : "true", (w < 1 || h < 1 || w > 96 || h > 96) ? "false" : "true");
+      w, h, icon.x, icon.y, colour ? "false" : "true", (w < 1 || h < 1 || w > 256 || h > 256) ? "false" : "true");
     File.WriteAllText(path + ".json", meta);
     var bi = new BMIH { size = 40, w = w, h = -h, planes = 1, bits = 32 };
     var dc = CreateCompatibleDC(IntPtr.Zero); IntPtr bits;

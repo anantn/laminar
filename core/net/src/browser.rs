@@ -62,7 +62,8 @@ impl Peer {
         self.buffered == 0
     }
     pub fn control(&mut self, data: &[u8]) -> Result<()> {
-        ensure!(self.open && self.buffered < 1 << 20, "control congested");
+        ensure!(self.open, "control closed");
+        ensure!(self.buffered < 1 << 20, crate::ControlFull);
         self.outbound.push((true, data.to_vec()));
         Ok(())
     }

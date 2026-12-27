@@ -27,7 +27,7 @@ struct Pointer {
     if (!c) return;
     if (position)
       tell(live, c->x, c->y, w, h);
-    bool fresh = c->cursor_serial != serial && c->width && c->height && c->width <= 96 && c->height <= 96;
+    bool fresh = c->cursor_serial != serial && c->width && c->height && c->width <= SPRITE_SOURCE && c->height <= SPRITE_SOURCE;
     // XFixes gives premultiplied ARGB in longs; little-endian uint32 ARGB is BGRA bytes.
     std::vector<uint32_t> bgra;
     if (fresh) {

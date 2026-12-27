@@ -5,7 +5,7 @@
 #include <spa/param/video/format-utils.h>
 
 struct Flow : Pages {
-  static constexpr unsigned pointer = 1024; // the largest that is taken, in dots each way. GNOME offers 384 and nothing else
+  static constexpr unsigned pointer = SPRITE_SOURCE; // the largest that is taken, in dots each way. GNOME offers 384 and nothing else
   pw_thread_loop *loop = nullptr;
   pw_context *context = nullptr;
   pw_core *core = nullptr;
