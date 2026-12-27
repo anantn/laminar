@@ -852,6 +852,7 @@ int main(int argc, char **argv) try {
     std::unique_ptr<Player> player;
     unsigned movieW = 0, movieH = 0;
     bool disconnected = false;
+    bool endedHere = false; // Disconnect, or the device was removed: it doesn't come back
     // While a permission prompt is up, Windows refuses display changes:
     // end only this session, with a reason the viewer shows, and keep
     // serving. The viewer dials again later.
@@ -1054,10 +1055,12 @@ int main(int argc, char **argv) try {
       if (interrupted || disconnected) return false;
       // The viewer is told why, so it doesn't dial straight back.
       if (share::state().disconnect.exchange(false)) {
+        endedHere = true;
         live_end(live.get(), 2);
         return false;
       }
       if (shared && removedNow(current)) {
+        endedHere = true;
         live_end(live.get(), 3);
         return false;
       }
@@ -1234,7 +1237,7 @@ int main(int argc, char **argv) try {
     // The viewer left on purpose (1): everything goes back at once. A lost
     // link (0) or a takeover (2) keeps the display, so a quick reconnect or
     // the new viewer moves nothing but its size. Same on every host.
-    int left = live_left(live.get());
+    int left = endedHere ? 1 : live_left(live.get()); // as on the Mac
     // Ctrl-C or a stop request (an install or restart): the viewer dials
     // again at once instead of waiting out its timeout.
     // A further monitor ends with the first one.
