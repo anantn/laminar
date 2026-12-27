@@ -1,0 +1,3 @@
+#include "laminar.rc"
+// Inside the program, as Laminar Setup starts it as administrator. See locked/locked.rc.
+1 24 "host.manifest"
