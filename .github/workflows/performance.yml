@@ -1,17 +1,20 @@
 # What a change does to the stream and to the size of the programs, measured on GitHub's own
-# computers: both builds in one job, in turns. performance-comment.yml puts the result on the pull
-# request. This one runs a stranger's code, so it may read this repository and nothing else.
+# computers: both builds in one job, in turns. The results are on the run's summary page, and
+# performance-comment.yml writes on the pull request if something got worse.
+# This one runs a stranger's code, so it may read this repository and nothing else.
 name: Performance
 on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch: # By hand: measures the stream even if the last change didn't touch it.
 permissions:
   contents: read
+# A new push to a pull request ends its older run. On main one run is let finish, and the newest commit goes next.
 concurrency:
-  group: performance-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  group: performance-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 defaults:
   run:
     shell: bash
@@ -21,7 +24,8 @@ env:
   PYTHONUTF8: 1 # or Windows' Python can't write the report's signs
 
 jobs:
-  # GitHub has few Macs. A pull request waits only for those whose app it changes, the others are skipped.
+  # GitHub has few Macs, and a run fails if it gets none for half an hour. So only the apps that a change touches
+  # are measured, and the others are skipped. By hand measures them all.
   touched:
     name: which Apple apps changed
     runs-on: ubuntu-24.04
@@ -117,7 +121,7 @@ jobs:
   mac:
     name: size (mac, xcode-27)
     needs: touched
-    if: github.event_name != 'pull_request' || needs.touched.outputs.mac == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.touched.outputs.mac == 'true'
     runs-on: xcode-27
     timeout-minutes: 45
     env: { WHAT: mac, SHORT: mac }
@@ -126,7 +130,7 @@ jobs:
   iphone:
     name: size (iphone, xcode-27)
     needs: touched
-    if: github.event_name != 'pull_request' || needs.touched.outputs.iphone == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.touched.outputs.iphone == 'true'
     runs-on: xcode-27
     timeout-minutes: 45
     env: { WHAT: iphone, SHORT: iphone }
@@ -135,7 +139,7 @@ jobs:
   tv:
     name: size (tv, xcode-27)
     needs: touched
-    if: github.event_name != 'pull_request' || needs.touched.outputs.tv == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.touched.outputs.tv == 'true'
     runs-on: xcode-27
     timeout-minutes: 45
     env: { WHAT: tv, SHORT: tv }
