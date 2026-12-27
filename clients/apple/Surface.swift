@@ -100,6 +100,21 @@ enum DrawTrial {
   /// How many may be on their way before the next waits for one to land.
   static var ahead: Int { drawables - 1 }
 }
+#if os(tvOS)
+/// The remote and a controller can hold the same key or mouse button.
+struct TVHolds {
+  private var remote: Set<UInt16> = [], controller: Set<UInt16> = []
+  mutating func change(_ key: UInt16, down: Bool, pad: Bool) -> Bool {
+    if pad {
+      if down { controller.insert(key) } else { controller.remove(key) }
+      return !remote.contains(key)
+    }
+    if down { remote.insert(key) } else { remote.remove(key) }
+    return !controller.contains(key)
+  }
+}
+#endif
+
 final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   var clockLink: CAMetalDisplayLink?
   var cache: CVMetalTextureCache?
@@ -243,18 +258,46 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   #endif
   #endif
   private var heartbeat = 0.0
-  func press(_ key: UInt16, down: Bool = true, modifiers: UInt16 = 0) {
+  func press(_ key: UInt16, down: Bool = true, modifiers: UInt16 = 0, pad: Bool = false) {
+    #if os(tvOS)
+    guard buttonSources.change(key, down: down, pad: pad) else { return }
+    #endif
     guard down ? buttons.insert(key).inserted : buttons.remove(key) != nil else { return }
     action(down ? 6 : 7, key: key, modifiers: modifiers)
     if down { heartbeat = CACurrentMediaTime() + 0.5 }
   }
   func releaseButtons() {
+    #if os(tvOS)
+    padSince = CACurrentMediaTime()
+    link.cancelControllers()
+    buttonSources = TVHolds()
+    if padScrolling { action(3, .zero, 4); padScrolling = false }
+    #endif
     for key in buttons.sorted() { press(key, down: false) }
   }
   #endif
   #if os(tvOS)
   var remotePad = RemotePad()
   override var canBecomeFocused: Bool { true }
+  private var buttonSources = TVHolds()
+  private var padSince = CACurrentMediaTime()
+  private var padScrolling = false
+  func deskPad(_ actions: [Action], at time: Double) {
+    guard time >= padSince, isFocused, !link.controlsOpen, link.active, !link.lost else { return }
+    for a in actions {
+      switch a.kind {
+      case 6, 7: press(a.key, down: a.kind == 6, modifiers: a.modifiers, pad: true)
+      case 11, 12: link.hold(a.key, down: a.kind == 11, pad: true)
+      case 1, 3:
+        if a.kind == 3 {
+          if a.phase == 4 && !padScrolling { continue }
+          padScrolling = a.phase != 4
+        }
+        action(a.kind, CGPoint(x: Int(a.x), y: Int(a.y)), a.phase, modifiers: a.modifiers)
+      default: break
+      }
+    }
+  }
   #endif
   var last = CACurrentMediaTime(), bytes: UInt64 = 0, count = 0
   var shown: UInt32 = 0
@@ -330,6 +373,9 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
       visible = last
       redraw = true
     }
+    #if os(tvOS)
+    link.surface?.cancelInput()
+    #endif
     link.surface = self
     #if os(tvOS)
     installRemote()

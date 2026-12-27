@@ -15,7 +15,8 @@ import SwiftUI
     var rate = 0
   }
   @Published var rows: [Row] = []
-  @Published var bluetooth = SteamPad.allowed
+  @Published var steam = SteamPad.Status.notAsked
+  @Published var canRumble = false
   private var timer: Timer?
   private var events: [ObjectIdentifier: Int] = [:]
   private var seen: [ObjectIdentifier: Set<String>] = [:]
@@ -44,7 +45,9 @@ import SwiftUI
     save()
   }
   func rumble() {
-    SteamPad.shared.pulse(strength: 200, ms: 400)
+    if SteamPad.shared.snapshot.status == .reading(motors: true) {
+      SteamPad.shared.pulse(strength: 200, ms: 400)
+    }
     for c in GCController.controllers() {
       guard let engine = c.haptics?.createEngine(withLocality: .default) else { continue }
       let event = CHHapticEvent(eventType: .hapticContinuous,
@@ -74,7 +77,8 @@ import SwiftUI
   }
   private func sample() {
     var next: [Row] = []
-    for c in GCController.controllers() where c.extendedGamepad != nil {
+    let controllers = GCController.controllers()
+    for c in controllers where c.extendedGamepad != nil {
       let id = ObjectIdentifier(c), profile = c.physicalInputProfile
       if profile.valueDidChangeHandler == nil {
         // The system keeps some buttons for its own gestures unless asked.
@@ -107,7 +111,8 @@ import SwiftUI
       row.rate = rate(id, events[id] ?? 0)
       next.append(row)
     }
-    if let s = SteamPad.shared.state {
+    let (status, state, reports) = SteamPad.shared.snapshot
+    if case .reading = status, let s = state {
       var row = Row(id: ObjectIdentifier(SteamPad.shared), name: "Steam Controller", kind: "Read directly over Bluetooth") // English
       note(&row, SteamPad.State.names.filter { s.buttons & $0.bit != 0 }.map(\.name))
       func f(_ v: Int16) -> Double { Double(v) / 32767 }
@@ -118,11 +123,13 @@ import SwiftUI
           f(s.leftPad.x), f(s.leftPad.y), f(s.rightPad.x), f(s.rightPad.y), Int(s.pressure.x), Int(s.pressure.y)),
         String(format: "Motion %+.0f %+.0f %+.0f °/s", f(s.gyro.x) * 2000, f(s.gyro.y) * 2000, f(s.gyro.z) * 2000), // English
       ]
-      row.rate = rate(row.id, SteamPad.shared.reports)
+      row.rate = rate(row.id, reports)
       next.append(row)
     }
     rows = next
-    if bluetooth != SteamPad.allowed { bluetooth = SteamPad.allowed }
+    if steam != status { steam = status }
+    let rumble = status == .reading(motors: true) || controllers.contains { $0.haptics != nil }
+    if canRumble != rumble { canRumble = rumble }
     if CACurrentMediaTime() - saved > 5 { save() }
   }
   private func save() {
@@ -139,7 +146,27 @@ import SwiftUI
 
 struct TVControllers: View {
   @StateObject private var probe = ControllerProbe()
+  private enum Focus { case title, rumble }
+  @FocusState private var focus: Focus?
   let close: () -> Void
+
+  @ViewBuilder private var steamStatus: some View {
+    switch probe.steam {
+    case .notAsked, .reading: EmptyView()
+    case .refused:
+      Text(T("A Steam Controller needs Bluetooth access. Allow it in Settings, under Privacy and Security."))
+        .foregroundStyle(Color.coral)
+    case .bluetoothOff:
+      Text(T("Bluetooth is off. Turn it on to use a Steam Controller.")).foregroundStyle(Color.coral)
+    case .looking:
+      Text(T("Looking for a Steam Controller…")).foregroundStyle(Color.haze)
+    case .connecting:
+      Text(T("Found a Steam Controller. Connecting…"))
+    case .unreadable:
+      Text(T("The Steam Controller is connected, but Laminar can’t read it. Only some of its buttons work for now."))
+        .foregroundStyle(Color.coral)
+    }
+  }
 
   private func card(_ row: ControllerProbe.Row) -> some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -165,24 +192,30 @@ struct TVControllers: View {
     VStack(alignment: .leading, spacing: 36) {
       HStack(spacing: 30) {
         Text(T("Controllers")).font(.system(size: 57, weight: .bold))
+          .focusable(!probe.canRumble).focusEffectDisabled().focused($focus, equals: .title)
         Text(T("Back on the remote leaves")).font(.system(size: 27)).foregroundStyle(Color.haze)
         Spacer()
-        Button(T("Rumble")) { probe.rumble() }.buttonStyle(TVKeyStyle(width: 260, height: 76))
+        if probe.canRumble {
+          Button(T("Rumble")) { probe.rumble() }.buttonStyle(TVKeyStyle(width: 260, height: 76))
+            .focused($focus, equals: .rumble)
+        }
       }.font(.system(size: 29, weight: .medium))
-      if probe.rows.isEmpty {
-        Text(T("Pair a controller in Settings, under Remotes and Devices. Then press each of its buttons here once."))
+      Text(T("Test a controller here. Press a button or move a stick, and it shows below."))
+        .font(.system(size: 31)).foregroundStyle(Color.haze)
+      if probe.rows.isEmpty && probe.steam != .connecting && probe.steam != .unreadable {
+        Text(T("No controller is connected. Pair one in Settings, under Remotes and Devices."))
           .font(.system(size: 31)).foregroundStyle(Color.haze)
       }
-      if !probe.bluetooth {
-        Text(T("A Steam Controller needs Bluetooth access. Allow it in Settings, under Privacy and Security."))
-          .font(.system(size: 27)).foregroundStyle(Color.coral)
-      }
+      steamStatus.font(.system(size: 27))
       ScrollView { VStack(spacing: 30) { ForEach(probe.rows) { card($0) } } }.scrollClipDisabled()
     }
     .padding(.horizontal, 90).padding(.vertical, 60)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .foregroundStyle(Color.mist)
     .background(Color.abyss.ignoresSafeArea())
+    .onChange(of: probe.canRumble, initial: true) {
+      focus = probe.canRumble ? .rumble : .title
+    }
     // B and Menu are being tested. Only Back on the Siri Remote leaves.
     .onExitCommand {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {

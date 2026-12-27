@@ -75,7 +75,7 @@ for sdk in "${sdks[@]}"; do
     appletv*)
       os=tvos
       dir+=/aarch64-apple-tvos$sim
-      files+=(clients/apple/OwnBar.swift clients/apple/Ring.swift clients/apple/BarIcon.swift clients/apple/RemotePad.swift clients/apple/Remote.swift clients/apple/TV.swift clients/apple/TVPairing.swift clients/apple/History.swift clients/apple/TVHistory.swift clients/apple/TVControllers.swift clients/apple/SteamPad.swift)
+      files+=(clients/apple/OwnBar.swift clients/apple/Ring.swift clients/apple/BarIcon.swift clients/apple/RemotePad.swift clients/apple/Remote.swift clients/apple/TV.swift clients/apple/TVPairing.swift clients/apple/History.swift clients/apple/TVHistory.swift clients/apple/TVControllers.swift clients/apple/SteamPad.swift clients/apple/SteamMenu.swift)
       RUSTC_BOOTSTRAP=1 cargo build --locked --lib --release -p laminar-live \
         -Zbuild-std=std,panic_abort --target aarch64-apple-tvos$sim;;
     macosx)

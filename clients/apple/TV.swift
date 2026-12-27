@@ -295,6 +295,8 @@ struct TVHome: View {
     } message: { computer in
       Text(T("You’ll have to pair again to connect."))
     }
+    .modifier(SteamFocus(enabled: !testing))
+    .onAppear { link.pauseControllers(true) }
     .onDisappear { computers.stop() }
     #if FIXTURE
     .task {
@@ -407,6 +409,7 @@ private struct TVTextEntry: UIViewRepresentable {
 struct SessionView: View {
   @ObservedObject var link: Link
   @StateObject private var menu = QuickMenu(scale: 2.6)
+  @Environment(\.scenePhase) private var phase
   /// More, which the ring's Laminar opens.
   @State private var more = false
   @State private var stats = false
@@ -426,6 +429,11 @@ struct SessionView: View {
   }
   private var open: Bool { menu.shown || more || typing }
   private var connected: Bool { link.active && !link.lost && !link.suspended && link.reconnecting == nil }
+  private enum Hold { case none, ring, page }
+  private var hold: Hold {
+    if more || typing || link.lost || phase != .active { return .page }
+    return menu.shown ? .ring : .none
+  }
   private func openMenu() {
     touched = Date()
     toast = nil
@@ -489,9 +497,22 @@ struct SessionView: View {
           }
           .accessibilityLabel(menu.ring.lit >= 0 ? face(menu.spots[Int(menu.ring.lit)]).title : T("Close"))
           .task {
+            var steam = SteamRing()
             while !Task.isCancelled {
               if let (x, y) = stick { touched = Date(); menu.stick(x, y) }
-              try? await Task.sleep(for: .milliseconds(16))
+              if let state = SteamPad.shared.state, let act = steam.sample(state, at: CACurrentMediaTime()) {
+                touched = Date()
+                switch act {
+                case .point(let x, let y): menu.stick(x, y)
+                case .move(.left): menu.arrow(-1, 0)
+                case .move(.right): menu.arrow(1, 0)
+                case .move(.up): menu.arrow(0, -1)
+                case .move(.down): menu.arrow(0, 1)
+                case .choose: menu.choose()
+                case .close: close()
+                }
+              }
+              try? await Task.sleep(for: .milliseconds(8))
             }
           }
       }
@@ -658,11 +679,14 @@ struct SessionView: View {
         if open && !inMenu && !typing && Date().timeIntervalSince(touched) > 8 { close() }
       }
     }
+    .modifier(SteamFocus(enabled: more || typing || link.lost))
+    .onChange(of: hold, initial: true) { _, hold in
+      link.pauseControllers(hold != .none, ring: hold == .ring)
+    }
     .onChange(of: open) {
       link.controlsOpen = open
       link.surface?.cancelInput()
       if open { link.mouseButtonsUp() }
-      link.pauseControllers(open)
       if !open && !link.lost { focus = "picture" }
     }
     .onDisappear { link.controlsOpen = false }

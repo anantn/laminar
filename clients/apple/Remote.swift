@@ -5,7 +5,7 @@ extension Link {
   /// A key goes down or up on the computer, held as long as it is held here.
   /// `usage` is its USB number: 40 Return, 41 Escape, 42 Delete. A computer
   /// that can't hold keys gets those three as one press.
-  func hold(_ usage: UInt16, down: Bool) {
+  func hold(_ usage: UInt16, down: Bool, pad: Bool = false) {
     guard physicalKeys else {
       guard down else { return }
       switch usage {
@@ -16,12 +16,16 @@ extension Link {
       }
       return
     }
+    guard keySources.change(usage, down: down, pad: pad) else { return }
     if down { heldHere[usage] = usage } else if heldHere.removeValue(forKey: usage) == nil { return }
     let flags = [227: 1, 231: 1, 226: 2, 230: 2, 224: 4, 228: 4, 225: 8, 229: 8] as [UInt16: UInt16]
     send(Action(kind: down ? 11 : 12, x: 0, y: 0, phase: 0, momentum: 0, key: usage,
                 modifiers: heldHere.keys.reduce(0) { $0 | (flags[$1] ?? 0) }, input_seq: 0))
   }
-  func letGo() { for usage in heldHere.keys { hold(usage, down: false) } }
+  func letGo() {
+    keySources = TVHolds()
+    for usage in heldHere.keys { hold(usage, down: false) }
+  }
 }
 
 /// A row in More that stays down while the remote is pressed.
@@ -36,6 +40,7 @@ struct TVHoldStyle: ButtonStyle {
 
 extension Surface {
   @objc func cancelInput() {
+    guard link.surface === self else { return }
     sendRemote(remotePad.cancel())
     releaseButtons()
     link.letGo()
@@ -46,7 +51,7 @@ extension Surface {
   }
 
   // Indirect UIKit touches preserve lift boundaries even at the center
-  // of the remote. A thumbstick on an extended pad never moves the mouse.
+  // of the remote. Extended controllers are polled separately.
   func installRemote() {
     #if FIXTURE
     if CommandLine.arguments.contains("--tv-typing") {
@@ -59,9 +64,15 @@ extension Surface {
     addGestureRecognizer(pan)
     NotificationCenter.default.addObserver(self, selector: #selector(bindRemote),
       name: .GCControllerDidConnect, object: nil)
-    NotificationCenter.default.addObserver(self, selector: #selector(cancelInput),
+    NotificationCenter.default.addObserver(self, selector: #selector(disconnected(_:)),
       name: .GCControllerDidDisconnect, object: nil)
     bindRemote()
+  }
+  @objc private func disconnected(_ note: Notification) {
+    // The worker releases an extended controller's own slot.
+    guard link.surface === self, (note.object as? GCController)?.extendedGamepad == nil else { return }
+    sendRemote(remotePad.cancel())
+    remoteKey(41, false)
   }
   /// Whether a game controller is on: its B arrives as Back too.
   private var gamepad: Bool { GCController.controllers().contains { $0.extendedGamepad != nil } }

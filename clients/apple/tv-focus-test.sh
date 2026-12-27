@@ -5,14 +5,14 @@ cd "$(dirname "$0")/../.."
 device=${1:?usage: tv-focus-test.sh DEVICE_UDID [preview ...]}
 shift
 if [[ $# == 0 ]]; then
-  set -- home-0-0 home-0-1 home-0-4 home-1-0 home-1-4 home-2-3 home-3-0 home-4-7 \
+  set -- steam-home steam-more home-0-0 home-0-1 home-0-4 home-1-0 home-1-4 home-2-3 home-3-0 home-4-7 \
     forgotten busy not-asked denied controllers ask ask-ssh ask-failed scan typing more
   # Those two need the invented sessions, which only some checkouts have.
   [[ ! -f tools/sheet/history.py ]] || set -- "$@" sessions session
 fi
 for name in "$@"; do
   case "$name" in
-    home-[0-7]-[0-7]|forgotten|busy|not-asked|denied|controllers|ask|ask-ssh|ask-failed|scan|sessions|session|typing|more) ;;
+    steam-home|steam-more|home-[0-7]-[0-7]|forgotten|busy|not-asked|denied|controllers|ask|ask-ssh|ask-failed|scan|sessions|session|typing|more) ;;
     *) echo "Unknown preview: $name" >&2; exit 2;;
   esac
 done

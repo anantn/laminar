@@ -31,10 +31,14 @@ private final class Controllers {
   var paused = false {
     didSet {
       #if os(tvOS)
-      if steamStarted { SteamPad.shared.rest(paused) }
+      if steamStarted { SteamPad.shared.rest(paused && !ring) }
       #endif
     }
   }
+  #if os(tvOS)
+  /// The quick menu has it: at rest for the host, but not in keyboard mode.
+  var ring = false
+  #endif
   private var discover = 0.0, sample = 0.0
   #if os(tvOS)
     // The slot of a Steam Controller, which only SteamPad can read.
@@ -42,6 +46,8 @@ private final class Controllers {
     private var steamStarted = false
     // View and Menu held together on any controller bring up the bar.
     private var together: Set<Int> = []
+    private var actions = [Action](repeating: Action(), count: 16)
+    var cancelled = false
   #endif
 
   // One engine per controller. A new strength replaces the one that plays, and
@@ -139,8 +145,10 @@ private final class Controllers {
     slots = [nil, nil, nil, nil]
     motors = [nil, nil, nil, nil]
     #if os(tvOS)
-    if steamStarted { SteamPad.shared.stop() }
+    if steamStarted { SteamPad.shared.rest(true); SteamPad.shared.stop() }
     (steam, steamStarted) = (nil, false)
+    together.removeAll()
+    discover = 0
     #endif
   }
   // What a game sent to its copy of the controller.
@@ -169,7 +177,7 @@ private final class Controllers {
     motors[i]?.play(Float(strength) / 255, Double(ms) / 1000)
   }
 
-  func poll(_ handle: OpaquePointer) {
+  func poll(_ handle: OpaquePointer, link: Link? = nil) {
     let now = CACurrentMediaTime()
     guard now >= sample else { return }
     sample = now + 0.007
@@ -177,6 +185,10 @@ private final class Controllers {
     Self.hardware.lock()
     defer { Self.hardware.unlock() }
     let paused = Self.owner !== self
+    #elseif os(tvOS)
+    // Even a change of focus shorter than one poll ends holds and repeats.
+    let paused = self.paused || cancelled
+    cancelled = false
     #endif
     if now >= discover {
       discover = now + 0.2
@@ -197,7 +209,7 @@ private final class Controllers {
       if !steamStarted && SteamPad.allowed {
         steamStarted = true
         SteamPad.shared.start()
-        SteamPad.shared.rest(paused)
+        SteamPad.shared.rest(self.paused && !ring)
       }
       if SteamPad.shared.state == nil { steam = nil }
       else if steam == nil { steam = slots.firstIndex { $0 == nil } }
@@ -220,9 +232,8 @@ private final class Controllers {
     for i in slots.indices {
       var p = slots[i].map(state) ?? Pad()
       #if os(tvOS)
-      if i == steam, let state = SteamPad.shared.state {
-        p = state.pad
-      }
+      let direct = i == steam ? SteamPad.shared.state : nil
+      if let direct { p = direct.pad }
       // Bits 12 and 13 are Menu and View (Options) on every controller,
       // the Steam Controller's included (SteamPad.State.names).
       let both = p.buttons & (1 << 12 | 1 << 13) == 1 << 12 | 1 << 13
@@ -252,6 +263,15 @@ private final class Controllers {
         }
       #endif
       p.index = UInt8(i)
+      #if os(tvOS)
+      let n = live_pad_desk(handle, &p, &actions, UInt32(actions.count), paused)
+      if n > 0 {
+        let batch = Array(actions.prefix(Int(n)))
+        if let direct, !paused { SteamPad.shared.desktop(batch, direct) }
+        DispatchQueue.main.async { link?.surface?.deskPad(batch, at: now) }
+      }
+      if direct?.classic == true { p = SteamPad.game(p) }
+      #endif
       _ = live_pad(handle, &p)
       var feel = Feel()
       feel.index = p.index
@@ -367,13 +387,25 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   #endif
   private let controllers = Controllers()
+  #if os(tvOS)
+  func cancelControllers() {
+    worker.async { self.controllers.cancelled = true }
+  }
+  #endif
   func pauseControllers(_ paused: Bool) {
     #if os(macOS)
     controllers.focus(!paused && beside == nil)
+    #elseif os(tvOS)
+    pauseControllers(paused, ring: false)
     #else
     worker.async { self.controllers.paused = paused }
     #endif
   }
+  #if os(tvOS)
+  func pauseControllers(_ paused: Bool, ring: Bool) {
+    worker.async { [controllers] in (controllers.ring, controllers.paused) = (ring, paused) }
+  }
+  #endif
   @Published var gameHz = Int(argument("--game-hz") ?? "") ?? 0
   // Only the serial worker touches Live. The UI takes the newest
   // complete picture and the latest independent input state in one swap.
@@ -543,6 +575,9 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   /// Keys of this Mac held down on the host now, and as which key there.
   var heldHere: [UInt16: UInt16] = [:]
+  #if os(tvOS)
+  var keySources = TVHolds()
+  #endif
   /// On a Windows or Linux computer Command with another key is Ctrl, unless
   /// the person chose the Windows key for it (More, for each computer).
   /// Command by itself is the Windows key either way.
@@ -1343,7 +1378,8 @@ final class Link: ObservableObject, @unchecked Sendable {
       }
       #if os(macOS)
       _ = live_rows(s.handle, rows.path)
-      #else
+      #elseif os(iOS)
+      // On tvOS a menu can still be open across a fresh dial.
       self.controllers.paused = false
       #endif
       live_adapter(s.handle, adapter)
@@ -1833,7 +1869,12 @@ final class Link: ObservableObject, @unchecked Sendable {
         DispatchQueue.main.async { self.surface?.drag(files) }
       }
       #endif
+      #if os(tvOS)
+      // A Mac with no virtual controller still takes desktop input.
+      controllers.poll(session.handle, link: self)
+      #else
       live_poll_controllers(session.handle, Unmanaged.passUnretained(controllers).toOpaque())
+      #endif
       audio.pump(session.handle)
       let now = CACurrentMediaTime()
       if beside == nil && now > copyingAt + 0.25 {
@@ -2166,6 +2207,9 @@ final class Link: ObservableObject, @unchecked Sendable {
       self.timer = nil
       self.lock.withLock { self.pumping = false; self.newest = nil }
       if !switching { self.endFresh() }
+      #if os(tvOS)
+      self.controllers.release()
+      #endif
       guard let s = self.session else { return }
       // Wait off the UI thread for already submitted drawables. Never hold
       // the display lock across a receipt or depend on a live network.
@@ -2186,7 +2230,9 @@ final class Link: ObservableObject, @unchecked Sendable {
       if resizing { _ = live_reconfigure(s.handle) }
       if away { live_away(s.handle) }
       live_close(s.handle)
+      #if !os(tvOS)
       self.controllers.release()
+      #endif
     }
   }
   #if !os(tvOS)
@@ -2923,6 +2969,8 @@ private struct InputPanel: View {
   var body: some Scene {
     #if FIXTURE && os(iOS) && targetEnvironment(simulator)
     WindowGroup { Turned { ViewerContent() } }
+    #elseif os(tvOS)
+    WindowGroup { SteamRoot { ViewerContent() }.ignoresSafeArea() }
     #else
     WindowGroup { ViewerContent() }
     #endif
@@ -3362,9 +3410,7 @@ struct ViewerContent: View {
           link.asked = true  // iOS's question before a paste does this too.
           #endif
         }
-        #if os(tvOS)
-        link.pauseControllers(phase != .active || link.controlsOpen)
-        #else
+        #if !os(tvOS)
         link.pauseControllers(phase != .active)
         link.dictation.seen = phase == .active
         #endif
@@ -3433,7 +3479,7 @@ extension Link {
     #if os(tvOS)
     buttons.append((input.leftButton, 0))
     input.mouseMovedHandler = { [weak self] _, x, y in
-      guard let self, self.active, x != 0 || y != 0 else { return }
+      guard let self, self.active, !self.controlsOpen, !self.lost, x != 0 || y != 0 else { return }
       self.send(Action(kind: 1, x: Int32(x.rounded()), y: Int32(-y.rounded()), phase: 0, momentum: 0, key: 0, modifiers: 0, input_seq: 0))
     }
     #endif
@@ -3447,6 +3493,9 @@ extension Link {
   /// mouse_buttons feature). The host lets go of a button after 2 s without
   /// any message, so a small move of nothing goes out while any is down.
   @MainActor func mouseButton(_ key: UInt16, down: Bool) {
+    #if os(tvOS)
+    if down && (controlsOpen || lost) { return }
+    #endif
     guard active, (Self.held >> key & 1 != 0) != down else { return }
     Self.held ^= 1 << key
     send(Action(kind: down ? 6 : 7, x: 0, y: 0, phase: 0, momentum: 0, key: key, modifiers: 0, input_seq: 0))

@@ -13,6 +13,19 @@ final class TVFocusTests: XCTestCase {
   }
 
   private func walk(_ name: String) throws {
+    if name == "steam-home" || name == "steam-more" {
+      let home = name == "steam-home"
+      let preview = home ? ["--tv-preview", "home-0-0"] : ["--ui-preview", "--ui-stream", "1920x1080", "--tv-more"]
+      let moves = home ? "up,down,left" : "up,up,up,up,up"
+      app.launchArguments = ["-AppleLanguages", "(en)", "--steam-moves", moves] + preview
+      app.launch()
+      defer { app.terminate() }
+      let start = app.buttons[home ? "Controllers" : "Show stats"]
+      let end = app.buttons[home ? "Add with your phone" : "Sound off"]
+      XCTAssertTrue(start.wait(for: \.hasFocus, toEqual: true, timeout: 4), "\(name) start")
+      XCTAssertTrue(end.wait(for: \.hasFocus, toEqual: true, timeout: 6), "\(name) end")
+      return
+    }
     if name == "typing" { return try typing() }
     if name == "more" { return try more() }
     let home = name.hasPrefix("home-") || ["busy", "forgotten", "not-asked", "denied"].contains(name)
@@ -53,7 +66,7 @@ final class TVFocusTests: XCTestCase {
         let quiet = name == "session" && turn > 9 ? items.first { $0.label.hasPrefix(chart) } : nil
         if items.count >= expected, let here = items.first(where: { $0.hasFocus }) ?? quiet {
           let labels = Set(items.map(\.label))
-          let ready = name == "session" ? labels.contains { $0.hasPrefix(chart) } : labels.contains("Controllers") == home
+          let ready = name == "session" ? labels.contains { $0.hasPrefix(chart) } : labels.contains("Controllers") == (home || name == "controllers")
           if ready && labels.count == items.count && !labels.contains("") {
             controls.formUnion(labels)
             if !items.contains(where: { $0.frame.midY > here.frame.midY + 40 }) { bottom.insert(here.label) }
@@ -97,6 +110,14 @@ final class TVFocusTests: XCTestCase {
       }
     }
 
+    if name == "controllers" {
+      // Nothing to press on this page: Back must still reach it, and not the system.
+      app.launch()
+      _ = try focused()
+      XCUIRemote.shared.press(.menu)
+      XCTAssertTrue(app.buttons["Controllers"].waitForExistence(timeout: 5), "Back leaves the page")
+      XCTAssertEqual(app.state, .runningForeground)
+    }
     print("\n\(name)\nfrom\tup\tdown\tleft\tright")
     for from in queue { print(([from] + moves[from]!).joined(separator: "\t")) }
     let reached = Set(queue)
