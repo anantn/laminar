@@ -495,6 +495,9 @@ struct SessionView: View {
       }.focused($focus, equals: "stats")
       Button(role: .destructive) { link.disconnect() } label: { Label(T("End session"), systemImage: "xmark") }
         .focused($focus, equals: "end")
+      Text(T("Hold the click and let go to right-click. Press and slide to drag."))
+        .font(.system(size: 21)).foregroundStyle(Color.haze)
+        .frame(maxWidth: .infinity).padding(.top, 8)
     }
     .font(.system(size: 29, weight: .medium))
     .buttonStyle(TVKeyStyle(width: nil, height: 80, leading: true))

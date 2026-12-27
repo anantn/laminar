@@ -222,10 +222,12 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   private let computer: String?
   var view = live_view()
   var scale: SIMD2<Float> { view.scale }
+  #if !os(macOS)
+  let ring = UIView()
+  #endif
   #if os(iOS)
   lazy var touchInput = TouchInput(self)
   override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
-  let ring = UIView()
   func cancelInput() { touchInput.cancel() }
   #else
   // Keep a stationary click-drag alive past the host's two-second watchdog.
@@ -251,6 +253,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   }
   #endif
   #if os(tvOS)
+  var remotePad = RemotePad()
   override var canBecomeFocused: Bool { true }
   #endif
   var last = CACurrentMediaTime(), bytes: UInt64 = 0, count = 0
@@ -333,10 +336,10 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
     #endif
     #if os(iOS)
     isMultipleTouchEnabled = true
-    ring.isHidden = true
-    addSubview(ring)
     #endif
     #if !os(macOS)
+    ring.isHidden = true
+    addSubview(ring)
     pointer.backgroundColor = .white
     pointer.layer.borderWidth = 1.5
     pointer.layer.borderColor = UIColor.black.cgColor
@@ -355,6 +358,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
       y: bounds.height * CGFloat((p.y - view.y) * scale.y + 0.5))
   }
   required init(coder: NSCoder) { fatalError() }
+  var desktopWidth: Int { sprite.desktop_w > 1 ? Int(sprite.desktop_w) : width }
   func action(_ kind: Int32, _ point: CGPoint = .zero, _ phase: Int32 = 0, _ m: Int32 = 0, key: UInt16 = 0, modifiers: UInt16? = nil) {
     #if !os(tvOS)
     // What is typed or clicked beside the PC's own prompt isn't for its desktop.
@@ -365,9 +369,8 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
       if kind == 8 {
         p = SIMD2(Float(point.x),Float(point.y)) / 65535
       } else {
-        let w = sprite.desktop_w > 1 ? Int(sprite.desktop_w) : width
         let h = sprite.desktop_h > 1 ? Int(sprite.desktop_h) : height
-        p += SIMD2(Float(point.x.rounded())/Float(w-1), Float(point.y.rounded())/Float(h-1))
+        p += SIMD2(Float(point.x.rounded())/Float(desktopWidth-1), Float(point.y.rounded())/Float(h-1))
       }
       predicted = SIMD2(min(1,max(0,p.x)), min(1,max(0,p.y)))
       #if os(iOS)
@@ -520,7 +523,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
     #endif
     if predicted != nil {
       var origin = hotspot
-      #if os(iOS)
+      #if !os(macOS)
       if !ring.isHidden { ring.center = origin }
       #endif
       if pointer.image != nil {

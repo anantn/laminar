@@ -72,6 +72,8 @@ if part swift; then
   target/ci/gestures
   xcrun swiftc -parse-as-library clients/apple/Layout.swift clients/apple/LayoutTests.swift -o target/ci/layout
   target/ci/layout
+  xcrun swiftc -parse-as-library clients/apple/RemotePad.swift clients/apple/RemotePadTests.swift -o target/ci/remote-pad
+  target/ci/remote-pad
 fi
 if part simulator; then
   SIM_ONLY=1 FIXTURE=1 bash clients/apple/ios.sh
