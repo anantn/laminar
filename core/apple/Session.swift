@@ -50,6 +50,9 @@ final class Session {
     item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
   }
+  #if os(macOS)
+  private static let quiet = NSLock()
+  #endif
   /// Never raises a question. On a Mac a pairing that a differently signed
   /// Laminar saved is one that macOS gives only for the keychain's password.
   static func secret(_ account: String) -> Data? {
@@ -58,6 +61,9 @@ final class Session {
     var value: CFTypeRef?
     #if os(macOS)
     // kSecUseAuthenticationUI and an LAContext don't stop this question (tried on macOS 27.3).
+    // The switch below counts for the whole program, so one read at a time.
+    quiet.lock()
+    defer { quiet.unlock() }
     var ask: DarwinBoolean = true
     SecKeychainGetUserInteractionAllowed(&ask)
     SecKeychainSetUserInteractionAllowed(false)
