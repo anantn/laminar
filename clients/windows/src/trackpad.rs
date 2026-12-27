@@ -1,5 +1,6 @@
 //! The Steam Deck's trackpads as a mouse, whatever Steam Input makes of them:
-//! the right one points, the left one scrolls, as on the Deck's own desktop.
+//! the right one points and its press clicks, the left one scrolls and its press
+//! right-clicks, as on the Deck's own desktop.
 //!
 //! Steam hides the Deck's controller from the programs it starts and gives them
 //! an Xbox pad, which has no trackpads. The layout it falls back to for an app
@@ -31,6 +32,13 @@ const STEAM: u32 = 1 << 13;
 const STICK_PRESS: u32 = 1 << 26;
 const LEFT_PRESS: u32 = 1 << 17;
 const LEFT_TOUCH: u32 = 1 << 19;
+/// How hard a thumb presses for a click, and how little ends it. The bits above
+/// come only at about 18000, which is a hard press. Without one it reads 0.
+const FORCE: (i16, i16) = (3000, 2000);
+/// A press slides the thumb by up to 33 points, which would make a click a drag.
+/// So from this pressure on the pointer stays, until the thumb is this many points
+/// away or this many reports after the press, for a double click.
+const STAY: (i16, f32, u8) = (500, 45., 75);
 /// Wheel notches for a swipe across the whole pad.
 const NOTCHES: f32 = 12.;
 
@@ -176,6 +184,12 @@ pub struct Trackpad {
     scroll: Scroll,
     /// A thumb is on the left pad and the host shows a pointer.
     left: bool,
+    /// The left pad and the right one are pressed.
+    pressed: [bool; 2],
+    /// The pointer stays: where the thumb began to press, and for how many reports more.
+    stay: Option<((f32, f32), u8)>,
+    /// This press has pulled it away, to drag.
+    pulled: bool,
     /// The buttons are keys: a pointer shows and nothing there reads a controller.
     pub keys: bool,
     key: Keys,
@@ -329,6 +343,9 @@ impl Trackpad {
             out: VecDeque::new(),
             scroll: Scroll::default(),
             left: false,
+            pressed: [false; 2],
+            stay: None,
+            pulled: false,
             keys: false,
             key: Keys::default(),
             back: Back::default(),
@@ -440,6 +457,10 @@ impl Trackpad {
         if touch {
             let at = (f32::from(p.0) * WIDTH / 65536., f32::from(p.1) * -WIDTH / 65536.);
             if self.last.is_none() {
+                self.stay = None;
+                self.steady.land(at);
+            }
+            if self.stays(at, self.desktop && axis(58) > STAY.0) {
                 self.steady.land(at);
             } else if let Some(d) = self.steady.moved(at) {
                 self.moved += d.0.hypot(d.1);
@@ -450,7 +471,11 @@ impl Trackpad {
         }
         self.last = touch.then_some(p);
         self.left = self.desktop && buttons & LEFT_TOUCH != 0 && buttons & STEAM == 0;
-        let press = self.left && buttons & LEFT_PRESS != 0;
+        for (i, (on, bit, at)) in [(self.left, LEFT_PRESS, 56), (touch, PRESS, 58)].into_iter().enumerate() {
+            let enough = if self.pressed[i] { FORCE.1 } else { FORCE.0 };
+            self.pressed[i] = on && (buttons & bit != 0 || axis(at) > enough);
+        }
+        let [press, click] = self.pressed;
         // A press jogs the thumb, and a click ends the momentum.
         let stop = !self.desktop || self.scroll.steam || press || self.down.is_some();
         self.scroll.report(self.left.then_some((axis(16), axis(18))), stop);
@@ -475,14 +500,14 @@ impl Trackpad {
         let pulled = |i: usize, b| {
             self.owns_triggers() && [pad.lt, pad.rt][i] > if self.down == Some(b) { 60 } else { 120 }
         };
-        let down = if touch && buttons & PRESS != 0 && self.steam != Some(true) {
+        let down = if click && self.steam != Some(true) {
             Some(MouseButton::Left)
         } else if pulled(1, MouseButton::Left) {
             Some(MouseButton::Left)
         } else if pulled(0, MouseButton::Right) {
             Some(MouseButton::Right)
         } else if press && self.steam != Some(true) {
-            Some(MouseButton::Middle)
+            Some(MouseButton::Right)
         } else {
             None
         };
@@ -507,6 +532,20 @@ impl Trackpad {
                 self.steam = Some(false);
             }
         }
+    }
+    /// Whether the pointer stays where it is, with the thumb `at` this place.
+    fn stays(&mut self, at: (f32, f32), presses: bool) -> bool {
+        self.pulled &= presses;
+        if presses && !self.pulled {
+            let from = self.stay.map_or(at, |s| s.0);
+            self.stay = Some((from, STAY.2));
+        }
+        if let Some((from, left)) = self.stay {
+            let away = (at.0 - from.0).hypot(at.1 - from.1) > STAY.1;
+            self.pulled |= away && presses;
+            self.stay = (!away && left > 0).then(|| (from, left - 1));
+        }
+        self.stay.is_some()
     }
     fn motion(&mut self, d: (f32, f32), mouse: (f32, f32), size: (f32, f32)) {
         let from = self.at.unwrap_or(mouse);
@@ -537,10 +576,10 @@ impl Trackpad {
 mod tests {
     use super::*;
     const AT: (f32, f32) = (640., 400.);
-    struct Deck(Trackpad, u32, Pad, (i16, i16));
+    struct Deck(Trackpad, u32, Pad, (i16, i16), [i16; 2]);
     impl Deck {
         fn new(steam: Option<bool>) -> Self {
-            Self(Trackpad { steam, ..Trackpad::new(None) }, 0, Pad::default(), (0, 0))
+            Self(Trackpad { steam, ..Trackpad::new(None) }, 0, Pad::default(), (0, 0), [0; 2])
         }
         /// Reports of a thumb on the left pad going from the middle to `x`, `y`
         /// in 25 reports, then `after` more without it. The wheel's turns.
@@ -566,6 +605,8 @@ mod tests {
             r[18..20].copy_from_slice(&self.3.1.to_le_bytes());
             r[20..22].copy_from_slice(&x.to_le_bytes());
             r[22..24].copy_from_slice(&y.to_le_bytes());
+            r[56..58].copy_from_slice(&self.4[0].to_le_bytes());
+            r[58..60].copy_from_slice(&self.4[1].to_le_bytes());
             self.0.report(&r, AT, (1280., 800.), self.2);
             std::iter::from_fn(|| self.0.poll(AT, (1280., 800.), self.2)).collect()
         }
@@ -662,6 +703,56 @@ mod tests {
         // So does one after a pause in reading.
         p.1 += 100;
         assert!(p.send(TOUCH, 20000, 0).is_empty());
+    }
+    // A light press did nothing: the pad's own bit wants a hard one.
+    #[test]
+    fn pressing_a_pad_clicks_by_its_pressure_alone() {
+        use MouseButton::{Left, Right};
+        for (i, touch, button) in [(0, LEFT_TOUCH, Right), (1, TOUCH, Left)] {
+            let mut p = Deck::new(Some(false));
+            p.0.desktop = true;
+            let mut at = |force| {
+                p.4[i] = force;
+                p.send(touch, 0, 0)
+            };
+            assert!(at(0).is_empty() && at(FORCE.0).is_empty());
+            assert!(matches!(at(FORCE.0 + 1)[..], [Event::MouseButtonDown { mouse_btn, .. }] if mouse_btn == button));
+            // A thumb that eases off a little holds it, for a drag.
+            assert!(at(FORCE.1 + 1).is_empty());
+            assert!(matches!(at(FORCE.1)[..], [Event::MouseButtonUp { mouse_btn, .. }] if mouse_btn == button));
+            // So does lifting it, whatever the pressure still says.
+            assert_eq!(at(FORCE.0 + 1).len(), 1);
+            assert!(matches!(p.send(0, 0, 0)[..], [Event::MouseButtonUp { .. }]));
+        }
+    }
+    // The pointer slid with the thumb, so what was meant as a click dragged.
+    #[test]
+    fn a_press_keeps_the_pointer_still_until_the_thumb_pulls() {
+        let point = |i: i16| i * 66; // one point of the pointer
+        let mut p = Deck::new(Some(false));
+        p.0.desktop = true;
+        p.send(TOUCH, 0, 0);
+        for click in 0..2 {
+            p.4[1] = 20000;
+            let mut e: Vec<_> = (0..=30).flat_map(|i| p.send(TOUCH, point(i), 0)).collect();
+            p.4[1] = 0;
+            e.extend((0..40).flat_map(|i| p.send(TOUCH, point(30 - i % 30), 0)));
+            assert!(matches!(e[..], [Event::MouseButtonDown { x: a, .. }, Event::MouseButtonUp { x: b, .. }] if a == b), "{click}: {e:?}");
+        }
+        // Soon the thumb points again, from there.
+        assert!((0..40).all(|_| p.send(TOUCH, 0, 0).is_empty()));
+        assert!(matches!(p.send(TOUCH, point(20), 0)[..], [Event::MouseMotion { xrel, .. }] if xrel > 5. && xrel < 21.));
+        // Pulled away while it presses, it drags. The first points are left out.
+        p.4[1] = 20000;
+        let e: Vec<_> = (20..=100).flat_map(|i| p.send(TOUCH, point(i), 0)).collect();
+        assert!(matches!(e[0], Event::MouseButtonDown { .. }));
+        let far: f32 = e[1..].iter().map(|e| if let Event::MouseMotion { xrel, .. } = e { *xrel } else { panic!("{e:?}") }).sum();
+        assert!(far > 25. && far < 36., "{far}");
+        // In a game the thumb aims while it fires.
+        p.send(0, 0, 0);
+        p.0.desktop = false;
+        p.send(TOUCH, 0, 0);
+        assert!((1..=30).flat_map(|i| p.send(TOUCH, point(i), 0)).any(|e| matches!(e, Event::MouseMotion { .. })));
     }
     #[test]
     fn nothing_moves_twice_when_steam_moves_the_mouse() {
@@ -792,7 +883,7 @@ mod tests {
         assert!(send(&mut p, up, LEFT_TOUCH).is_empty());
     }
     #[test]
-    fn the_left_pad_scrolls_and_middle_clicks_on_a_desktop() {
+    fn the_left_pad_scrolls_and_right_clicks_on_a_desktop() {
         for steam in [None, Some(false)] {
             let mut p = Deck::new(steam);
             assert_eq!(p.wheel(0, -16000, 50), (0., 0.), "a game's");
@@ -816,7 +907,7 @@ mod tests {
         let mut p = Deck::new(Some(false));
         p.0.desktop = true;
         p.wheel(0, -16000, 3);
-        assert!(matches!(p.send(LEFT_TOUCH | LEFT_PRESS, 0, 0)[..], [Event::MouseButtonDown { mouse_btn: MouseButton::Middle, .. }]));
+        assert!(matches!(p.send(LEFT_TOUCH | LEFT_PRESS, 0, 0)[..], [Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. }]));
         assert!(p.0.owns_dpad());
         assert!(matches!(p.send(0, 0, 0)[..], [Event::MouseButtonUp { .. }]));
         assert!((0..50).all(|_| p.send(0, 0, 0).is_empty()));
