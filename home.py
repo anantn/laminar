@@ -72,13 +72,13 @@ def choice(key, name, icon, role, spec, link, label):
 
 
 def linux():
-    """A host package for each family, and a link to its viewer: the Flatpak, or Arch's own package."""
+    """One package for each family, with host and viewer. The Flatpak is the viewer alone."""
     kinds = [('Ubuntu 24.04 or Debian 13 or newer · 64-bit Intel or AMD<br>'
-              'Or, <a href="{{file flatpak}}">get the viewer</a>.', "{{file linux}}", "Download .deb", "Ubuntu and Debian"),
-             ("Arch and Omarchy · 64-bit Intel or AMD<br>Install with <code>sudo pacman -U</code>. "
-              'Or, <a href="{{file archviewer}}">get the viewer</a>.', "{{file arch}}", "Download .pkg", "Arch and Omarchy")]
+              'Or, <a href="{{file flatpak}}">get only the viewer</a>.', "{{file linux}}", "Download .deb", "Ubuntu and Debian"),
+             ("Arch and Omarchy · 64-bit Intel or AMD<br>Install with <code>sudo pacman -U</code>.",
+              "{{file arch}}", "Download .pkg", "Arch and Omarchy")]
     return (f'<li id="linux" class="many" data-for="linux">{icons.LINUX}<div><h3>Linux</h3><span class="role">Host and viewer</span></div>'
-            + "".join(f'<p>{spec}</p><a class="choose" href="{link}" aria-label="{label}, Linux host for {who}">{DOWNLOAD}{label}</a>'
+            + "".join(f'<p>{spec}</p><a class="choose" href="{link}" aria-label="{label}, Laminar for {who}">{DOWNLOAD}{label}</a>'
                       for spec, link, label, who in kinds) + "</li>")
 
 
@@ -91,7 +91,7 @@ def gets():
     if site.WHEN == "now":
         return f'<ul class="gets">{ios}</ul>'
     computers = [
-        choice("mac", "Mac", icons.APPLE, "Host and viewer", "Apple silicon · macOS 27", "{{file mac}}", "Download .dmg"),
+        choice("mac", "Mac", icons.APPLE, "Host and viewer", "Apple silicon · macOS 26 or later", "{{file mac}}", "Download .dmg"),
         choice("windows", "Windows", icons.WINDOWS, "Host and viewer",
                "Windows 11 · 64-bit Intel or AMD",
                "{{file windows}}", "Download .exe"),

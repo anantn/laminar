@@ -39,7 +39,7 @@ Apps on the host can use your phone’s mic. Swipe in from the edge or press ⌘
 
 Install Laminar on the **host** (the computer you control) and the **viewer** (the device you control it from). On the host, enter the four digits shown on the viewer.
 
-- Hosts include a Mac with Apple silicon and macOS 27, a Windows 11 PC with a 64-bit Intel or AMD processor, and a 64-bit Intel or AMD computer running Ubuntu 24.04, or Debian 13 or newer.
+- Hosts include a Mac with Apple silicon and macOS 26 or later, a Windows 11 PC with a 64-bit Intel or AMD processor, and a 64-bit Intel or AMD computer running Ubuntu 24.04, or Debian 13 or newer.
 - Viewers include Mac, Windows, Linux, iPhone, iPad, Apple TV, Android, a browser, and Steam Deck.
 - {{now: Downloads are on their way. [Build it yourself](https://github.com/anantn/laminar/blob/main/docs/build.md) today.}}{{later: [Download Laminar for Mac, Windows, Linux, and Steam Deck]({{base}}/#start).}}
 - [Browser setup](https://github.com/anantn/laminar/blob/main/docs/connecting.md#in-a-browser) uses Tailscale on both devices.
