@@ -6,28 +6,24 @@ on:
   push:
     branches: [main]
     paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch: # By hand: also the Apple apps, and keeps what the Mac compiled.
 permissions:
   contents: read
 # A new push to a pull request ends its older run. On main one run is let finish, and the newest commit goes next.
 concurrency:
-  group: check-${{ github.event.pull_request.number || github.ref }}
+  group: check-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 defaults:
   run:
     shell: bash
 
 jobs:
-  tests:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Core and scripts, on: ubuntu-26.04, tools: linux-viewer, parts: scripts rust }
-          - { name: Apple apps, on: xcode-27, tools: mac, parts: swift }
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.on }}
+  core:
+    name: Core and scripts
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
-    steps:
+    env: { IMAGE: ubuntu-26.04, TOOLS: linux-viewer, PARTS: scripts rust }
+    steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
       - id: cache
@@ -37,22 +33,34 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/bin/cbindgen
             target
-          key: check-${{ matrix.on }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: check-${{ matrix.on }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+          key: check-${{ env.IMAGE }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          # Main compiles on Macs only by hand, so there an older one has to do.
+          restore-keys: |
+            check-${{ env.IMAGE }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os == 'macOS' && format('check-{0}-', env.IMAGE) || '' }}
       - run: bash tests/perf/tools.sh "$TOOLS"
-        env: { TOOLS: "${{ matrix.tools }}" }
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get install -qy --no-install-recommends ffmpeg python3-numpy python3-pil python3-opencv
           command -v cbindgen || cargo install --locked cbindgen@0.29.2
-      - run: ./ci.sh ${{ matrix.parts }}
+      - run: ./ci.sh $PARTS
       - run: rm -rf target/ci target/wp1-tests # what the tests made
       # Only main keeps what it compiled, for everybody. The store holds 10 GB.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'push'
+        if: github.ref == 'refs/heads/main'
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/bin/cbindgen
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # GitHub has few Macs, and a run fails if it gets none for half an hour. So not again on main: the pull request
+  # had them. By hand it runs there too.
+  apple:
+    name: Apple apps
+    if: github.event_name != 'push'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env: { IMAGE: xcode-27, TOOLS: mac, PARTS: swift }
+    steps: *steps

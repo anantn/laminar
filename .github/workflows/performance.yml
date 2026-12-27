@@ -8,7 +8,7 @@ on:
   push:
     branches: [main]
     paths-ignore: ["**.md", "docs/**"]
-  workflow_dispatch: # By hand: measures the stream even if the last change didn't touch it.
+  workflow_dispatch: # By hand: measures everything, also what the last change didn't touch, and keeps what the Macs compiled.
 permissions:
   contents: read
 # A new push to a pull request ends its older run. On main one run is let finish, and the newest commit goes next.
@@ -24,8 +24,8 @@ env:
   PYTHONUTF8: 1 # or Windows' Python can't write the report's signs
 
 jobs:
-  # GitHub has few Macs, and a run fails if it gets none for half an hour. So only the apps that a change touches
-  # are measured, and the others are skipped. By hand measures them all.
+  # GitHub has few Macs, and a run fails if it gets none for half an hour. So a pull request measures only the
+  # Apple apps that it touches, and main none, because the pull request did. By hand measures them all.
   touched:
     name: which Apple apps changed
     runs-on: ubuntu-24.04
@@ -69,7 +69,7 @@ jobs:
         with: { name: "stream-${{ matrix.links }}", path: result/result.json }
       # Only main keeps what it compiled, for everybody. The store holds 10 GB.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'push' && matrix.links == 'lan'
+        if: github.ref == 'refs/heads/main' && matrix.links == 'lan'
         with:
           path: |
             ~/.cargo/registry
@@ -102,7 +102,10 @@ jobs:
             ~/.cache/laminar-deck
             target/perf/size/target
           key: size-${{ runner.os }}-${{ env.SHORT }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: size-${{ runner.os }}-${{ env.SHORT }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+          # Main compiles on Macs only by hand, so there an older one has to do.
+          restore-keys: |
+            size-${{ runner.os }}-${{ env.SHORT }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os == 'macOS' && format('size-macOS-{0}-', env.SHORT) || '' }}
       - run: bash tests/perf/tools.sh "$WHAT"
       - run: set +e; python3 tests/perf/size.py "$WHAT" "$BASE" HEAD --out result | tee -a "$GITHUB_STEP_SUMMARY"; [ "${PIPESTATUS[0]}" -lt 2 ]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -110,7 +113,7 @@ jobs:
         with: { name: "size-${{ env.SHORT }}", path: result/size.json }
       # Only main keeps what it compiled, for everybody. The store holds 10 GB.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'push'
+        if: github.ref == 'refs/heads/main'
         with:
           path: |
             ~/.cargo/registry
@@ -121,7 +124,7 @@ jobs:
   mac:
     name: size (mac, xcode-27)
     needs: touched
-    if: github.event_name == 'workflow_dispatch' || needs.touched.outputs.mac == 'true'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && needs.touched.outputs.mac == 'true'
     runs-on: xcode-27
     timeout-minutes: 45
     env: { WHAT: mac, SHORT: mac }
@@ -130,7 +133,7 @@ jobs:
   iphone:
     name: size (iphone, xcode-27)
     needs: touched
-    if: github.event_name == 'workflow_dispatch' || needs.touched.outputs.iphone == 'true'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && needs.touched.outputs.iphone == 'true'
     runs-on: xcode-27
     timeout-minutes: 45
     env: { WHAT: iphone, SHORT: iphone }
@@ -139,7 +142,7 @@ jobs:
   tv:
     name: size (tv, xcode-27)
     needs: touched
-    if: github.event_name == 'workflow_dispatch' || needs.touched.outputs.tv == 'true'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && needs.touched.outputs.tv == 'true'
     runs-on: xcode-27
     timeout-minutes: 45
     env: { WHAT: tv, SHORT: tv }
