@@ -1003,17 +1003,18 @@ struct ViewerControls: View {
       }
       if !link.copying.isEmpty && link.reconnecting == nil {
         HStack(spacing: 10) {
-          Text(link.copying).monospacedDigit().lineLimit(2)
+          Text(link.copying).monospacedDigit().lineLimit(3)
           Button { link.stopCopying() } label: { Image(systemName: "xmark.circle.fill").imageScale(.large) }
             .buttonStyle(.plain).help(T("Stop copying")).accessibilityLabel(T("Stop copying"))
         }
         .font(.callout.weight(.medium)).padding(.horizontal, 16).padding(.vertical, 9)
         .glassEffect(.regular, in: Capsule()).environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
-        .frame(maxWidth: screen.width - 32)
         // At the top while the bar is open, else above what else is said at the bottom.
-        .position(x: screen.midX, y: open ? top + 36
-          : screen.maxY - 36 - keyRow - (dictating ? 48 : 0) - (toast == nil ? 0 : 48))
+        // More lines grow away from the edge.
+        .frame(width: screen.width - 32, height: 100, alignment: open ? .top : .bottom)
+        .position(x: screen.midX, y: open ? top + 66
+          : screen.maxY - 66 - keyRow - (dictating ? 48 : 0) - (toast == nil ? 0 : 48))
       }
       #if os(iOS)
       if let files = link.offered, link.copying.isEmpty && link.reconnecting == nil {
