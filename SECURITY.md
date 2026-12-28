@@ -21,6 +21,10 @@ Above all: connecting without pairing, reading or changing a session from outsid
 
 - **Programs that already run as you.** They can use your desktop without Laminar, so it doesn't defend against them. On Windows they can also use the virtual display and the virtual controllers: setting up sharing lets everybody who is signed in at the PC open these two drivers, also when another program had installed them.
 - **The folder it is installed in.** Setting up the microphone on a Mac asks for an administrator and copies a sound driver out of the app. macOS checks that the driver is signed and whole, but not by whom: whoever can change the app can change the driver. If you don't trust what is in the app, don't enter the password.
+- **The helpers for a computer's own lock and sign-in screens.** Both are off until an administrator lets a device in at the computer, with a code of its own. They run with the system's rights, so a mistake in them is serious.
+  - On a Windows PC, a service shows the lock screen, the sign-in screen and permission prompts.
+  - On a Mac, a helper shows the login window while no one is signed in, or when the login window covers an open session. It starts with that window and ends with it. The part that listens to the network runs without rights, in a sandbox. Signing in still takes the account's password, but an allowed device can restart or shut down the Mac without one, as anyone standing in front of it can. The app checks the helper's signature before it asks for an administrator, but a program that can change the app could still replace the helper in the moment after that.
+  - **Remove the allowed devices before you delete Laminar from a Mac:** *This Mac*, *Sign in to this Mac remotely*, *Remove*. That takes the helper off the Mac. If you only delete the app, the helper stays, and the devices can still reach the login window. In that case, install Laminar again and remove them there.
 
 ## Which versions
 

@@ -26,6 +26,14 @@ The picture travels directly between the host and the viewer over UDP on changin
 
 Install [Tailscale](https://tailscale.com) on both the host and the viewer, sign in to the same account, and use the host's Tailscale name or address in the viewer. After installing Tailscale on a Linux host, run `laminar` again.
 
+## If no one is signed in to the Mac
+
+After a restart, or after someone signed out, a Mac shows its login window, and sharing hasn't started yet. A device can still sign in there if you allowed it before, at the Mac: choose *This Mac* and, under *Sign in to this Mac remotely*, *Allow a device…*. macOS asks for an administrator, and you type the code that the device shows. This works from Mac, iPhone, iPad, Android, and Windows viewers.
+
+If FileVault is on, someone first has to type the password at the Mac after a restart. Until then the disk is locked, and Laminar can't run.
+
+Remove the allowed devices on the same page before you delete Laminar. Otherwise the helper for the login window stays on the Mac.
+
 ## In a browser
 
 A host can serve a web page that acts as a viewer. The host and the viewer both need [Tailscale](https://tailscale.com), signed in to the same account, because browsers only decode video on a secure page. If Tailscale has never made a secure address for you, turn on [HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) first. The page has been tested mostly in Chrome.

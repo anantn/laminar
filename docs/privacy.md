@@ -20,6 +20,8 @@ Laminar has no account and no server of its own. The app sends its maker nothing
 
 **The lock screen of a Windows PC.** If you let a device in there, Windows' own event log on that PC notes which device came and went, by its name, and which button it pressed in a permission prompt. That log is for the PC's administrator, and Windows decides how long it stays.
 
+**The login window of a Mac.** If you allow a device to sign in there, the Mac keeps the names of the allowed devices in a file that every account on it can read. Its system log notes which device came and went, by its name. Laminar sends neither anywhere, and neither holds what was typed.
+
 **Other services.** Apple's TestFlight and Google Play tell every maker how often an app is installed, and pass on crash reports if your device's settings allow it. If you turn dictation on, the computer downloads the speech model once from huggingface.co, and a Windows PC also the program that runs it from github.com. They see that computer's internet address as with any download. If you use [Tailscale](https://tailscale.com/privacy-policy), its own policy applies to it. If you report a problem on GitHub, what you write there is public.
 
 Questions: write to hello@laminardesktop.org, or [open an issue](https://github.com/anantn/laminar/issues), which everybody can read. Changes to this page are in its history.
