@@ -162,6 +162,13 @@ main > section, .gallery { padding-block: var(--gap) }
 .gets .many { align-content: center }
 .gets .many > div { grid-column: 2/-1 }
 .gets .many > p { grid-column: 2; margin-top: 0 }
+/* Android: two numbered buttons beside the words, below them on a narrow screen. */
+.gets .steps { align-content: center }
+.pair { display: grid; gap: 14px; grid-column: 3; grid-row: 1 / 3 }
+.pair .choose { grid-column: 1; font-size: 16px; min-height: 52px; padding-inline: 20px; max-width: none; justify-self: stretch; white-space: nowrap }
+.gets .after { grid-column: 2 }
+.gets .after p { margin-top: 0 }
+.gets .after p + p { margin-top: 14px }
 .gets h3 { display: inline; font-size: 20px; line-height: 1.14; letter-spacing: -.032em }
 .role { margin-left: 12px; font-size: 14px; font-weight: 530; color: var(--teal) }
 .gets p { color: var(--dim); line-height: 1.45; margin-top: 5px; max-width: 37em; font-size: 14px }
@@ -190,11 +197,12 @@ main > section, .gallery { padding-block: var(--gap) }
 }
 @media (min-width: 1291px) {
   .platformlist > div { display: flex; flex-direction: column }
-  .platformlist .gets { flex: 1 }
+  .platformlist .gets { flex: 1; grid-auto-rows: auto }
 }
 @media (min-width: 1050px) and (max-width: 1290px) {
   .gets li { grid-template-columns: 28px 1fr }
   .choose { grid-column: 2; justify-self: start; max-width: none }
+  .pair { grid-column: 2; grid-row: auto; justify-self: start; margin-block: 8px }
 }
 @media (max-width: 1290px) {
   .platformlist .gets { grid-auto-rows: auto }
@@ -250,6 +258,8 @@ main > section, .gallery { padding-block: var(--gap) }
   .gets li { grid-template-columns: 26px 1fr; align-items: start; gap: 10px }
   .gets li > svg { width: 24px; height: 25px }
   .choose { grid-column: 2; justify-self: start }
+  .pair { grid-column: 2; grid-row: auto; gap: 16px; margin-block: 10px }
+  .pair .choose { min-height: 56px; font-size: 18px }
   .foot ul { column-gap: 20px }
   .foot a { overflow-wrap: anywhere }
 }

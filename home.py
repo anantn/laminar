@@ -83,10 +83,22 @@ def linux():
                       for spec, link, label, who in kinds) + "</li>")
 
 
+def android():
+    """Google's closed test needs two pages in order, so each has a button with its number."""
+    steps = [(ANDROID_TEST, "1. Join the group"), (ANDROID_APP, "2. Open the test page")]
+    return (f'<li id="android" class="steps" data-for="android">{icons.ANDROID}<div><h3>Android</h3><span class="role">Viewer</span>'
+            "<p>Android 11 or newer · 64-bit ARM<br>"
+            "Use your Play Store Google account in both steps.</p></div><div class=\"pair\">"
+            + "".join(f'<a class="choose" href="{link}" aria-label="Step {label} for Laminar on Android">{label}</a>' for link, label in steps)
+            + "</div><div class=\"after\"><p>After joining, come back here for step 2. On the test page, tap “Become a tester”, then install Laminar from the Google Play link.</p><p>"
+            "Not found, or can’t download? Check the account, then try again later. Google can take several hours.<br>"
+            f'Or, <a href="{ANDROID_BUILD}">build it yourself</a>.</p></div></li>')
+
+
 def gets():
     """The downloads. TestFlight stands there even without the ones for computers."""
     ios = choice("ios", "iPhone, iPad, and Apple TV", icons.APPLE, "Viewer",
-                 f'iOS, iPadOS, or tvOS 27<br>Open beta, anyone can join.<br>For Apple TV, join on your iPhone or iPad first.<br>Or, <a href="{APPLE_BUILD}">build it yourself</a>.',
+                 f'iOS, iPadOS, or tvOS 26 or later<br>For Apple TV, join TestFlight on your iPhone or iPad first.<br>Or, <a href="{APPLE_BUILD}">build it yourself</a>.',
                  TESTFLIGHT, "Get it on TestFlight")
     ios = ios.replace("<h3>", '<h3 id="testflight">', 1)  # an old address of this entry
     if site.WHEN == "now":
@@ -99,12 +111,7 @@ def gets():
         linux(),
     ]
     viewers = [
-        choice("android", "Android", icons.ANDROID, "Viewer",
-               "Android 11 or newer · 64-bit ARM<br>Open beta, anyone can join.<br>"
-               f'1. <a href="{ANDROID_TEST}">Join the testers’ group</a>.<br>'
-               f'2. <a href="{ANDROID_APP}">Get the app</a> with the same Google account.'
-               f'<br>Or, <a href="{ANDROID_BUILD}">build it yourself</a>.',
-               ANDROID_TEST, "Join the group"),
+        android(),
         ios,
         choice("browser", "Browser", icons.BROWSER, "Viewer",
                "Use <a href='https://tailscale.com'>Tailscale</a> on both devices.",
