@@ -58,8 +58,8 @@ See more at [laminardesktop.org](https://laminardesktop.org).
 | Linux with X11 or Wayland | ✓ | ✓ | [Host and viewer (.deb)](https://github.com/anantn/laminar/releases/download/v0.15/laminar-desktop_0.15_amd64.deb) or [viewer only (Flatpak)](https://laminardesktop.org/flatpak/Laminar.flatpakref) |
 | Arch and Omarchy | ✓ | ✓ | [Host and viewer](https://github.com/anantn/laminar/releases/download/v0.15/laminar-desktop-0.15-1-x86_64.pkg.tar.zst) |
 | Steam Deck | | ✓ | [Flatpak](https://laminardesktop.org/flatpak/Laminar.flatpakref), installed in Desktop Mode |
-| Android 11 or later | | ✓ | Open beta, anyone can join:<br>1. [Join the testers' group](https://groups.google.com/g/laminar-testers/about)<br>2. [Get the app from Google Play](https://play.google.com/apps/testing/com.dreambard.laminar) with the same Google account |
-| iPhone, iPad, Apple TV with iOS, iPadOS, or tvOS 27 | | ✓ | Open beta, anyone can join: [get it on TestFlight](https://testflight.apple.com/join/gZu9yyCe). For Apple TV, join on your iPhone or iPad first. Or [build it yourself](docs/build.md) |
+| Android 11 or later | | ✓ | Use your Play Store Google account in both steps:<br>1. [Join the testers' group](https://groups.google.com/g/laminar-testers/about)<br>2. [Open the test page](https://play.google.com/apps/testing/com.dreambard.laminar), tap "Become a tester", then install Laminar from the Google Play link<br><br>Not found, or can't download? Check the account, then try again later. Google can take several hours. |
+| iPhone, iPad, Apple TV with iOS, iPadOS, or tvOS 26 or later | | ✓ | [Get it on TestFlight](https://testflight.apple.com/join/gZu9yyCe). For Apple TV, join TestFlight on your iPhone or iPad first. Or [build it yourself](docs/build.md) |
 | Browser | | ✓ | [Included with the host](docs/connecting.md#in-a-browser) |
 
 1. **Install Laminar on the host and the viewer.**
