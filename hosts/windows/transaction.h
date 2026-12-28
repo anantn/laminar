@@ -86,9 +86,12 @@ class Transaction {
   bool refused = false;
 
   DWORD only;
-  void attached(const Config &active) {
+  void attached(const Config &active, bool corrected = false, bool first = false) {
     Desktop desk;
     journal.load(&desk);
+    // Two changes of the layout in a row can leave a window on the monitor beside its own.
+    if (corrected && !isolated)
+      desk.keep(original, active, first);
     for (auto &w : desk.windows)
       if (w.alive())
         w.attached = Desktop::locate(w.hwnd, original, active);
@@ -161,6 +164,7 @@ public:
     Name replacement;
     Config on; // before a new display
     bool removed = false;
+    bool placed = false; // a new display came, rather than a viewer back to the one there is
     if (!current || !IsEqualGUID(id, mode)) {
       if (current) {
         journal.beforeChange();
@@ -224,6 +228,7 @@ public:
         spareAlone = std::exchange(alone, c);
       }
       current = std::move(pending); // Only now may the previous target go away.
+      placed = true;
       mode = id;
     }
     // Windows answers the removal of the previous target 0.7 s later, by bringing
@@ -239,6 +244,8 @@ public:
     // Beside the monitors, Windows answers with the layout it remembers, if that is another one.
     ULONGLONG settled = isolated ? (removed ? 500 : 0) : handover && current->requested() ? 1000 : 0;
     ULONGLONG next = 0;
+    int moves = 0;
+    bool told = false;
     for (int i = 0; i < 120; ++i) {
       Config c;
       if (!attempt([&] { c = query(); })) {
@@ -249,8 +256,14 @@ public:
       // Windows can turn on a monitor that was off.
       auto j = projection.target.find(c);
       bool stranger = projection.stranger(c, original, isolated ? Config{} : on);
-      if ((isolated || handover) &&
-          (j == c.paths.size() || c.duplicated(j) || (!isolated && (stranger || !c.contains(original))))) {
+      bool wrong = j == c.paths.size() || c.duplicated(j) || (!isolated && (stranger || !c.contains(original)));
+      // Gone back to other places or rates. Not worth the session: after three requests it goes on.
+      bool moved = !wrong && handover && !isolated && !c.arranged(original);
+      if (moved && (moves >= 3 || projection.requests >= 3 || projection.result == ERROR_ACCESS_DENIED)) {
+        if (!std::exchange(told, true)) c.log("Monitors not as they were");
+        moved = false;
+      }
+      if ((isolated || handover) && (wrong || moved)) {
         since = 0;
         check();
         auto now = GetTickCount64();
@@ -258,6 +271,7 @@ public:
         if (now >= next && projection.requests < 3) {
           next = now + 500;
           attempt([&] { projection.request(isolated ? alone : original, true); });
+          if (moved) ++moves, settled = 1000; // does it stay?
         }
         Sleep(50);
         continue;
@@ -299,7 +313,8 @@ public:
           auto began = live_clock();
           auto result = current->resolvePrimary(w, h, hz);
           auto resolved = live_clock();
-          attached(c);
+          // A viewer that comes back at the same size finds the windows where their owner put them.
+          attached(c, placed && (projection.requests || current->requested()), !handover);
           // Where the time to capture goes (a frozen picture on 22 Dec 2026
           // came with a short one).
           fprintf(stderr, "Primary resolved in %llu ms, windows noted in %llu ms\n",

@@ -1,4 +1,5 @@
 // projection_test OUT.txt loss|loss2 exclusive|extended
+// projection_test OUT.txt places
 // projection_test OUT.txt [two|crash|crash2] [pc|duplicate|extend|second [exclusive|extended]]
 // Run on an unused signed-in PC with laminar-guard.exe beside this program.
 #define LAMINAR_NOTE_STDERR
@@ -185,6 +186,9 @@ static bool right(const ccd::Config &original, const Screen &s, const Row &r) {
     if ((!b.position.x && !b.position.y) || a.width != b.width || a.height != b.height ||
         int64_t(b.position.x) - offset.x != a.position.x ||
         int64_t(b.position.y) - offset.y != a.position.y) return false;
+    const auto &t = original.paths[i].targetInfo, &u = c.paths[c.index(original.names[i])].targetInfo;
+    if (t.rotation != u.rotation || std::abs(double(t.refreshRate.Numerator) / t.refreshRate.Denominator -
+                                             double(u.refreshRate.Numerator) / u.refreshRate.Denominator) > 0.25) return false;
   }
   return true;
 }
@@ -560,6 +564,51 @@ static bool losses(bool pair, bool exclusive, int count) {
   return true;
 }
 
+// Windows remembers other places of the two monitors for each size of a viewer. They have to be
+// where they were all the same, after a connect and after changes of size.
+static bool moved() {
+  const auto alone = displays();
+  bool ok = true;
+  {
+    Holder holder;
+    holder.startPair(&choices[2]);
+    auto was = steady();
+    auto original = ccd::query();
+    say("original", was);
+    Row r(choices[2], false);
+    r.monitorA = holder.a, r.monitorB = holder.b;
+    Screen a("a", 1280, 762), b("b", 1000, 700);
+    for (auto s : {&a, &b}) {
+      ccd::Transaction t;
+      t.attach(s->id, s->w, s->h, 60, true);
+      auto c = ccd::query();
+      // The holder's monitor goes to the left of everything.
+      LONG left = 0;
+      for (size_t i = 0; i < c.names.size(); ++i) left = std::min(left, c.source(i).position.x);
+      auto &m = c.modes[c.paths[c.index(holder.b)].sourceInfo.modeInfoIdx].sourceMode;
+      m.position = {left - LONG(m.width), 0};
+      auto rc = SetDisplayConfig(UINT(c.paths.size()), c.paths.data(), UINT(c.modes.size()), c.modes.data(),
+                                 SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES);
+      Sleep(1000);
+      say(s->label + " moved, rc=" + to_string(rc));
+      require(!rc && !right(original, *s, r), "Windows didn't move it");
+      require(t.finish() && back(was, 10000), "finish failed");
+    }
+    ccd::Transaction t;
+    for (auto s : {&a, &b, &a, &b}) {
+      auto began = GetTickCount64();
+      t.attach(s->id, s->w, s->h, 60, true);
+      auto ms = to_string(GetTickCount64() - began);
+      Sleep(1500);
+      bool fine = right(original, *s, r);
+      say(s->label + " after " + ms + " ms: " + (fine ? "right" : "WRONG LAYOUT"));
+      ok &= fine;
+    }
+    ok &= t.finish() && back(was, 10000) && ccd::query().matches(original);
+  }
+  return back(alone, 15000) && ok;
+}
+
 int main(int n, char **v) try {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   if (n == 3 && !strcmp(v[1], "--hold")) return hold(v[2]);
@@ -572,6 +621,14 @@ int main(int n, char **v) try {
     if (!(out = fopen(v[1], "w"))) return 2;
     losses(!strcmp(v[2], "loss2"), !strcmp(v[3], "exclusive"), 60);
     return fclose(out);
+  }
+  if (n == 3 && !strcmp(v[2], "places")) {
+    if (!(out = fopen(v[1], "w"))) return 2;
+    bool ok = false;
+    try { ok = moved(); } catch (const std::exception &e) { say(e.what()); }
+    fprintf(out, "%s\n", ok ? "PASSED" : "FAILED");
+    fclose(out);
+    return ok ? 0 : 1;
   }
   const char *file = v[1];
   if (extra) {

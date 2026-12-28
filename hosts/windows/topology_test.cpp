@@ -163,6 +163,23 @@ int main(int argc, char **argv) try {
   original.paths.pop_back();
   original.names.pop_back();
   auto &targetName = saved.names[2];
+  // Seen on a PC with three monitors: all of them on, but at other places and rates.
+  assert(extended.arranged(saved) && extended.arranged(original) && !single.arranged(original));
+  auto elsewhere = extended;
+  elsewhere.modes[2].sourceMode.position.x += 1920;
+  assert(elsewhere.contains(original) && !elsewhere.arranged(original));
+  elsewhere = extended;
+  elsewhere.paths[0].targetInfo.refreshRate = {120, 1};
+  assert(!elsewhere.arranged(original));
+  elsewhere = extended;
+  elsewhere.paths[1].targetInfo.rotation = DISPLAYCONFIG_ROTATION_ROTATE90;
+  assert(!elsewhere.arranged(original));
+  elsewhere = extended;
+  elsewhere.modes[0].sourceMode.width = 1280;
+  assert(!elsewhere.arranged(original));
+  elsewhere = extended;
+  elsewhere.paths[2].targetInfo.refreshRate = {120, 1};
+  assert(elsewhere.arranged(original)); // only the viewer's display differs
   assert(canKeepRate(60, 60));
   assert(canKeepRate(240, 60));
   assert(!canKeepRate(60, 120));

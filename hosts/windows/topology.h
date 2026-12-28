@@ -3,6 +3,7 @@
 #include "note.h"
 #include <windows.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -99,6 +100,27 @@ struct Config {
     for (auto &n : other.names)
       if (!containsTarget(n))
         return false;
+    return true;
+  }
+  // Whether the monitors of `saved` have their own size, rate and rotation, and their places
+  // to each other. Another display beside them can have moved them all together.
+  bool arranged(const Config &saved) const {
+    if (!contains(saved)) return false;
+    auto hz = [](const Path &p) {
+      auto r = p.targetInfo.refreshRate;
+      return r.Denominator ? double(r.Numerator) / r.Denominator : 0;
+    };
+    auto first = source(index(saved.names.at(0))).position, home = saved.source(0).position;
+    for (size_t j = 0; j < saved.names.size(); ++j) {
+      auto i = index(saved.names[j]);
+      auto &a = source(i), &b = saved.source(j);
+      if (a.width != b.width || a.height != b.height ||
+          int64_t(a.position.x) - first.x != int64_t(b.position.x) - home.x ||
+          int64_t(a.position.y) - first.y != int64_t(b.position.y) - home.y ||
+          paths[i].targetInfo.rotation != saved.paths[j].targetInfo.rotation ||
+          std::abs(hz(paths[i]) - hz(saved.paths[j])) > 0.25)
+        return false;
+    }
     return true;
   }
   bool matches(const Config &saved) const {

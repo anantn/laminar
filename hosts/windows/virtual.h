@@ -349,6 +349,8 @@ public:
     auto start = add(w, h, hz), next = start + 1500;
     Projection projection{target, w, h, hz, beside};
     // A permission prompt refuses it all, and the viewer is told so once this gives up.
+    int moves = 0; // asked only because the monitors aren't as they were
+    bool seen = false;
     auto until = [&] { return start + (left || projection.result == ERROR_ACCESS_DENIED ? 5000 : 10000); };
     while (GetTickCount64() < until()) {
       check();
@@ -360,8 +362,19 @@ public:
             for (size_t j = 0; j < active.names.size(); ++j)
               if (active.containsTarget(before.names[i]) && active.together(active.index(before.names[i]), j))
                 right &= before.duplicated(i) && before.containsTarget(active.names[j]);
-          if (right)
-            if (auto monitor = resolve(target, w, h, hz)) return monitor;
+          // Windows can also remember other places and rates for them (three monitors, 28 Dec 2026).
+          // The picture doesn't wait for that longer than for three requests.
+          bool moved = right && beside && on && !active.arranged(before);
+          auto now = GetTickCount64();
+          if (moved && moves < 3 && now < start + 4000 && projection.result != ERROR_ACCESS_DENIED) {
+            // All are on, so Windows has answered: no need to wait for it as above.
+            if (!std::exchange(seen, true)) next = std::min(next, now + 200);
+            if (now >= next) ++moves;
+          } else if (right)
+            if (auto monitor = resolve(target, w, h, hz)) {
+              if (moved) active.log("Monitors not as they were");
+              return monitor;
+            }
         }
       } catch (const std::exception &) {}
       if (auto now = GetTickCount64(); now >= next && now < until() && projection.requests < 6) {

@@ -167,6 +167,24 @@ struct Desktop {
     if (!EnumWindows(Inventory::visit, reinterpret_cast<LPARAM>(&inventory)))
       throw std::runtime_error("Window inventory");
   }
+  // During a session: the windows that went to another monitor with a change of ours. One that
+  // doesn't answer waits for the end of the session. After the first change (not `first`) a
+  // window on the viewer's display is there because somebody put it there.
+  template <class Config> void keep(const Config &original, const Config &active, bool first) const {
+    unsigned back = 0;
+    for (auto &w : windows) {
+      if (!w.alive())
+        continue;
+      auto now = locate(w.hwnd, original, active).monitor;
+      if (now == w.home.monitor || (now == phone && !first) || !answers(w.hwnd))
+        continue;
+      auto p = atHome(w.home.relative, {}, active.source(active.index(original.names.at(w.home.monitor))).position);
+      p.flags &= ~WPF_ASYNCWINDOWPLACEMENT;
+      back += apply(w.hwnd, p);
+    }
+    if (back)
+      note("%u windows kept on their monitors\n", back);
+  }
   template <class Config> void restore(const Config &original, const Config &active) const {
     unsigned back = 0, skipped = 0;
     // Programs are busy just after the monitors changed, and one that doesn't answer would hold
