@@ -12,6 +12,7 @@ use std::ffi::{CString, c_char, c_void};
 unsafe extern "C" {
     fn login_note(message: *const c_char);
     fn login_console() -> i64;
+    fn login_person() -> i64;
     fn login_session() -> u32;
     fn login_version(app: *const c_char, verify: bool) -> i32;
     fn login_page(

@@ -1,5 +1,5 @@
 //! The window and its answers stay in this administrator's process.
-use crate::{Done, files, login_console, login_page};
+use crate::{Done, files, login_person, login_page};
 use laminar_keeper::join::{self, Page};
 use laminar_locked::allow::name;
 use std::{
@@ -37,7 +37,7 @@ pub fn error(note: String) {
 pub fn open() -> Done {
     show(Page { head: "Getting ready…".into(), ..Page::default() }, None);
     files::install(true)?;
-    let uid = unsafe { login_console() };
+    let uid = unsafe { login_person() };
     if uid <= 0 {
         return Err("No one is signed in on this Mac’s screen".into());
     }
@@ -63,7 +63,7 @@ pub fn open() -> Done {
             // No Cancel between the new list and the answer to the device.
             show(Page { head: "Getting ready…".into(), ..Page::default() }, None);
             files::change(|list| {
-                if unsafe { login_console() } != uid || files::key()?.public != key.public {
+                if unsafe { login_person() } != uid || files::key()?.public != key.public {
                     return Err("This session has ended".into());
                 }
                 join::add(list, joined, &uid.to_string())

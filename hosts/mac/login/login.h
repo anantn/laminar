@@ -11,6 +11,7 @@ void login_pixels(void *picture, const uint8_t *bgra, int32_t stride, int32_t w,
 // Swift. All strings and buffers are borrowed for the call.
 void login_note(const char *message);
 int64_t login_console(void);
+int64_t login_person(void);
 uint32_t login_session(void);
 int32_t login_version(const char *app, bool verify);
 void login_page(const char *head, const char *note, const char *from, const char *no, const char *yes, bool digits);

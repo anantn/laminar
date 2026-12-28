@@ -28,6 +28,17 @@ func console() -> Int64 {
     }
 }
 
+// Who is signed in on the screen, or -1. The administrator's question starts the
+// window outside every session, where CGSession has no answer.
+@_cdecl("login_person")
+func person() -> Int64 {
+    autoreleasepool {
+        var uid: uid_t = 0
+        let name = SCDynamicStoreCopyConsoleUser(nil, &uid, nil) as String?
+        return name == nil || name == "loginwindow" || uid == 0 ? -1 : Int64(uid)
+    }
+}
+
 @_cdecl("login_session")
 func loginSession() -> UInt32 {
     var id: SecuritySessionId = 0

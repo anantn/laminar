@@ -15,7 +15,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-pub const VERSION: i32 = 1;
+pub const VERSION: i32 = 2;
 const DEVICES: &str = "devices.json";
 const FOLDER: &str = "/Library/Application Support/Laminar/Login";
 const AGENTS: &str = "/Library/LaunchAgents";

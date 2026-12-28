@@ -5,15 +5,35 @@ import AppKit
 private final class JoinWindow: NSWindow {
     let from = NSTextField(labelWithString: "")
     let detail = NSTextField(wrappingLabelWithString: "")
+    let no = NSButton()
+    var asks = false
 
+    // Whoever controls this Mac with Laminar can still decline. Only the wish counts:
+    // the event itself could carry any character, whatever its key is.
+    private func declines(_ event: NSEvent) -> Bool {
+        func hits(_ button: NSButton?) -> Bool {
+            guard let button, !button.isHidden else { return false }
+            return button.convert(button.bounds, to: nil).contains(event.locationInWindow)
+        }
+        if event.type == .keyDown && event.keyCode == 53 || event.type == .leftMouseDown && hits(no) {
+            no.performClick(nil)
+        } else if event.type == .leftMouseDown && hits(standardWindowButton(.closeButton)) {
+            performClose(nil)
+        } else {
+            return false
+        }
+        return true
+    }
+
+    // No event of a program goes on while the digits are asked for.
     private func ignore(_ event: NSEvent) -> Bool {
         switch event.type {
         case .keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
              .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp,
              .otherMouseDragged, .mouseMoved, .mouseEntered, .mouseExited, .scrollWheel:
-            guard let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUnixProcessID) != 0 else { return false }
+            guard asks, let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUnixProcessID) != 0 else { return false }
             // Not over the address, and not for a program that only moves the mouse.
-            if !from.isHidden, [.keyDown, .leftMouseDown].contains(event.type) {
+            if !declines(event), !from.isHidden, [.keyDown, .leftMouseDown].contains(event.type) {
                 detail.stringValue = "Type the code on this Mac’s keyboard."
             }
             return true
@@ -40,7 +60,7 @@ private final class Window: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     var detail: NSTextField { panel.detail }
     var from: NSTextField { panel.from }
     let digits = NSTextField()
-    let no = NSButton()
+    var no: NSButton { panel.no }
     let yes = NSButton()
     private var finished = false
     private var status: Int32 = 0
@@ -96,6 +116,7 @@ private final class Window: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         detail.isHidden = note.isEmpty
         from.stringValue = source
         from.isHidden = source.isEmpty
+        panel.asks = asks
         digits.stringValue = ""
         digits.isHidden = !asks
         digits.isEnabled = asks
