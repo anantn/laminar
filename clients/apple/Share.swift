@@ -35,15 +35,15 @@ struct BrowserPage: Codable, Equatable {
   var url, why, link: String
 
   var note: String {
-    if !url.isEmpty { return T("Only your own Tailscale account can open it.") }
+    if !url.isEmpty { return T("Only the Tailscale account that owns this computer can open this page.") }
     return switch why {
     case "": ""
-    case "missing": T("This needs Tailscale, which isn’t installed on this Mac.")
-    case "tailscale": T("This needs Tailscale, running and signed in on this Mac.")
+    case "missing": T("Laminar can’t find Tailscale on this Mac. Install it first.")
+    case "tailscale": T("Tailscale must be running and signed in, and sharing over Tailscale must be on.")
     case "https": T("Turn on HTTPS certificates in Tailscale’s settings first.")
-    case "account": T("This Mac is in Tailscale with a tag, so there is no account to let in.")
-    case "port": T("Another program on this Mac uses port \(port).")
-    default: T("Tailscale didn’t open the page. Laminar keeps trying.")
+    case "account": T("Laminar can’t tell which Tailscale account owns this Mac.")
+    case "port": T("Port \(port) isn’t available on this Mac. Another app may be using it.")
+    default: T("Couldn’t open the web page over Tailscale. Laminar will keep trying.")
     }
   }
 }
@@ -604,7 +604,7 @@ struct LoginFiles: Sendable {
     (settingUp, fresh) = (nil, false)
     guide.end()
     let removed = LaunchAgent(files: files).remove()
-    if !removed { error = T("Sharing may start again by itself: macOS didn’t remove its login item.") }
+    if !removed { error = T("Couldn’t remove Laminar’s login item. Sharing may start again automatically.") }
     send(["cmd": "stop"])
     hangup()
     look()
@@ -626,7 +626,7 @@ struct LoginFiles: Sendable {
       }
     }
     if let viewer = status.viewer { return T("Sharing with \(viewer)") }
-    return unreachable != nil ? T("Not reachable yet") : missing.contains { !$0.optional } ? T("Needs attention") : T("Sharing")
+    return unreachable != nil ? T("Unreachable") : missing.contains { !$0.optional } ? T("Needs attention") : T("Sharing")
   }
   /// The permissions still to be given. They are on top of the page until they are.
   var missing: [ShareStep] { shown?.steps.filter { !$0.done && (!$0.optional || $0.id == "control") } ?? [] }
@@ -634,10 +634,10 @@ struct LoginFiles: Sendable {
   var unreachable: String? {
     guard let status, status.viewer == nil, status.addresses.isEmpty else { return nil }
     return switch status.waiting {
-    case "tailscale": T("No device can connect yet: Tailscale isn’t running. Start it, or share on local networks below.")
+    case "tailscale": T("No device can connect yet. Start Tailscale, or share on local networks below.")
     case "network", "public": T("No device can connect yet: this Mac isn’t on a network.")
-    case "address": kept.map { T("No device can connect: this Mac no longer has the address \($0), and Tailscale isn’t running. Start it, or share on local networks below.") }
-      ?? T("No device can connect: this Mac no longer has the address it was set to, and Tailscale isn’t running. Start it, or share on local networks below.")
+    case "address": kept.map { T("This Mac no longer has the address \($0). Start Tailscale, or share on local networks below.") }
+      ?? T("This Mac’s saved address is no longer available. Start Tailscale, or share on local networks below.")
     case "local": T("Only this Mac can connect.")
     default: nil
     }
@@ -645,26 +645,26 @@ struct LoginFiles: Sendable {
   /// What was set but isn’t used, though viewers can reach this Mac.
   var note: String? {
     guard let status, status.viewer == nil, !status.addresses.isEmpty, status.waiting == "address" else { return nil }
-    return kept.map { T("This Mac no longer has the address \($0). Devices that saved it need one shown below.") }
-      ?? T("This Mac no longer has the address it was set to. Devices that saved it need one shown below.")
+    return kept.map { T("This Mac no longer has the address \($0). If a device can’t connect, use an address below.") }
+      ?? T("This Mac’s saved address is no longer available. If a device can’t connect, use an address below.")
   }
   private var kept: String? { settings.bind.hasPrefix("auto:") ? nil : String(settings.bind.prefix { $0 != ":" }) }
   /// The line under the switch.
   var line: String {
     guard let status else {
       guard installed else {
-        return needed.isEmpty ? T("See and use this Mac from your other devices.") : T("macOS has to allow this first.")
+        return needed.isEmpty ? T("See and use this Mac from your other devices.") : T("Give Laminar permission in macOS first.")
       }
       return switch quiet {
       case .starting: T("Starting…")
-      case .trying: T("Not running yet. macOS keeps trying.")
-      case .stopped: T("Stopped from the menu bar until you log in again. To start it now, turn this off and on.")
+      case .trying: T("Not running yet. macOS will keep trying.")
+      case .stopped: T("Sharing is stopped until you sign in again. Turn it off and back on to start it now.")
       }
     }
     if let viewer = status.viewer { return status.stats.isEmpty ? viewer : "\(viewer) · \(status.stats)" }
     if let unreachable { return unreachable }
     if let first = missing.first {
-      return first.id == "control" ? T("Your devices can see this Mac, but not use it yet.") : T("Your devices can’t see this Mac’s screen yet.")
+      return first.id == "control" ? T("Your devices can see this Mac’s screen but can’t fully control it yet.") : T("Your devices can’t see this Mac’s screen yet.")
     }
     return note ?? T("No device connected")
   }
@@ -761,8 +761,8 @@ struct SharePage: View {
       }
     } message: { device in
       let added = device.added ?? []
-      Text(added.isEmpty ? T("It’ll have to pair again to connect.")
-        : T("\(device.name) let in \(added.formatted(.list(type: .and))). Remove all removes them too."))
+      Text(added.isEmpty ? T("This device will have to pair again to connect.")
+        : T("Remove all also removes devices paired using \(device.name): \(added.formatted(.list(type: .and)))."))
     }
     .alert(login.devices == nil ? T("Can’t read the list of allowed devices") : T("Still allowed to sign in to this Mac"),
            isPresented: $login.still) {
@@ -805,7 +805,7 @@ struct SharePage: View {
       Section {
         ready(share.setup?.steps.filter(\.done) ?? [])
       } footer: {
-        Text(T("macOS will ask about your local network. Allow it, so your devices can find this Mac. Nobody gets in until you type their code here."))
+        Text(T("If macOS asks about your local network, choose Allow so your devices can find this Mac. Only devices you pair can connect."))
       }
     }
   }
@@ -862,7 +862,7 @@ struct SharePage: View {
       }
       Toggle(isOn: Binding(get: { status.allow_pairing }) { share.send(["cmd": "allow_pairing", "on": $0]) }) {
         Text(T("Let new devices pair"))
-        if status.allow_pairing { Text(T("A new device needs its code typed here, or a paired phone to let it in.")) }
+        if status.allow_pairing { Text(T("To pair a new device, type its code here or allow it on a paired phone.")) }
       }
       let page = share.settings.page ? status.page : nil
       Toggle(isOn: Binding(get: { share.settings.page }) { share.setPage($0) }) {
@@ -871,10 +871,10 @@ struct SharePage: View {
       }
       if let page {
         if !page.url.isEmpty {
-          LabeledContent(T("Address in a browser")) { Copyable(text: page.url) }
+          LabeledContent(T("Web address")) { Copyable(text: page.url) }
         } else if !page.why.isEmpty, page.link.hasPrefix("https://"),
                   let link = URL(string: page.link), link.host?.isEmpty == false {
-          Button(T("Open Tailscale’s settings")) { NSWorkspace.shared.open(link) }
+          Button(T("Open Tailscale settings")) { NSWorkspace.shared.open(link) }
         }
       }
     }
@@ -899,12 +899,12 @@ struct SharePage: View {
       }
     }
   }
-  private static let lanNote = T("A café’s Wi-Fi too. Others there can see this Mac’s name, but not connect without pairing.")
+  private static let lanNote = T("Includes public Wi-Fi. Others can see this Mac’s name but can’t connect without pairing.")
 
   @ViewBuilder private func devices(_ status: ShareStatus) -> some View {
     Section(T("Paired devices")) {
       if status.devices.isEmpty {
-        Text(T("None yet. Open Laminar on another device and pick this Mac."))
+        Text(T("None yet. Open Laminar on another device and choose this Mac."))
           .foregroundStyle(.secondary)
       }
       ForEach(status.devices) { device in
@@ -966,7 +966,7 @@ struct SharePage: View {
       HStack(spacing: 12) {
         if d.have > 0 && !loading && d.state != "ready" {
           Button(T("Remove")) { share.send(["cmd": "dictation", "action": 3]) }.buttonStyle(.borderless)
-            .foregroundStyle(Color.lostText).help(T("Remove the speech model from this Mac"))
+            .foregroundStyle(Color.lostText).help(T("Delete the speech model from this Mac"))
         }
         Toggle(T("Dictation from other devices"), isOn: Binding(get: { loading || d.state == "ready" }) {
           share.send(["cmd": "dictation", "action": $0 ? 1 : 2])
@@ -977,18 +977,20 @@ struct SharePage: View {
       switch d.state {
       case "downloading":
         VStack(alignment: .leading, spacing: 6) {
-          Text(T("Downloading the speech model: \(ShareDictation.megabytes(d.have)) of \(size)")).monospacedDigit()
+          Text(T("Downloading speech model: \(ShareDictation.megabytes(d.have)) of \(size)")).monospacedDigit()
           ProgressView(value: Double(d.have), total: Double(max(d.total, 1))).progressViewStyle(.linear)
         }
       case "ready":
-        Text(T("Recognized on this Mac, never stored."))
+        Text(T("Your speech is turned into text on this Mac. Laminar never saves recordings."))
       case "failed":
-        Text((d.why.isEmpty ? T("The download stopped.") : said(d.why)) + " " + T("Turn it on to try again.")).foregroundStyle(Color.lostText)
+        Text(d.why.isEmpty
+          ? T("Couldn’t download the speech model.") + " " + T("Turn dictation on to try again.")
+          : said(d.why)).foregroundStyle(Color.lostText)
       default:
         if d.total > 0 && d.have >= d.total {
           Text(T("The speech model is still on this Mac (\(size))."))
         } else {
-          Text(styled(T("Downloads a \(size) speech model from NVIDIA ([license](\(ShareDictation.licence)))")))
+          Text(styled(T("Downloads NVIDIA’s \(size) speech model ([license](\(ShareDictation.licence))).")))
         }
       }
     }
@@ -1007,8 +1009,8 @@ struct SharePage: View {
   }
 
   private func seen(_ device: ShareDevice) -> String {
-    if device.live { return T("Streaming now") }
-    guard let seconds = device.last_seen else { return T("Not yet") }
+    if device.live { return T("Connected") }
+    guard let seconds = device.last_seen else { return T("Not connected yet") }
     return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(.relative(presentation: .named))
   }
 
@@ -1027,7 +1029,7 @@ struct SharePage: View {
       }
     } label: {
       Text(step.id == "control" ? ControlAccess.title : step.title)
-      if step.id == "mic" { Text(T("Lets apps here use another device’s microphone.")) }
+      if step.id == "mic" { Text(T("Lets apps on this Mac use another device’s microphone.")) }
       if step.id == "screen" {
         Text(T("Lets your devices see the screen."))
       }

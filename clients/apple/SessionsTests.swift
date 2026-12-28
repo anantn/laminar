@@ -74,12 +74,12 @@ import Foundation
     let waiting = asking()
     waiting.resume(wasShowing: false)
     precondition(waiting.shownCode == "4827" && waiting.connects == 0 && !waiting.suspended)
-    let late = "Nobody typed the code on the computer in time."
+    let late = "No one typed the code on the computer in time. Try again."
     precondition(waiting.retryPair(late) && !waiting.retryPair(late))
     let expired = asking()
     precondition(expired.retryPair(late) && expired.suspended && expired.code == newCode)
     let refused = asking()
-    precondition(!refused.retryPair("Someone at the computer said no.") && !refused.suspended)
+    precondition(!refused.retryPair("Someone at the computer declined.") && !refused.suspended)
     let accepted = asking()
     var kept: Computer?
     accepted.saveComputer = { kept = $0 }

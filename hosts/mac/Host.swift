@@ -721,7 +721,7 @@ private final class MacIO {
       menu.viewers = PairedDevice.list(session.settings)
       menu.remove = { id, only in
         guard (only ? live_remove_viewer_only(&session.settings, id) : live_remove_viewer(&session.settings, id)) == 1 else {
-          menu.error = T("Couldn’t remove this device.")
+          menu.error = T("Couldn’t remove the device. Try again.")
           return
         }
         session.saveCredentials(update: true)

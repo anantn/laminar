@@ -103,7 +103,7 @@ impl App {
         }
         #[cfg(target_os = "linux")]
         if self.trackpad.is_some() && hud.toast_until > 0. {
-            hud.toast = tr!("Press L5 or R5 for the menu.  Steam + X: keyboard.  With a pointer, the left pad scrolls and L2 right-clicks.").into();
+            hud.toast = tr!("L5 or R5: menu. Steam + X: keyboard. With trackpads, the left one scrolls and L2 right-clicks.").into();
             hud.toast_until = 7.;
         }
         // Something to say about this session (the host's display fallback).
@@ -515,7 +515,7 @@ impl App {
                         Action::Command(key) => clicked = Some(key),
                         Action::Shortcut(keys) => {
                             if !viewer.combo(&keys) {
-                                hud.say(tr!("{name} can’t take these keys", name = self.v1_host));
+                                hud.say(tr!("Couldn’t send those keys to {name}.", name = self.v1_host));
                             }
                             input.dirty = true;
                             continue;
@@ -621,7 +621,7 @@ impl App {
                             }
                             self.show_mic(&mut hud, true, used);
                             if hud.mic_waits {
-                                toast = Some((now, tr!("Your microphone opens only while an app on {name} listens", name = self.v1_host)));
+                                toast = Some((now, tr!("Your microphone is shared only while an app on {name} uses it.", name = self.v1_host)));
                             }
                             continue;
                         }
@@ -636,7 +636,7 @@ impl App {
                         Key::D if hud.dictating.is_some() => {
                             // Spoken words need a focused field on an unlocked host.
                             if s.locked != 0 || s.controlling == 0 {
-                                toast = Some((now, tr!("{name} can’t take typing right now", name = self.v1_host)));
+                                toast = Some((now, tr!("Can’t dictate to {name} right now.", name = self.v1_host)));
                             } else if let Err(e) = self.listen(true) {
                                 toast = Some((now, tr!("Microphone unavailable: {why}", why = e)));
                             } else {
@@ -673,7 +673,7 @@ impl App {
                         }
                         // Dictate is always in the menu; a computer without it says so.
                         Key::D => {
-                            toast = Some((now, tr!("{name} has no dictation", name = self.v1_host)));
+                            toast = Some((now, tr!("Dictation isn’t available on {name}.", name = self.v1_host)));
                             continue;
                         }
                         _ => continue,
@@ -724,9 +724,9 @@ impl App {
                     let (files, clicked) = std::mem::take(&mut self.dropped);
                     let why = match (input.relative, clicked) {
                         (true, _) => tr!("Release the mouse to drop files").into(),
-                        (_, false) => tr!("Drop files on the picture").into(),
+                        (_, false) => tr!("Drop files on the computer’s screen").into(),
                         _ if viewer.dropped(files) => String::new(),
-                        _ => tr!("{name} can’t take files right now", name = self.v1_host),
+                        _ => tr!("Can’t send files to {name} right now", name = self.v1_host),
                     };
                     if !why.is_empty() {
                         toast = Some((now, why));
@@ -756,7 +756,7 @@ impl App {
                         let mut first = false;
                         let _ = super::shell::change(|set| first = !std::mem::replace(&mut set.alt_tab_explained, true));
                         if first {
-                            hud.say(tr!("Alt+Tab goes to {name}. Press Ctrl twice first to switch apps on this computer.", name = self.v1_host));
+                            hud.say(tr!("Alt+Tab goes to {name}. Press Ctrl twice first to switch apps on this device.", name = self.v1_host));
                             input.dirty = true;
                         }
                     }
@@ -840,7 +840,7 @@ impl App {
                 self.show_mic(&mut hud, viewer.microphone(), used);
                 input.dirty = true;
                 if hud.mic == Some(true) && !std::mem::replace(&mut explained, true) {
-                    toast = Some((now, tr!("An app on {name} is using your microphone", name = self.v1_host)));
+                    toast = Some((now, tr!("{name} is using your microphone.", name = self.v1_host)));
                 }
             }
             if let Some(m) = &mut self.mic {

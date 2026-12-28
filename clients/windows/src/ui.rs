@@ -38,15 +38,15 @@ impl State {
     pub fn word(self) -> &'static str {
         match self {
             State::Ready => tr!("Ready"),
-            State::Connecting => tr!("Connecting"),
-            State::Streaming => tr!("Streaming"),
+            State::Connecting => tr!("Connecting…"),
+            State::Streaming => tr!("Connected"),
             State::Adapting => tr!("Adapting"),
-            State::Reconnecting => tr!("Reconnecting"),
+            State::Reconnecting => tr!("Reconnecting…"),
             State::Lost => tr!("Lost"),
             State::Asleep => tr!("Asleep"),
         }
     }
-    /// Only Streaming is written in flow; every other word is haze.
+    /// Only Connected is written in flow; every other word is haze.
     pub fn word_color(self) -> Color {
         if self == State::Streaming { FLOW } else { HAZE }
     }

@@ -579,7 +579,7 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
     if handle != session {
       session = handle
       stale = wanted
-      if wanted { tell(.off, T("Dictation stopped: the connection dropped")) }
+      if wanted { tell(.off, T("Dictation stopped: the connection ended")) }
       saying = false
     }
     stale = stale && wanted
@@ -613,7 +613,7 @@ final class ClientAudio: NSObject, ObservableObject, @unchecked Sendable {
     if heard { return }
     // It ended there. A new session may even have the address of the last one.
     var text = [CChar](repeating: 0, count: 1024)
-    let why = live_heard(handle, &text) == Heard.off.rawValue ? String(cString: text) : T("Dictation stopped: the connection dropped")
+    let why = live_heard(handle, &text) == Heard.off.rawValue ? String(cString: text) : T("Dictation stopped: the connection ended")
     (saying, stale) = (false, true)
     tell(.off, why)
   }
@@ -785,7 +785,7 @@ struct AudioControls: View {
 
   var body: some View {
     let on = audio.live
-    Label(T("Mic"), systemImage: audio.icon)
+    Label(T("Microphone"), systemImage: audio.icon)
       #if os(iOS)
       .labelStyle(.iconOnly).font(compact == nil ? nil : .system(size: 17, weight: .semibold))
       .frame(width: compact ?? 44, height: compact ?? 44)
@@ -798,7 +798,7 @@ struct AudioControls: View {
         .exclusively(before: TapGesture().onEnded(audio.switchMic)))
       .onChange(of: talking) { hold(talking) }.onDisappear { hold(false) }
       .accessibilityAddTraits(.isButton).accessibilityAction { audio.switchMic() }
-      .accessibilityValue(on ? T("On") : audio.waiting ? T("Waiting for an app") : T("Off")).help(audio.micReady ? T("Toggle microphone or hold to talk") : T("This computer has no Laminar microphone"))
+      .accessibilityValue(on ? T("On") : audio.waiting ? T("Waiting for an app") : T("Off")).help(audio.micReady ? T("Turn the microphone on or off, or hold to talk") : T("Virtual microphone isn’t set up on the computer"))
   }
   private func hold(_ value: Bool) {
     guard audio.talk != value, audio.micReady || !value else { return }

@@ -366,10 +366,10 @@ fun PullSigns(full: Size, y: Float) {
 @Composable
 fun LessonCard(lesson: Lesson, modifier: Modifier) {
     val (title, text) = when (lesson.step) {
-        1 -> T("Pull in from either side") to T("Slide a thumb in from the left or right edge, then let go.")
-        2 -> T("Tap a spot") to if (lesson.out) T("Laminar has the rest. Tap the middle or outside to close.") else T("Pull in again and let go, then tap one.")
-        3 -> T("Or do it in one go") to T("Pull in, keep sliding to a spot and let go there.")
-        else -> T("That’s the menu") to T("To see these steps again, open Laminar, then Edit menu.")
+        1 -> T("Open the quick menu") to T("Slide in from the left or right edge, then let go.")
+        2 -> T("Tap a spot") to if (lesson.out) T("Tap Laminar for more controls. Tap the center or outside to close.") else T("Slide in again and let go, then tap a spot.")
+        3 -> T("Or do it in one motion") to T("Slide in, keep sliding to a spot, and let go.")
+        else -> T("That’s the quick menu") to T("To see these steps again, tap Laminar, then Edit quick menu.")
     }
     Column(modifier.widthIn(max = 316.dp).fillMaxWidth().glass(RoundedCornerShape(24.dp), fill = 0.88f).padding(start = 16.dp, top = 13.dp, end = 8.dp, bottom = 4.dp), Arrangement.spacedBy(4.dp)) {
         Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)

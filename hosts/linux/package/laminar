@@ -5,25 +5,25 @@ here=${LAMINAR_LIB:-/usr/lib/laminar}
 if [ -r ~/.config/laminar.conf ]; then set -a; . ~/.config/laminar.conf; set +a; fi
 usage() {
   cat <<'T'
-Laminar shares this computer's screen with your own devices.
+Laminar shares this computer's screen with your devices.
 
-  laminar                 turn sharing on and let a device in
-  laminar --pair 1234     let in the device that shows these digits, also over SSH
-  laminar ask             ask the Wayland desktop again, then turn sharing on
+  laminar                 turn sharing on and pair a device
+  laminar --pair 1234     pair the device showing this code (works over SSH)
+  laminar ask             ask Wayland for permission again, then turn sharing on
   laminar --dictation     show whether dictation is on
-                          add on or off to change it, or remove to delete the model
+                          add on or off to change it, or remove to delete the speech model
   laminar off             turn sharing off
-  laminar status          what it is doing
-  laminar viewers         the devices that were let in
-  laminar remove ID       forget one of them
+  laminar status          show sharing status
+  laminar viewers         list paired devices
+  laminar remove ID       remove a paired device
   laminar share [OPTIONS] share from this terminal until you close it
   laminar share --page PORT  also share in a browser over Tailscale
 
-Settings go in ~/.config/laminar.conf, one a line, such as LAMINAR_NO_HARDWARE=1.
+Settings go in ~/.config/laminar.conf, one per line, such as LAMINAR_NO_HARDWARE=1.
 T
   [ ! -s "$here/version" ] || cat <<'T'
-"laminar" and "laminar status" also ask GitHub whether a newer version is out.
-LAMINAR_NO_UPDATE_CHECK=1 turns that off.
+"laminar" and "laminar status" also check GitHub for updates.
+Set LAMINAR_NO_UPDATE_CHECK=1 to turn this off.
 T
 }
 # Only a package from our releases has the file `version`, and only when somebody runs a command here to read
@@ -33,7 +33,7 @@ newer() {
   new=$(curl -fsLm 4 -A Laminar https://github.com/anantn/laminar/releases/latest/download/appcast.xml 2>/dev/null |
     sed -n 's/.*<sparkle:shortVersionString>\([0-9.]*\)<.*/\1/p' | head -n 1)
   [ -n "$new" ] && [ "$new" != "$have" ] && [ "$(printf '%s\n' "$have" "$new" | sort -V | tail -n 1)" = "$new" ] || return 0
-  echo "Laminar $new is out, this is $have: https://github.com/anantn/laminar/releases/latest"
+  echo "Laminar $new is available (you have $have): https://github.com/anantn/laminar/releases/latest"
 }
 # Tailscale's address if it runs here. After a start it can take a while, and a pairing belongs to an address.
 address() {
@@ -49,7 +49,7 @@ share() {
   ip=$(address "$wait")
   if [ -n "$WAYLAND_DISPLAY" ]; then exec "$here/laminar-wayland" $ip --lan "$@"; fi
   if [ -n "$DISPLAY" ]; then exec "$here/laminar-host" "$DISPLAY" $ip --lan "$@"; fi
-  echo "There is no desktop here. Run this in a terminal on the desktop you want to share." >&2
+  echo "No desktop found. Run this command in a terminal on the desktop you want to share." >&2
   exit 1
 }
 on() {
@@ -68,11 +68,11 @@ ready() {
     case $said in
       *"Sharing "*"listening on"*) return 0 ;;
       *"Can't listen on"*) return 1 ;;
-      *"Waiting for a yes"*) [ $most = 40 ] && most=300 && echo "Your desktop asks whether to share the screen. Please say yes there." ;;
+      *"Waiting for a yes"*) [ $most = 40 ] && most=300 && echo "Your desktop is asking for permission to share the screen. Allow it in the prompt." ;;
     esac
     n=$((n + 1))
-    [ $n -lt $most ] || { echo "It is still starting. \"laminar status\" shows what it waits for."; exit 1; }
-    [ $n = 5 ] && [ $most = 40 ] && echo "Still starting..."
+    [ $n -lt $most ] || { echo "Laminar is still starting. Run \"laminar status\" to see what it's waiting for."; exit 1; }
+    [ $n = 5 ] && [ $most = 40 ] && echo "Starting Laminar..."
     sleep 1
   done
   return 1
@@ -80,36 +80,36 @@ ready() {
 case ${1:-} in
   ""|ask)
     if [ "$#" = 0 ] && [ -t 0 ] && [ -t 1 ] && ! systemctl --user is-enabled --quiet laminar.service; then
-      echo "To open another computer, run laminar-viewer."
+      echo "To connect to another computer, run laminar-viewer."
       printf "Share this computer's screen with your own devices, now and after every sign-in? [Y/n] "
       read -r answer || exit 0
       case $answer in ""|[Yy]|[Yy][Ee][Ss]) ;; *) exit 0 ;; esac
     fi
     if [ "$1" = ask ]; then
-      [ -n "$WAYLAND_DISPLAY" ] || { echo "Run this on the Wayland desktop you want to share." >&2; exit 1; }
+      [ -n "$WAYLAND_DISPLAY" ] || { echo "No Wayland desktop found. Run this command on the Wayland desktop you want to share." >&2; exit 1; }
       "$here/laminar-wayland" --ask || exit
     fi
     on || exit
-    ready || { echo "Sharing didn't start:"; journalctl --user -u laminar.service -n 8 -o cat | grep -v '^laminar.service: \|^Started \|^Scheduled '
-      echo "Settings go in ~/.config/laminar.conf, one a line. After a change run laminar again."; exit 1; }
-    echo "This computer is shared, also after the next sign-in. On your other device open Laminar"
-    echo "and add this computer, by one of these addresses:"
+    ready || { echo "Couldn't start sharing:"; journalctl --user -u laminar.service -n 8 -o cat | grep -v '^laminar.service: \|^Started \|^Scheduled '
+      echo "Settings go in ~/.config/laminar.conf, one per line. After making changes, run laminar again."; exit 1; }
+    echo "Sharing is on and starts again each time you sign in."
+    echo "Open Laminar on another device and add this computer using one of these addresses:"
     # As --lan has it: only Ethernet and Wi-Fi of the computer itself, home addresses, no bridges and no container's network.
     all=$({ address; ip -4 -o address show scope global up | while read -r _ name _ ip _; do
       [ -e "/sys/class/net/$name/device" ] && [ ! -e "/sys/class/net/$name/bridge" ] || continue
       case $ip in (10.* | 192.168.* | 172.1[6-9].* | 172.2?.* | 172.3[01].*) echo "${ip%/*}" ;; esac; done; } | sed '/^$/d; s/^/  /' | sort -u)
-    echo "${all:-  (none found. Put one into ~/.config/laminar.conf, such as LAMINAR_ADDRESS=192.168.1.20, and run laminar again)}"
+    echo "${all:-  (None found. Add an address to ~/.config/laminar.conf, such as LAMINAR_ADDRESS=192.168.1.20, and run laminar again.)}"
     # Omarchy's firewall is on from the start and lets nothing in.
-    ! systemctl is-active --quiet ufw || echo "The firewall ufw is on. If your device can't connect: sudo ufw allow 8789/tcp"
-    while printf "Then type the four digits it shows here (or press Return to finish): " && read -r code && [ -n "$code" ]; do
-      if "$here/laminar-host" --pair "$code"; then echo "It's in."; break; fi
+    ! systemctl is-active --quiet ufw || echo "The ufw firewall is on. If your device can't connect, run: sudo ufw allow 8789/tcp"
+    while printf "Type the 4-digit code shown on that device (or press Return to finish): " && read -r code && [ -n "$code" ]; do
+      if "$here/laminar-host" --pair "$code"; then echo "Device paired."; break; fi
     done
     newer ;;
   on) on ;;
   off) systemctl --user disable --now laminar.service ;;
   status) systemctl --user --no-pager status laminar.service; said=$?
     case $(readlink "/proc/$(systemctl --user show -p MainPID --value laminar.service)/exe") in
-      *" (deleted)") echo "It still runs the version from before the update. Run laminar to change now; it ends a session." ;;
+      *" (deleted)") echo "Laminar is still running the previous version. Run laminar to restart with the new version. This will end any active session." ;;
     esac
     newer; exit $said ;;
   viewers) wait=0 share --list-viewers ;;

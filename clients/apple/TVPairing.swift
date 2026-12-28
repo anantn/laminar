@@ -61,8 +61,8 @@ struct TVAsk: View {
       VStack(alignment: .leading, spacing: 34) {
         Text(connected ? T("Connected to \(name)") : T("Pair with \(name)")).font(.system(size: 57, weight: .bold)).lineLimit(2)
         if asking.problem.isEmpty {
-          Text(asking.code.isEmpty ? T("Reaching \(name)…")
-            : asking.wrong ? T("That code didn’t match. Type this new one.")
+          Text(asking.code.isEmpty ? T("Connecting to \(name)…")
+            : asking.wrong ? T("That code didn’t match. Type this new code.")
             : T("Type this code in Laminar on \(name)."))
             .font(.system(size: 31)).foregroundStyle(asking.wrong ? Color.coral : Color.haze)
             .fixedSize(horizontal: false, vertical: true)
@@ -98,7 +98,7 @@ struct TVAsk: View {
       if asking.qr.side > 0 && asking.problem.isEmpty {
         VStack(spacing: 30) {
           QRCode(squares: asking.qr, size: 460)
-          Text(asking.phone.isEmpty ? T("Or scan this in Laminar on a phone that’s already paired.")
+          Text(asking.phone.isEmpty ? T("Or scan this QR code in Laminar on a phone that’s already paired with the computer.")
             : T("Tap Allow on \(asking.phone)."))
             .font(.system(size: 27)).foregroundStyle(Color.haze).multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
@@ -148,8 +148,8 @@ struct TVScan: View {
         } else {
           Text(T("Pair with your phone")).font(.system(size: 57, weight: .bold))
           if asking.problem.isEmpty {
-            step(1, T("Open Laminar on a phone that’s already paired."))
-            step(2, T("Tap Scan a new device’s code and point it here."))
+            step(1, T("Open Laminar on a phone that’s already paired with your computers."))
+            step(2, T("Tap Scan a new device’s code and point your phone at the QR code."))
             step(3, asking.phone.isEmpty ? T("Tap Allow.") : T("Now tap Allow on \(asking.phone)."))
             Group { if let until = asking.until { TimeLeft(until: until) } else { Text(" ") } }
               .font(.system(size: 25)).foregroundStyle(Color.haze)
@@ -184,7 +184,7 @@ struct TVPhone: View {
   @StateObject private var invite = Inviting()
   private var asking: TVAsking {
     TVAsking(until: invite.until,
-             problem: invite.failed ? T("This TV isn’t on a network.")
+             problem: invite.failed ? T("Couldn’t start pairing. Check the TV’s network and try again.")
                : invite.over ? T("Code expired") : "",
              qr: invite.squares, phone: invite.phone)
   }
@@ -296,14 +296,14 @@ struct TVPairingPreview: View {
   }
   private var start: TVAsking {
     guard mode == "ask-failed" else { return fresh }
-    return TVAsking(problem: T("The codes didn’t match. If they were typed right, something on this network may be in between."))
+    return TVAsking(problem: T("The codes didn’t match. If you typed them correctly, someone may be intercepting the connection."))
   }
   var body: some View {
     let asking = shown ?? start
     Group {
       if mode.hasPrefix("scan") {
         TVScan(asking: asking, added: mode != "scan-done" ? nil : Admitted(by: "Sam’s Duo", names: ["Workshop", "Office PC"],
-                 failed: [.init(name: "Living room", why: T("Not reachable now."))]),
+                 failed: [.init(name: "Living room", why: T("Can’t reach this computer."))]),
                again: { shown = fresh }, close: close)
       } else {
         TVAsk(name: "Workshop", asking: asking, again: { shown = fresh }, close: close, ssh: mode == "ask-ssh")

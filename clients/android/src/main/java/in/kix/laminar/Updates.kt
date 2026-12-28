@@ -65,11 +65,11 @@ object Updates {
             {}, { TextButton({ answer(true) }) { Text(T("Check automatically")) } },
             dismissButton = { TextButton({ answer(false) }) { Text(T("Don’t check")) } },
             title = { Text(T("Check for updates automatically?")) },
-            text = { Text(T("Once a day Laminar asks GitHub whether a new version is out. You can change this in Settings.")) },
+            text = { Text(T("Laminar can check GitHub for updates once a day. You can change this in Settings.")) },
         )
         val next by produceState<String?>(null, may) { value = if (may == true) look(context) else null }
         next?.let {
-            Row({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLACE))) }, F("Laminar {version} is out", it), T("Tap to download it")) {}
+            Row({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLACE))) }, F("Laminar {version} is available", it), T("Tap to open the download page")) {}
         }
     }
 }

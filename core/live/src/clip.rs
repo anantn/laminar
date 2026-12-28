@@ -228,7 +228,7 @@ impl Progress {
         };
         // Below 2 Mb/s: a slow link, where files wait for the picture (pipe.rs).
         let slow = self.here && self.ms > 3000 && self.done / 250 < self.ms;
-        let why = if slow { ", the picture goes first" } else { "" };
+        let why = if slow { ", slower to keep the video smooth" } else { "" };
         format!("Copying {way} {host}: {}%{left}{why}", (share * 100.) as u32)
     }
 }
@@ -682,7 +682,7 @@ impl Clip {
     }
     /// The files the person saw offered, unless others were copied since.
     pub fn chosen(&self, id: u32) -> Result<Theirs> {
-        self.waiting().filter(|t| t.id == id).context("They are no longer on the computer’s clipboard")
+        self.waiting().filter(|t| t.id == id).context("Those files are no longer on the computer’s clipboard")
     }
     /// The image of an offer, as PNG. Waits for it, so not on a session's thread.
     pub fn image(&self, theirs: &Theirs) -> Result<Vec<u8>> {

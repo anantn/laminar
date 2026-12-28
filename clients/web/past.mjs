@@ -160,7 +160,7 @@ try {
     await page.mouse.move(box.x + 420, box.y + 110, { steps: 4 });
     await shot('pick');
     await page.mouse.up();
-    await page.getByText('Show all of it').waitFor();
+    await page.getByText('Reset zoom').waitFor();
     await pause(300);
     await page.mouse.move(box.x + box.width - 60, box.y + 100);
     await pause(300);
@@ -169,7 +169,7 @@ try {
     await pause(300);
     results['after a scroll'] = await page.locator('.top').innerText();
     await page.mouse.dblclick(box.x + 200, box.y + 100);
-    await page.getByText('Show all of it').waitFor({ state: 'detached' });
+    await page.getByText('Reset zoom').waitFor({ state: 'detached' });
     check('a double click shows all of it', true);
     await page.setViewportSize({ width: 390, height: 844 });
     await pause(500);
@@ -178,7 +178,7 @@ try {
     await page.locator('.lanes').scrollIntoViewIfNeeded();
     const cdp = await page.context().newCDPSession(page), lanes = await page.locator('.lanes').boundingBox();
     const touch = (type, ...xs) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: xs.map((x, id) => ({ x: lanes.x + x, y: lanes.y + 60, id })) });
-    const values = page.locator('.values'), whole = () => page.getByText('Show all of it').count().then((n) => !n);
+    const values = page.locator('.values'), whole = () => page.getByText('Reset zoom').count().then((n) => !n);
     await touch('touchStart', 100);
     await pause(350);
     check('a hold shows the values', await values.isVisible());

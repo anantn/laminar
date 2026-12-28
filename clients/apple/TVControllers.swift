@@ -136,7 +136,7 @@ import SwiftUI
     saved = CACurrentMediaTime()
     guard !rows.isEmpty else { return }
     let text = rows.map { r in
-      ([r.name + " · " + r.kind + " · \(r.rate) changes/s", r.axes] + r.extras // English
+      ([r.name + " · " + r.kind + " · \(r.rate) updates/s", r.axes] + r.extras // English
         + ["Pressed so far: " + r.seen.sorted().joined(separator: ", ")]).joined(separator: "\n") // English
     }.joined(separator: "\n\n")
     try? FileManager.default.createDirectory(at: viewerDirectory, withIntermediateDirectories: true)
@@ -163,7 +163,7 @@ struct TVControllers: View {
     case .connecting:
       Text(T("Found a Steam Controller. Connecting…"))
     case .unreadable:
-      Text(T("The Steam Controller is connected, but Laminar can’t read it. Only some of its buttons work for now."))
+      Text(T("The Steam Controller is connected, but only some of its buttons may work."))
         .foregroundStyle(Color.coral)
     }
   }
@@ -174,7 +174,7 @@ struct TVControllers: View {
         Text(row.name).font(.system(size: 34, weight: .semibold))
         Text(row.kind).font(.system(size: 25)).foregroundStyle(Color.haze)
         Spacer()
-        Text(T("\(row.rate) changes/s")).font(.system(size: 25, design: .monospaced)).foregroundStyle(Color.haze)
+        Text(T("\(row.rate) updates/s")).font(.system(size: 25, design: .monospaced)).foregroundStyle(Color.haze)
       }
       Text(row.held.isEmpty ? T("Press a button") : row.held).font(.system(size: 31, weight: .medium))
         .foregroundStyle(row.held.isEmpty ? Color.haze : Color.flow).lineLimit(1)
@@ -193,14 +193,14 @@ struct TVControllers: View {
       HStack(spacing: 30) {
         Text(T("Controllers")).font(.system(size: 57, weight: .bold))
           .focusable(!probe.canRumble).focusEffectDisabled().focused($focus, equals: .title)
-        Text(T("Back on the remote leaves")).font(.system(size: 27)).foregroundStyle(Color.haze)
+        Text(T("Press Back on the remote to exit")).font(.system(size: 27)).foregroundStyle(Color.haze)
         Spacer()
         if probe.canRumble {
           Button(T("Rumble")) { probe.rumble() }.buttonStyle(TVKeyStyle(width: 260, height: 76))
             .focused($focus, equals: .rumble)
         }
       }.font(.system(size: 29, weight: .medium))
-      Text(T("Test a controller here. Press a button or move a stick, and it shows below."))
+      Text(T("Test a controller here. Press a button or move a stick to see your input below."))
         .font(.system(size: 31)).foregroundStyle(Color.haze)
       if probe.rows.isEmpty && probe.steam != .connecting && probe.steam != .unreadable {
         Text(T("No controller is connected. Pair one in Settings, under Remotes and Devices."))

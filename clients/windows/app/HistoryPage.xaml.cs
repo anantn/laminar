@@ -145,7 +145,7 @@ public sealed partial class HistoryPage : UserControl
         Rows.Items.Clear();
         foreach (var s in sessions) Rows.Items.Add(Row(s));
         None.Visibility = sessions.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        NoneText.Text = F($"Connect to {title} and it shows up here.");
+        NoneText.Text = F($"Connect to {title} to see your sessions here.");
     }
     Grid Row(PastSession s)
     {
@@ -201,7 +201,7 @@ public sealed partial class HistoryPage : UserControl
         await RefreshAsync();
         if (kept == 0) return;
         var stayed = Dialog(N(kept, $"Couldn’t delete that session", $"Couldn’t delete {kept} sessions"),
-            new TextBlock { Text = kept == 1 ? T("It’s still here. Try again later.") : T("They’re still here. Try again later."), TextWrapping = TextWrapping.Wrap }, null);
+            new TextBlock { Text = T("Try again later."), TextWrapping = TextWrapping.Wrap }, null);
         await stayed.ShowAsync();
     }
 
@@ -249,12 +249,12 @@ public sealed partial class HistoryPage : UserControl
             When.Text = F($"{HistoryText.Clock(from, fine)} to {HistoryText.Clock(to, fine)}");
             var time = HistoryText.Length(to - from);
             var ago = (DateTime.Today - HistoryText.Local(s.Start).Date).Days;
-            WhenNote.Text = s.Live ? F($"{time} of the running session") : ago == 0 ? F($"{time} of today’s session")
+            WhenNote.Text = s.Live ? F($"{time} of the current session") : ago == 0 ? F($"{time} of today’s session")
                 : ago == 1 ? F($"{time} of yesterday’s session") : F($"{time} of {day}");
         }
         AllButton.Visibility = view is null ? Visibility.Collapsed : Visibility.Visible;
         KeptNote.Visibility = view is null && s.Kept > s.Start ? Visibility.Visible : Visibility.Collapsed;
-        KeptNote.Text = F($"The start has dropped off. This begins {HistoryText.Day(s.Kept)} at {HistoryText.Clock(s.Kept)}.");
+        KeptNote.Text = F($"Earlier data was deleted to save space. The chart starts {HistoryText.Day(s.Kept)} at {HistoryText.Clock(s.Kept)}.");
         ShowVerdict();
     }
     void ShowVerdict()
@@ -292,8 +292,8 @@ public sealed partial class HistoryPage : UserControl
         var changes = s.About.Changes.Where(c => inside(c.At)).OrderBy(c => c.At).ToArray();
         if (changes.Length > 0)
             NotableRows.Children.Add(Note(HistoryText.Clock(changes[0].At, fine),
-                changes.Length == 1 ? changes[0].Text : changes.Length == 2 ? F($"Codec changed twice. {changes[1].Text}")
-                    : N(changes.Length, $"Codec changed once. {changes[^1].Text}", $"Codec changed {changes.Length} times. {changes[^1].Text}"),
+                changes.Length == 2 ? F($"Video mode changed twice. {changes[1].Text}")
+                    : N(changes.Length, $"Video mode changed once. {changes[^1].Text}", $"Video mode changed {changes.Length} times. {changes[^1].Text}"),
                 () => Look(changes[0].At - 60, changes[^1].At + 60)));
         Notable.Visibility = NotableRows.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -358,12 +358,12 @@ public sealed partial class HistoryPage : UserControl
             return [.. all];
         }
         var (theirs, ours) = sum is { Seconds: [> 0] } ? (load(sum.HostCpu, sum.HostGpu, sum.HostApp), load(sum.Cpu, sum.Gpu, sum.App)) : ([], []);
-        foreach (var (column, name, facts) in new[] { (0, F($"{title}, sending"), (string[][])[.. about.Host, .. theirs]), (1, T("This PC, showing"), [.. about.Viewer, .. ours]) })
+        foreach (var (column, name, facts) in new[] { (0, F($"{title} (sending)"), (string[][])[.. about.Host, .. theirs]), (1, T("This PC (receiving)"), [.. about.Viewer, .. ours]) })
         {
             var side = new StackPanel { Spacing = 4 };
             side.Children.Add(new TextBlock { Text = name });
             var note = (Style)Application.Current.Resources["CardNote"];
-            if (facts.Length == 0) side.Children.Add(new TextBlock { Text = T("Not in this log"), Style = note });
+            if (facts.Length == 0) side.Children.Add(new TextBlock { Text = T("Not recorded for this session"), Style = note });
             foreach (var fact in facts)
             {
                 var row = new Grid { ColumnSpacing = 14 };

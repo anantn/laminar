@@ -220,20 +220,21 @@ extension View {
     let span = part.upperBound - part.lowerBound, time = length(span)
     let date = Date(timeIntervalSince1970: s.start), calendar = Calendar.current
     return (T("\(clock(part.lowerBound, seconds: span < 120)) to \(clock(part.upperBound, seconds: span < 120))"),
-            s.live ? T("\(time) of the running session") : calendar.isDateInToday(date) ? T("\(time) of today’s session")
+            s.live ? T("\(time) of the current session") : calendar.isDateInToday(date) ? T("\(time) of today’s session")
               : calendar.isDateInYesterday(date) ? T("\(time) of yesterday’s session") : T("\(time) of \(day)"))
   }
   static func deleting(_ n: Int) -> String { N(n, "Delete this session?", "Delete all \(n) sessions?") }
   static func dropped(_ s: PastSession) -> String? {
-    s.kept > s.start ? T("The start has dropped off. This begins \(day(s.kept)) at \(clock(s.kept)).") : nil
+    s.kept > s.start ? T("Earlier data was deleted to save space. The chart starts \(day(s.kept)) at \(clock(s.kept)).") : nil
   }
   static func figures(_ v: HistoryVerdict) -> [(String, String)] {
     v.figures.filter { $0.count == 2 }.map { ($0[0], $0[1]) }
   }
   static func codec(_ changes: [PastSession.Change]) -> String {
     let last = changes.last?.text ?? ""
-    return changes.count < 2 ? last : changes.count == 2 ? T("Codec changed twice. \(last)")
-      : N(changes.count, "Codec changed once. \(last)", "Codec changed \(changes.count) times. \(last)")
+    guard !changes.isEmpty else { return "" }
+    return changes.count == 2 ? T("Video mode changed twice. \(last)")
+      : N(changes.count, "Video mode changed once. \(last)", "Video mode changed \(changes.count) times. \(last)")
   }
   /// What each side ran on, with its average load.
   static func sides(_ s: PastSession, _ title: String, _ total: HistoryColumn) -> [(String, [[String]])] {
@@ -245,8 +246,8 @@ extension View {
       if app >= 0 { all.append(["Laminar", T("\(decimals(Double(app), 0))% of one core")]) }
       return all
     }
-    return [(T("\(title), sending"), s.host + load(total.host_cpu, total.host_gpu, total.host_app)),
-            (T("This \(deviceWord), showing"), s.viewer + load(total.cpu, total.gpu, total.app))]
+    return [(T("\(title) (sending)"), s.host + load(total.host_cpu, total.host_gpu, total.host_app)),
+            (T("This \(deviceWord) (receiving)"), s.viewer + load(total.cpu, total.gpu, total.app))]
   }
   static func clock(_ t: Double, seconds: Bool = false) -> String {
     let date = Date(timeIntervalSince1970: t)
@@ -355,7 +356,7 @@ struct HistoryListBody: View {
     .overlay {
       if sessions?.isEmpty == true {
         ContentUnavailableView(T("No sessions yet"), systemImage: "chart.xyaxis.line",
-          description: Text(T("Connect to \(title) and it shows up here.")))
+          description: Text(T("Connect to \(title) to see your sessions here.")))
       }
     }
     .confirmationDialog(HistoryText.deleting(removal?.count ?? 0),
@@ -373,7 +374,7 @@ struct HistoryListBody: View {
     .alert(N(deleteFailed, "Couldn’t delete that session", "Couldn’t delete \(deleteFailed) sessions"),
       isPresented: Binding(get: { deleteFailed > 0 }, set: { if !$0 { deleteFailed = 0 } })) {
       Button(T("OK")) {}
-    } message: { Text(deleteFailed == 1 ? T("It’s still here. Try again later.") : T("They’re still here. Try again later.")) }
+    } message: { Text(T("Try again later.")) }
     .task {
       while !Task.isCancelled {
         let new = await reader.sessions()
@@ -616,7 +617,7 @@ struct HistoryPageBody: View {
       Text(title).font(.title2.weight(.semibold))
       HStack(spacing: 8) {
         Text(line).foregroundStyle(.secondary)
-        if view != nil { Button(T("Show all of it")) { reset() }.buttonStyle(.borderless).tint(.blue) }
+        if view != nil { Button(T("Reset zoom")) { reset() }.buttonStyle(.borderless).tint(.blue) }
       }
       if view == nil, let dropped = HistoryText.dropped(session) { Text(dropped).font(.callout).foregroundStyle(.secondary) }
     }.monospacedDigit()
@@ -669,7 +670,7 @@ struct HistoryPageBody: View {
           }
         }
         .modifier(HistoryPointer(session: session, data: data, shown: shown, hover: $hover, look: look, reset: reset))
-        .accessibilityElement().accessibilityLabel(T("How it went: \((verdict ?? session.verdict).word)"))
+        .accessibilityElement().accessibilityLabel(T("Quality: \((verdict ?? session.verdict).word)"))
       HistoryTimes(shown: shown)
     }
   }
@@ -720,7 +721,7 @@ struct HistoryPageBody: View {
   /// Hardware, codec and average load, both sides.
   @ViewBuilder private var ranOn: some View {
     if !session.viewer.isEmpty || !session.host.isEmpty {
-      DisclosureGroup(T("Computers and codec")) {
+      DisclosureGroup(T("Devices and video")) {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 24, alignment: .topLeading)], alignment: .leading, spacing: 16) {
           ForEach(HistoryText.sides(session, title, total), id: \.0) { side($0.0, $0.1) }
         }.padding(.top, 10)
@@ -730,7 +731,7 @@ struct HistoryPageBody: View {
   private func side(_ name: String, _ facts: [[String]]) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       Text(name).fontWeight(.medium)
-      if facts.isEmpty { Text(T("Not in this log")).foregroundStyle(.secondary) }
+      if facts.isEmpty { Text(T("Not recorded for this session")).foregroundStyle(.secondary) }
       Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 4) {
         ForEach(facts.filter { $0.count == 2 }, id: \.[0]) { f in
           GridRow {
@@ -812,7 +813,7 @@ struct HistoryCard: View {
       } else {
         line(T("Delay"), c.delay > 0 ? T("\(decimals(Double(c.delay), 0)) ms") : "–")
         line(T("Frame rate"), T("\(decimals(Double(c.pictures), 0)) fps"))
-        line(T("Bitrate"), HistoryText.rate(Double(c.kbps)))
+        line(T("Data rate"), HistoryText.rate(Double(c.kbps)))
         line(T("Longest wait"), c.delay > 0 || c.wait > 0 ? T("\(decimals(Double(c.wait), 0)) ms") : "–")
         line(T("Lost"), T("\(decimals(Double(c.loss), 1))%"))
       }
@@ -1049,7 +1050,7 @@ struct HistoryLanes: View {
     return [
       Lane(name: T("Delay"), note: T("0 to \(decimals(Double(delay), 0)) ms"), top: delay) { $0.delay > 0 ? Double($0.delay) : -1 },
       Lane(name: T("Frame rate"), note: T("0 to \(decimals(Double(frames), 0)) fps"), top: frames) { Double($0.pictures) },
-      Lane(name: T("Bitrate"), note: peak > mbps ? T("0 to \(top) Mb/s, peaks cut off") : T("0 to \(top) Mb/s"), top: mbps) { Double($0.kbps) / 1000 },
+      Lane(name: T("Data rate"), note: peak > mbps ? T("0 to \(top) Mb/s, peaks cut off") : T("0 to \(top) Mb/s"), top: mbps) { Double($0.kbps) / 1000 },
     ]
   }
 
@@ -1084,7 +1085,7 @@ struct HistoryLanes: View {
     .modifier(HistoryPointer(session: session, data: data, shown: shown, hover: $hover, pointer: pointer, look: look, reset: reset))
     #endif
     .accessibilityElement()
-    .accessibilityLabel(T("Delay, frame rate and bitrate from \(HistoryText.clock(shown.lowerBound)) to \(HistoryText.clock(shown.upperBound))"))
+    .accessibilityLabel(T("Delay, frame rate, and data rate from \(HistoryText.clock(shown.lowerBound)) to \(HistoryText.clock(shown.upperBound))"))
   }
   private func x(_ t: Double, _ width: CGFloat) -> CGFloat {
     CGFloat((t - shown.lowerBound) / (shown.upperBound - shown.lowerBound)) * width

@@ -19,8 +19,8 @@
 <key>UIFileSharingEnabled</key><true/>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
 <key>UILaunchScreen</key><dict/>
-<key>NSCameraUsageDescription</key><string>Scan the code on a new device to let it use your computers. Pictures are never kept.</string>
-<key>NSMicrophoneUsageDescription</key><string>Send your voice to the paired computer when you turn on the mic, or type what you say when you dictate.</string>
+<key>NSCameraUsageDescription</key><string>Scan a QR code on a new device to pair it with your computers. Laminar never saves camera images.</string>
+<key>NSMicrophoneUsageDescription</key><string>Send your voice to a paired computer when you turn on the microphone, or type what you say when you dictate.</string>
 <key>NSFaceIDUsageDescription</key><string>Make sure it’s you before this device unlocks one of your computers.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Find and connect to computers running Laminar on your local network.</string>
 <key>UISupportedInterfaceOrientations</key><array>

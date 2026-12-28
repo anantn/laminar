@@ -114,7 +114,7 @@ for sdk in "${sdks[@]}"; do
     else
       plutil -replace UIDeviceFamily -json '[3]' "$info"
       plutil -insert GCSupportedGameControllers -json '[{"ProfileName":"ExtendedGamepad"},{"ProfileName":"MicroGamepad"}]' "$info"
-      plutil -insert NSBluetoothAlwaysUsageDescription -string "Read every button, trackpad and motion sensor of a Steam Controller paired with this Apple TV." "$info"
+      plutil -insert NSBluetoothAlwaysUsageDescription -string "Use every button, trackpad, and motion sensor on a Steam Controller paired with this Apple TV." "$info"
     fi
   fi
   if [[ $os == ios ]]; then

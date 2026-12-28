@@ -50,7 +50,7 @@ public partial class App : Application
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine(Say.F($"Couldn’t start Laminar’s sharing: {e.Message}"));
+            Console.Error.WriteLine(Say.F($"Couldn’t pair the device: {e.Message}"));
         }
         Environment.Exit(code);
     }

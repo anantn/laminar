@@ -72,7 +72,7 @@ import SwiftUI
     let this = waits
     audio.dictate(false)
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-      if let self, waiting, waits == this { stop(T("Dictation stopped: Laminar isn’t in front")) }
+      if let self, waiting, waits == this { stop(T("Dictation stopped: Laminar isn’t the active app")) }
     }
   }
   #if UI_TEST || FIXTURE || AUDIO_TEST

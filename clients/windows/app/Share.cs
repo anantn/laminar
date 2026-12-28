@@ -76,15 +76,15 @@ public sealed class BrowserPage
     [JsonPropertyName("why")] public string Why { get; set; } = "";
     [JsonPropertyName("link")] public string Link { get; set; } = "";
 
-    public string Note => Url.Length > 0 ? T("Only your own Tailscale account can open it.") : Why switch
+    public string Note => Url.Length > 0 ? T("Only the Tailscale account that owns this computer can open this page.") : Why switch
     {
         "" => "",
-        "missing" => T("This needs Tailscale, which isn’t installed on this PC."),
-        "tailscale" => T("This needs Tailscale, running and signed in on this PC."),
+        "missing" => T("Laminar can’t find Tailscale on this PC. Install it first."),
+        "tailscale" => T("Tailscale must be running and signed in, and sharing over Tailscale must be on."),
         "https" => T("Turn on HTTPS certificates in Tailscale’s settings first."),
-        "account" => T("This PC is in Tailscale with a tag, so there is no account to let in."),
-        "port" => F($"Another program on this PC uses port {Port}."),
-        _ => T("Tailscale didn’t open the page. Laminar keeps trying."),
+        "account" => T("Laminar can’t tell which Tailscale account owns this PC."),
+        "port" => F($"Port {Port} isn’t available on this PC. Another app may be using it."),
+        _ => T("Couldn’t open the web page over Tailscale. Laminar will keep trying."),
     };
 }
 
@@ -261,7 +261,7 @@ public sealed class Share : IDisposable
     /// names it by its file. It runs the engine's set-up with the same words.
     public static string Setup => Path.Combine(AppContext.BaseDirectory, "Laminar Setup.exe"); // English
     /// Laminar Setup.exe's own failures are negative exit codes; -1 is a No.
-    static string Broken => T("Laminar couldn’t start its set-up. Install Laminar again, then try once more.");
+    static string Broken => T("Laminar couldn’t finish setup. Reinstall Laminar and try again.");
 
     public static ShareSettings? Existing() => new Move(OldFolder, Home, HostTask).Existing();
 
@@ -339,9 +339,9 @@ public sealed class Share : IDisposable
         var left = await Ran("--drivers", Settings.Lan, true);
         if (left < -1) return Broken;
         if (left < 0) return null;
-        if ((left & 2) != 0) return T("Windows didn’t install the drivers. Choose Install when it asks about them.");
+        if ((left & 2) != 0) return T("Couldn’t set up all the drivers. Try again, and choose Install if Windows asks.");
         if (Status is { Viewer: null }) await Restart(Settings);
-        return (left & 4) != 0 ? T("The virtual display and controllers work after this PC restarts.") : null;
+        return (left & 4) != 0 ? T("Restart this PC to finish setting up the virtual display and controllers.") : null;
     }
 
     /// Change where viewers can reach this PC: the engine restarts with it,
@@ -362,7 +362,7 @@ public sealed class Share : IDisposable
     {
         if (!On) { Settings = settings; return; }
         var mine = Busy is null;
-        if (mine) Begin(T("Starting sharing again…"));
+        if (mine) Begin(T("Restarting sharing…"));
         try
         {
             await RestartNow(settings);
@@ -378,7 +378,7 @@ public sealed class Share : IDisposable
         {
             // Or its every-minute try could start the engine as it was. Start registers it again.
             try { HostTask.Remove(); }
-            catch (Exception e) { Error = F($"Couldn’t change this: {e.Message}"); Changed?.Invoke(); return; }
+            catch (Exception e) { Error = F($"Couldn’t apply this change: {e.Message}"); Changed?.Invoke(); return; }
             Send(new { cmd = "stop" });
             for (var i = 0; i < 50 && pipe is not null; i++) await Task.Delay(100);
         }
@@ -404,7 +404,7 @@ public sealed class Share : IDisposable
         off = true;
         // The task first: it would start the engine again.
         try { HostTask.Remove(); Installed = false; }
-        catch (Exception e) { Error = F($"Sharing may start again by itself: {e.Message}"); }
+        catch (Exception e) { Error = F($"Sharing may start again automatically: {e.Message}"); }
         Send(new { cmd = "stop" });
         Status = null;
         Changed?.Invoke();
@@ -434,7 +434,7 @@ public sealed class Share : IDisposable
     }
 
     public string Summary => Status is null ? (!Installed ? T("Not sharing") : longQuiet ? (whyNot is null ? T("Not running yet") : T("Couldn’t start")) : T("Starting…"))
-        : Status.Viewer is { } v ? F($"Sharing with {v}") : Unreachable is not null ? T("Not reachable yet")
+        : Status.Viewer is { } v ? F($"Sharing with {v}") : Unreachable is not null ? T("Unreachable")
         : Missing is not null ? T("Needs attention") : T("Sharing");
 
     /// The first thing sharing can't do without that isn't there. Not said while
@@ -444,11 +444,11 @@ public sealed class Share : IDisposable
     /// Why no viewer can reach this PC, or null when one can.
     public string? Unreachable => Status is not { Viewer: null, Addresses.Count: 0 } ? null : Status.Waiting switch
     {
-        "tailscale" => T("No device can connect yet: Tailscale isn’t running. Start it, or share on local networks below."),
+        "tailscale" => T("No device can connect yet. Start Tailscale, or share on local networks below."),
         "network" => T("No device can connect yet: this PC isn’t on a network."),
-        "public" => T("No device can connect yet: Windows marks this network public. If it’s your home network, mark it private in Windows, or turn on public networks below."),
-        "address" when Kept is null => T("No device can connect: this PC no longer has the address it was set to, and Tailscale isn’t running. Start it, or share on local networks below."),
-        "address" => F($"No device can connect: this PC no longer has the address {Kept}, and Tailscale isn’t running. Start it, or share on local networks below."),
+        "public" => T("No device can connect yet because Windows marks this network as public. If you trust it, mark it as private in Windows, or turn on Share on public networks below."),
+        "address" when Kept is null => T("This PC’s saved address is no longer available. Start Tailscale, or share on local networks below."),
+        "address" => F($"This PC no longer has the address {Kept}. Start Tailscale, or share on local networks below."),
         "local" => T("Only this PC can connect."),
         _ => null,
     };
@@ -456,9 +456,9 @@ public sealed class Share : IDisposable
     /// What was set but isn't used, though viewers can reach this PC.
     public string? Note => Status is not { Viewer: null, Addresses.Count: > 0 } ? null : Status.Waiting switch
     {
-        "public" => T("Not shared on this network: Windows marks it public. If it’s your home network, mark it private in Windows, or turn on public networks below."),
-        "address" when Kept is null => T("This PC no longer has the address it was set to. Devices that saved it need one shown below."),
-        "address" => F($"This PC no longer has the address {Kept}. Devices that saved it need one shown below."),
+        "public" => T("Not shared on this network because Windows marks it as public. If you trust it, mark it as private in Windows, or turn on Share on public networks below."),
+        "address" when Kept is null => T("This PC’s saved address is no longer available. If a device can’t connect, use an address below."),
+        "address" => F($"This PC no longer has the address {Kept}. If a device can’t connect, use an address below."),
         _ => null,
     };
     string? Kept => Settings.Bind.StartsWith("auto:") ? null : Settings.Bind.Split(':')[0];
@@ -466,12 +466,12 @@ public sealed class Share : IDisposable
     /// The line under the page's title.
     public string Line => Status is null
         ? !Installed ? T("See and use this PC from your other devices.")
-            : whyNot is not null && longQuiet ? F($"Couldn’t start: {whyNot}. Windows tries again every minute.")
-            : longQuiet ? T("Not running yet. Windows tries again every minute.") : T("Starting…")
+            : whyNot is not null && longQuiet ? F($"Couldn’t start: {whyNot}. Windows will try again every minute.")
+            : longQuiet ? T("Not running yet. Windows will try again every minute.") : T("Starting…")
         : Status.Viewer is { } v ? (Status.Stats.Length > 0 ? $"{v} · {Status.Stats}" : v)
         : Unreachable ?? (Missing is not { } m ? null
-            : m.Id == "firewall" ? T("Windows Firewall keeps other devices out. Allow Laminar below.")
-            : F($"{m.Called} is needed. See below.")) ?? Note ?? T("No device connected");
+            : m.Id == "firewall" ? T("Windows Firewall is blocking other devices. Allow Laminar below.")
+            : F($"{m.Called} must be set up first. See below.")) ?? Note ?? T("No device connected");
 
     public void Dispose() { retry.Stop(); pipe?.Dispose(); }
 

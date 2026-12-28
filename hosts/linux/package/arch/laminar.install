@@ -8,5 +8,5 @@ post_install() {
 }
 
 post_upgrade() {
-  echo "If this computer is shared, it changes to the new version by itself when no device is connected."
+  echo "If sharing is on, Laminar usually switches to the new version automatically when no device is connected. To switch now, run laminar."
 }

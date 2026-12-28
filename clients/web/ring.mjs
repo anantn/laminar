@@ -1,4 +1,4 @@
-// The quick menu with a mouse, with keys and with a thumb, and Edit menu, against
+// The quick menu with a mouse, with keys and with a thumb, and Edit quick menu, against
 // the made-up desktop on loopback.
 //   node clients/web/ring.mjs
 import { join } from 'node:path';
@@ -91,7 +91,7 @@ try {
   await wait('the x', () => /\+27/.test(keys(from)));
   expect('any other key closes it and goes there', !await shown());
 
-  // Edit menu.
+  // Edit quick menu.
   await taps();
   await page.mouse.click(...await middle('laminar'));
   await page.locator('#row-editBar').click();

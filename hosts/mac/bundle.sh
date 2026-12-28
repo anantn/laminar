@@ -44,7 +44,7 @@ cat > "$stage/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>NSLocalNetworkUsageDescription</key><string>Lets your devices find this Mac.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Let your devices find this Mac.</string>
 <key>NSBonjourServices</key><array><string>_laminar._tcp</string></array>
 <key>CFBundleIdentifier</key><string>$id</string>
 <key>CFBundleIconFile</key><string>Laminar.icns</string>

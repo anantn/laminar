@@ -240,7 +240,7 @@ private fun List(saved: List<JSONObject>, near: List<Nearby>, addresses: (JSONOb
             typed, { typed = it }, Modifier.fillMaxWidth(), label = { Text(T("Address")) }, placeholder = { Text("my-pc.local or 192.168.1.20") },
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions { go() },
         )
-        Button(go, enabled = typed.isNotBlank() && !finding) { Text(if (finding) T("Looking…") else T("Continue")) }
+        Button(go, enabled = typed.isNotBlank() && !finding) { Text(if (finding) T("Checking…") else T("Continue")) }
         if (saved.isNotEmpty()) Row({ show(Page.Scan) }, T("Scan a new device’s code")) {}
     }
 @Composable
@@ -257,7 +257,7 @@ private fun Pair(target: Target, failure: String, open: (Target, String) -> Unit
     }
     Mark(2, 36f)
     Text(F("Pair with {name}", target.name), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-    if (failure.isEmpty() || tries > 0) Text(F("Reaching {name}…", target.name), color = haze)
+    if (failure.isEmpty() || tries > 0) Text(F("Connecting to {name}…", target.name), color = haze)
     else {
         Text(failure, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
         Button({ tries++ }) { Text(T("Show a new code")) }
@@ -365,7 +365,7 @@ private fun Computer(
             // (ids "app:…"), headed only when there are programs, as on every viewer.
             val all = listOf("" to T("Desktop")) + List(launchers.length()) { launchers.getJSONArray(it).run { getString(0) to getString(1) } }
             val firstApp = all.indexOfFirst { it.first.startsWith("app:") }
-            val heads = if (firstApp < 0) emptyMap() else listOfNotNull(if (firstApp > 1) 1 to T("Launchers") else null, firstApp to T("Programs")).toMap()
+            val heads = if (firstApp < 0) emptyMap() else listOfNotNull(if (firstApp > 1) 1 to T("Game launchers") else null, firstApp to T("Apps")).toMap()
             Choice(T("Start in"), all, screens.optString("start"), heads) { set("start", it) }
         }
         val quiet = c.optBoolean("quiet")
@@ -405,7 +405,7 @@ private fun Computer(
             Value(last)
         }
         if (mac || c.optBoolean("windows")) LockedRow(address, name, routes, mac) { Value(it) }
-        Row({ asking = true }, F("Forget {name}…", name), color = coral) {}
+        Row({ asking = true }, F("Remove {name}…", name), color = coral) {}
     }
     naming?.let { typed ->
         val save = { set("nickname", typed.trim()); naming = null }
@@ -414,7 +414,7 @@ private fun Computer(
             text = { OutlinedTextField(typed, { naming = it }, singleLine = true, placeholder = { Text(c.getString("name")) }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions { save() }) },
         )
     }
-    if (asking) Confirm(F("Forget {name}?", name), T("You’ll have to pair again to connect."), T("Forget"), { asking = false }, forget)
+    if (asking) Confirm(F("Remove {name}?", name), T("You’ll have to pair again to connect."), T("Remove"), { asking = false }, forget)
 }
 
 @Composable
@@ -440,7 +440,7 @@ private fun Settings() {
             rate = it
             context.settings.edit().putInt("rate", it).apply()
         }
-        Choice(T("Fingers"), listOf(true to T("Touch"), false to T("Pointer")), direct) { direct = it }
+        Choice(T("Touch mode"), listOf(true to T("Touch"), false to T("Pointer")), direct) { direct = it }
         Logs()
         if (Updates.here(context)) {
             // Not `flag`, which would write an answer that nobody gave (Updates.kt asks).

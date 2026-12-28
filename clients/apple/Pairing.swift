@@ -103,7 +103,7 @@ struct Admitted: Equatable {
   /// Computers it couldn't add, each with the reason.
   var failed: [Failed] = []
   var title: String {
-    names.isEmpty ? T("No computer was added") : names.count == 1 ? T("\(names[0]) is ready")
+    names.isEmpty ? T("No computers were added") : names.count == 1 ? T("\(names[0]) is ready")
       : N(names.count, "1 computer is ready", "\(names.count) computers are ready")
   }
 }
@@ -141,7 +141,7 @@ struct Admitted: Equatable {
       squares = .example
       until = Date().addingTimeInterval(290)
       if preview == "invited" {
-        added = Admitted(by: "Sam’s iPhone", names: ["Workshop", "Office PC"], failed: [.init(name: "Living room", why: T("Not reachable now."))])
+        added = Admitted(by: "Sam’s iPhone", names: ["Workshop", "Office PC"], failed: [.init(name: "Living room", why: T("Can’t reach this computer."))])
       }
       return
     }
@@ -274,7 +274,7 @@ struct InvitePage: View {
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if invite.failed || invite.over {
-          Text(invite.failed ? T("This device isn’t on a network.")
+          Text(invite.failed ? T("Couldn’t start pairing. Check this device’s network and try again.")
             : T("Code expired")).foregroundStyle(Color.lostText)
           Button(T("Try again")) { invite.start(computers) }.buttonStyle(.borderedProminent)
         } else {
@@ -389,7 +389,7 @@ struct PairSheet: View {
         #if FIXTURE
         if let preview = argument("--computers-preview") {
           switch preview {
-          case "pair-late": link.status = T("Nobody typed the code on the computer in time.")
+          case "pair-late": link.status = T("No one typed the code on the computer in time. Try again.")
           default:
             link.shownCode = "4827"
             if preview == "pair-again" { codes = 1 }
@@ -416,8 +416,8 @@ struct PairSheet: View {
   @ViewBuilder private var shown: some View {
     VStack(spacing: 4) {
       Text(T("Pair with \(computer.title)")).font(.title3.weight(.semibold)).lineLimit(2)
-      Text(failed ? " " : link.shownCode == nil ? T("Reaching \(computer.title)…")
-        : codes > 1 ? T("That code didn’t match. Type this new one.")
+      Text(failed ? " " : link.shownCode == nil ? T("Connecting to \(computer.title)…")
+        : codes > 1 ? T("That code didn’t match. Type this new code.")
         : T("Type this code in Laminar on \(computer.title)."))
         .foregroundStyle(codes > 1 && link.shownCode != nil ? AnyShapeStyle(Color.lostText) : AnyShapeStyle(.secondary))
         .fixedSize(horizontal: false, vertical: true)
@@ -433,7 +433,7 @@ struct PairSheet: View {
   @ViewBuilder private var buttons: some View {
     #if os(macOS)
     HStack {
-      HelpLink { help = true }.popover(isPresented: $help) { helpText }.help(T("Nothing there?"))
+      HelpLink { help = true }.popover(isPresented: $help) { helpText }.help(T("Need help pairing?"))
       if computer.address.isEmpty { Button(T("Add by address…"), action: address) }
       else { overSSH }
       Spacer()
@@ -442,7 +442,7 @@ struct PairSheet: View {
     #else
     HStack(spacing: 20) {
       overSSH
-      Button(T("Nothing there?")) { help = true }.popover(isPresented: $help) { helpText }
+      Button(T("Need help pairing?")) { help = true }.popover(isPresented: $help) { helpText }
     }.buttonStyle(.borderless).font(.callout)
     #endif
   }
@@ -451,7 +451,7 @@ struct PairSheet: View {
       .popover(isPresented: $ssh) { OverSSHView(code: link.shownCode ?? "") }
   }
   private var helpText: some View {
-    Text(T("Open Laminar on that computer. Nobody there? A phone that’s already paired can let this device in: Add computer, then Pair with your phone."))
+    Text(T("Open Laminar on that computer. Away from it? Cancel, choose Add computer, and use a phone that’s already paired with it."))
       .frame(width: 260).padding().presentationCompactAdaptation(.popover)
   }
 }

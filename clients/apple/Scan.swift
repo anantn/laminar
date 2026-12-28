@@ -68,7 +68,7 @@ import SwiftUI
       }
       let any = rows.contains { $0.answer == .added }
       let took = await Task.detached { live_vouch_finish(held.vouch) == 1 }.value
-      if any && !took { problem = T("\(device) left too soon. Scan its code again.") }
+      if any && !took { problem = T("Couldn’t confirm pairing with \(device). Check it, or scan its code again.") }
       self.held = nil
       stage = .done
     }
@@ -82,9 +82,9 @@ import SwiftUI
     await withCheckedContinuation { done in
       Thread.detachNewThread {
         done.resume(returning: {
-          guard var saved = Session.saved(computer.id) else { return .failed(T("Its pairing here can’t be read.")) }
+          guard var saved = Session.saved(computer.id) else { return .failed(T("Couldn’t read this device’s pairing. Reopen Laminar and try again.")) }
           let ways = ([computer.route] + computer.candidates).filter { !$0.isEmpty }.map(Computer.endpoint)
-          guard let at = ways.first(where: { live_reachable($0) == 1 }) else { return .failed(T("Not reachable now.")) }
+          guard let at = ways.first(where: { live_reachable($0) == 1 }) else { return .failed(T("Can’t reach this computer.")) }
           var out = [CChar](repeating: 0, count: 512)
           let name = computer.name.isEmpty ? computer.title : computer.name
           return live_vouch_add(held.vouch, &saved, at, name, &out, out.count) == 1 ? .added : .failed(String(cString: out))
@@ -118,7 +118,7 @@ struct ScanPage: View {
       if let text = argument("--scan") { letting.read(text) }
       if argument("--computers-preview") == "scan-ask" { (letting.device, letting.stage) = ("Sam’s Apple TV", .asking) }
       if argument("--computers-preview") == "scan-done" {
-        for i in letting.rows.indices { letting.rows[i].answer = i == 0 ? .added : .failed(T("Not reachable now.")) }
+        for i in letting.rows.indices { letting.rows[i].answer = i == 0 ? .added : .failed(T("Can’t reach this computer.")) }
         (letting.device, letting.stage) = ("Sam’s Apple TV", .done)
       }
     }
@@ -129,11 +129,11 @@ struct ScanPage: View {
     VStack(spacing: 20) {
       if letting.rows.isEmpty {
         ContentUnavailableView(T("No computers yet"), systemImage: "qrcode.viewfinder",
-          description: Text(T("Pair this phone with a computer first.")))
+          description: Text(T("Pair this device with a computer first.")))
       } else if camera == .denied || camera == .restricted {
         ContentUnavailableView {
-          Label(T("Camera is off for Laminar"), systemImage: "camera")
-        } description: { Text(T("Turn it on in Settings to scan the code.")) } actions: {
+          Label(T("Laminar can’t use the camera"), systemImage: "camera")
+        } description: { Text(T("Allow camera access in Settings to scan the code.")) } actions: {
           Button(T("Open Settings")) { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
         }
       } else {
@@ -143,7 +143,7 @@ struct ScanPage: View {
         .aspectRatio(1, contentMode: .fit).frame(maxWidth: 420)
         .clipShape(RoundedRectangle(cornerRadius: 24))
         .overlay { if letting.stage == .reaching { ProgressView().controlSize(.large).padding(24).background(.regularMaterial, in: Circle()) } }
-        if letting.stage == .reaching { Text(T("Reaching the new device…")).foregroundStyle(.secondary) }
+        if letting.stage == .reaching { Text(T("Connecting to the new device…")).foregroundStyle(.secondary) }
         Text(letting.problem.isEmpty ? " " : letting.problem).font(.callout).foregroundStyle(Color.lostText)
           .multilineTextAlignment(.center)
       }

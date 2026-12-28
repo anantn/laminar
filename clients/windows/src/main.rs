@@ -547,7 +547,7 @@ fn keep(host: &Computer, hosts: &mut Vec<Computer>, path: &std::path::Path) -> R
     if beside().is_none() {
         let before = hosts.iter().find(|h| h.address == host.address);
         // Compare with the pairing used for the dial, even on later retries.
-        // A reconnect mustn't undo Forget or a newer pairing.
+        // A reconnect mustn't undo Remove or a newer pairing.
         let _lock = storage::lock(path)?;
         let mut all = load(path)?;
         if all.iter().find(|h| h.address == host.address).map(|h| &h.saved) == before.map(|h| &h.saved) {
@@ -849,9 +849,9 @@ fn dial(
         // The host offers a display for this one but couldn't make it.
         if viewer.screen_failed() {
             ui.borrow_mut().v1_notice = Some(if viewer.mac_host() {
-                tr!("Showing the Mac’s own screen. Yours couldn’t be set up.").into()
+                tr!("Couldn’t set up a display for this device. Showing the Mac’s screen.").into()
             } else {
-                tr!("Showing {name}’s own screen. Yours couldn’t be set up.", name = host.name)
+                tr!("Couldn’t set up a display for this device. Showing {name}’s screen.", name = host.name)
             });
         }
         keep(&host, hosts, path)?;
@@ -1342,7 +1342,7 @@ impl App {
         p.mark(&mut self.canvas, w / 2. - 30., h / 2. - 70., 45., ui::State::Connecting)?;
         p.center_text(
             &mut self.canvas,
-            &if self.v1_waking { tr!("Waking up {host}…", host = host) } else { tr!("Connecting to {host}…", host = host) },
+            &if self.v1_waking { tr!("Waking {host}…", host = host) } else { tr!("Connecting to {host}…", host = host) },
             w / 2.,
             h / 2.,
             ui::Font::Semi(17),
@@ -1350,7 +1350,7 @@ impl App {
         )?;
         if self.v1_waking {
             let key = if deck() { "B" } else { "Esc" }; // English
-            let line = tr!("This can take a minute. {key} stops it.", key = key);
+            let line = tr!("This may take a minute. Press {key} to cancel.", key = key);
             p.center_text(&mut self.canvas, &line, w / 2., h / 2. + 30., ui::Font::Ui(13), ui::HAZE)?;
         }
         Ok(())
@@ -1404,7 +1404,7 @@ impl App {
         p.center_text(c, &tr!("Pair with {host}", host = host), mid, y, ui::Font::Semi(28), ui::MIST)?;
         y += 46.;
         let (note, ink) = if code.again {
-            (tr!("That code didn’t match. Type this new one.").to_owned(), ui::CORAL)
+            (tr!("That code didn’t match. Type this new code.").to_owned(), ui::CORAL)
         } else {
             (tr!("Type this code in Laminar on {host}.", host = host), ui::HAZE)
         };

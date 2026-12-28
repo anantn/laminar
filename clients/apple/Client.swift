@@ -379,8 +379,8 @@ final class Link: ObservableObject, @unchecked Sendable {
     audio.computer = { [weak self] in self?.selected?.id }
     audio.explain = { [weak self] waits in
       guard let self else { return }
-      dictation.notice.send(waits ? T("Your microphone opens only while an app on \(hostName) listens")
-        : T("An app on \(hostName) is using your microphone"))
+      dictation.notice.send(waits ? T("Your microphone is shared only while an app on \(hostName) uses it.")
+        : T("\(hostName) is using your microphone."))
     }
     // "Keep session logs" (LogsToggle), in force before the first session.
     _ = live_logs(UserDefaults.standard.object(forKey: "logs") as? Bool == false ? 0 : 1)
@@ -500,7 +500,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   var didConnect: ((Computer) -> Void)?
   func forget(_ host: String, completion: @escaping () -> Void) {
-    status = T("Forgetting…")
+    status = T("Removing…")
     worker.async {
       if self.account == host {
         self.lock.withLock { self.session = nil }
@@ -515,7 +515,7 @@ final class Link: ObservableObject, @unchecked Sendable {
           self.selected = nil
           self.code = ""
         }
-        self.status = removed ? "" : T("Couldn’t remove pairing from Keychain.")
+        self.status = removed ? "" : T("Couldn’t remove this computer. Try again.")
       }
     }
   }
@@ -622,19 +622,19 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   var adminNotice: String {
     #if os(iOS)
-    let action = T("Laminar can’t control it. Tap another window or the taskbar to go on.")
+    let action = T("Laminar can’t control it. Tap another window or the taskbar.")
     #else
-    let action = T("Laminar can’t control it. Click another window or the taskbar to go on.")
+    let action = T("Laminar can’t control it. Click another window or the taskbar.")
     #endif
-    return T("A window at \(hostName) runs as administrator") + "\n" + action
+    return T("A window on \(hostName) is running as administrator") + "\n" + action
   }
   enum PermissionNotice { case allowed, connected, retrying }
   func permissionNotice(_ state: PermissionNotice) -> String {
-    let title = T("\(hostName) asks for permission")
+    let title = T("\(hostName) is asking for permission")
     switch state {
     case .allowed: return title
-    case .connected: return title + "\n" + T("End the session to answer at \(hostName).")
-    case .retrying: return title + "\n" + T("Someone at \(hostName) has to answer.")
+    case .connected: return title + "\n" + T("End the session to answer the prompt on \(hostName).")
+    case .retrying: return title + "\n" + T("Someone needs to respond at \(hostName).")
     }
   }
   #if !os(tvOS)
@@ -975,7 +975,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     endPairTask()
     guard pairWasAway else { return false }
     pairWasAway = false
-    if failure.isEmpty || failure == "Nobody typed the code on the computer in time." { return true } // English
+    if failure.isEmpty || failure == "No one typed the code on the computer in time. Try again." { return true } // English
     suspended = false  // Keep the answer, for instance a refusal.
     return false
   }
@@ -1028,7 +1028,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     }
   }
   @Published var finishingPair = false
-  @Published var hud = T("Connecting")
+  @Published var hud = T("Connecting…")
   struct Stats: Equatable {
     var rtt = 0.0, loss = 0.0, kbps = 0.0, fps = 0.0, path = ""
     // How the session feels: 2 all well, 1 rough (felt.rs in the core).
@@ -1057,8 +1057,10 @@ final class Link: ObservableObject, @unchecked Sendable {
   private var restarting: Date?
   // A Mac may take a full minute to start the host after sign-in.
   private var afterMacSignIn = false
+  private static let busyFailure = "The computer is in use. End the other session first." // English
+  private static let forgottenFailure = "The computer doesn’t recognize this device. Pair again to connect." // English
   /// Nothing answered, or the code was wrong: the pairing page says which.
-  static let unreached = T("Couldn’t connect. Check the address, and that Laminar is open there.")
+  static let unreached = T("Couldn’t connect. Make sure the address is right and Laminar is open on that computer.")
   /// Another viewer has the host: offer Take over instead of retrying, so a
   /// glance at this device never takes the session by itself.
   @Published var busyElsewhere = false
@@ -1076,7 +1078,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     return mustPair || forgotten ? T("Pair again") : busyElsewhere ? T("Take over") : T("Reconnect")
   }
   var forgottenText: String {
-    T("\(hostName) no longer knows this device. Pair again to connect.")
+    T("\(hostName) doesn’t recognize this device. Pair again to connect.")
   }
   /// The same words as `lost_text` in core/live/src/viewer.rs.
   /// Lost because nobody is signed in there.
@@ -1088,15 +1090,15 @@ final class Link: ObservableObject, @unchecked Sendable {
     #endif
   }
   var lostText: String {
-    if away { return selected?.mac == true ? T("Sign in from here to continue.") : T("Nobody is signed in there. Sign in from here to go on.") }
+    if away { return selected?.mac == true ? T("Sign in from here to continue.") : T("No one is signed in. Sign in from here to continue.") }
     let s = Int(REDIAL_FOR_MS) / 1000
-    if s == 60 { return T("The network dropped and didn’t come back within a minute. Your session stays open on \(hostName) for 5 minutes.") }
-    return T("The network dropped and didn’t come back within \(HistoryText.length(Double(s))). Your session stays open on \(hostName) for 5 minutes.")
+    if s == 60 { return T("Couldn’t reconnect to \(hostName) within a minute.") }
+    return T("Couldn’t reconnect to \(hostName) within \(HistoryText.length(Double(s))).")
   }
   var busyText: String {
     mustPair
-      ? T("\(hostName) is showing on another device. End the session there, then pair again here.")
-      : T("\(hostName) is showing on another device. Take over to show it here.")
+      ? T("\(hostName) is in use on another device. End the session on that device, then pair again here.")
+      : T("Another device is using this computer. Take over to control it here.")
   }
   /// Why a session is over, in the same words on every viewer (`lost` in
   /// clients/windows/src/hud.rs, Main.kt on Android): the title and the line under it.
@@ -1104,9 +1106,9 @@ final class Link: ObservableObject, @unchecked Sendable {
     if away && selected?.mac == true { return T("No one is signed in to \(hostName)") }
     if endedWhy == 6 {
       #if os(tvOS)
-      return T("This Apple TV can’t show the video")
+      return T("This Apple TV can’t play the video")
       #else
-      return T("This device can’t show the video")
+      return T("This device can’t play the video")
       #endif
     }
     return takenOver ? T("Another device took over") : endedWhy == 2 ? T("\(hostName) ended the session")
@@ -1115,8 +1117,8 @@ final class Link: ObservableObject, @unchecked Sendable {
       : T("Lost connection to \(hostName)")
   }
   var lostNote: String {
-    if endedWhy == 6 { return T("\(hostName) sends HEVC video, which this device can’t decode.") }
-    return takenOver ? T("Reconnect to take \(hostName) back.") : endedWhy == 2 ? T("Someone pressed Disconnect there.")
+    if endedWhy == 6 { return T("\(hostName) sends video that this device doesn’t support. Try another device.") }
+    return takenOver ? T("Reconnect to use \(hostName) here again.") : endedWhy == 2 ? T("Reconnect to start a new session.")
       : endedWhy == 3 || forgotten ? T("Pair again to connect.") : busyElsewhere ? busyText : lostText
   }
   @MainActor func lostChosen() {
@@ -1492,7 +1494,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         // A pairing answer (including a refusal) settles all the addresses.
         if secret == newCode && !s.path.isEmpty { break }
         #endif
-        if route != unproven && (s.path.hasPrefix("This computer is showing on another device") || s.path.hasPrefix("This computer doesn’t know")) { break }
+        if route != unproven && (s.path == Self.busyFailure || s.path == Self.forgottenFailure) { break }
       }
       #if os(macOS)
       if !secret.isEmpty {
@@ -1508,7 +1510,7 @@ final class Link: ObservableObject, @unchecked Sendable {
       // This session is on the network in use now.
       if connected { self.lock.withLock { self.networkMoved = false } }
       guard connected else {
-        let failure = s.refused ? T("That monitor can\u{2019}t be shown now.") : s.path
+        let failure = s.refused ? T("Can’t show that monitor right now.") : s.path
         let refused = s.refused
         s.refused = false
         let legacy = s.legacy
@@ -1538,12 +1540,12 @@ final class Link: ObservableObject, @unchecked Sendable {
           // still starting that a person's own dial must wait for: retry.
           // After Leave (the app went to the background) there is no
           // session of ours left to wait for: offer it at once.
-          if failure == "This computer doesn’t know this device any more. Pair again to connect." { // English
+          if failure == Self.forgottenFailure {
             self.waking = nil
             self.offerPairingAfterForgotten()
             return
           }
-          if failure == "This computer is showing on another device. End that session first." { // English
+          if failure == Self.busyFailure {
             if self.reconnecting == nil { self.reconnecting = Date() }
             if self.leftCleanly || Date().timeIntervalSince(self.reconnecting!) >= 5 {
               self.waking = nil
@@ -1553,7 +1555,7 @@ final class Link: ObservableObject, @unchecked Sendable {
           }
           if woken && self.reconnecting == nil { self.waking = Date() }
           if let since = self.waking, Date().timeIntervalSince(since) < 60 {
-            self.status = T("Waking up \(self.hostName). This can take a minute.")
+            self.status = T("Waking \(self.hostName)… This may take a minute.")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
               if self.waking == since && self.desired && !self.suspended { self.connect() }
             }
@@ -1692,7 +1694,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         #if !os(tvOS)
         if screenFailed {
           DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            self.dictation.notice.send(mac ? T("Showing the Mac\u{2019}s own screen. Yours couldn\u{2019}t be set up.") : T("Showing \(self.hostName)\u{2019}s own screen. Yours couldn\u{2019}t be set up."))
+            self.dictation.notice.send(mac ? T("Couldn’t set up a display for this device. Showing the Mac’s screen.") : T("Couldn’t set up a display for this device. Showing \(self.hostName)’s screen."))
           }
         }
         #endif
@@ -1794,10 +1796,10 @@ final class Link: ObservableObject, @unchecked Sendable {
           if !sent { usleep(250_000) }
         }
         // Whether the program there took them, nobody can tell.
-        DispatchQueue.main.async { self.copyNotice.send(sent ? T("Sent, and ready to paste") : T("Not sent, as the session ended")) }
+        DispatchQueue.main.async { self.copyNotice.send(sent ? T("Sent and ready to paste") : T("Couldn’t send. Try again.")) }
       } catch {
         try? disk.removeItem(at: here)
-        DispatchQueue.main.async { self.copyNotice.send(T("Couldn’t read the files")) }
+        DispatchQueue.main.async { self.copyNotice.send(T("Couldn’t prepare the files. Try again.")) }
       }
     }
   }
@@ -1877,14 +1879,14 @@ final class Link: ObservableObject, @unchecked Sendable {
   // Each photo comes as a file, from iCloud where it isn't on this device.
   func send(photos: [PhotosPickerItem], to: String?) {
     let n = photos.count
-    copyNotice.send(N(n, "Sending the photo", "Sending \(n) photos"))
+    copyNotice.send(N(n, "Sending photo…", "Sending \(n) photos…"))
     Task {
       try? FileManager.default.removeItem(at: PhotoFile.folder)  // what was chosen last
       var files: [URL] = []
       for photo in photos {
         if let file = try? await photo.loadTransferable(type: PhotoFile.self) { files.append(file.url) }
       }
-      if files.count == n { send(files: files, to: to) } else { copyNotice.send(T("Couldn’t read the photos")) }
+      if files.count == n { send(files: files, to: to) } else { copyNotice.send(T("Couldn’t read the photos. Try again.")) }
     }
   }
   // Into Laminar's folder in the Files app.
@@ -1894,7 +1896,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     DispatchQueue.global(qos: .userInitiated).async {
       let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
       let saved = live_save_files(id, folder.path) >= 0
-      DispatchQueue.main.async { self.copyNotice.send(saved ? T("Saved in Files, in the Laminar folder") : T("The files weren’t saved")) }
+      DispatchQueue.main.async { self.copyNotice.send(saved ? T("Saved to the Laminar folder in Files") : T("Couldn’t save the files. Copy them again on the computer.")) }
     }
   }
   #endif
@@ -2312,7 +2314,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   // Spoken words need a focused field on an unlocked host to land in.
   var typeable: Bool { active && controlling && !macLocked && reconnecting == nil }
   @MainActor func dictate() {
-    guard typeable || dictation.on else { return dictation.notice.send(T("\(hostName) can’t take typing right now")) }
+    guard typeable || dictation.on else { return dictation.notice.send(T("Can’t dictate to \(hostName) right now.")) }
     dictation.toggle()
   }
   #endif
@@ -2478,7 +2480,7 @@ final class Link: ObservableObject, @unchecked Sendable {
       guard self.pumping, let s = self.session else { return }
       let sent = keys.withUnsafeBufferPointer { live_combo(s.handle, $0.baseAddress, $0.count) }
       #if !os(tvOS)
-      if sent == 0 { DispatchQueue.main.async { self.dictation.notice.send(T("\(self.hostName) can’t take these keys")) } }
+      if sent == 0 { DispatchQueue.main.async { self.dictation.notice.send(T("Couldn’t send those keys to \(self.hostName).")) } }
       #endif
     }
   }
@@ -2974,7 +2976,7 @@ private struct InputPanel: View {
     }
     let argv = ([engine] + args.dropFirst()).map { strdup($0) } + [nil]
     execv(engine, argv)
-    FileHandle.standardError.write(Data("Couldn’t start Laminar’s sharing: \(String(cString: strerror(errno)))\n".utf8)) // English
+    FileHandle.standardError.write(Data("Couldn’t pair the device: \(String(cString: strerror(errno)))\n".utf8)) // English
     exit(1)
   }
 
@@ -3019,7 +3021,7 @@ private struct InputPanel: View {
       // While a session has the keyboard, ⌘Q and ⌘W go to the computer;
       // these stay one click away (and ⌘ twice, then the shortcut).
       CommandMenu(T("Session")) {
-        Button(T("Menu")) { sessions.showMenu() }.disabled(sessions.menu == nil)
+        Button(T("Quick menu")) { sessions.showMenu() }.disabled(sessions.menu == nil)
         Button(T("End session")) { sessions.end() }.disabled(sessions.menu == nil)
       }
     }
@@ -3283,7 +3285,7 @@ struct ViewerContent: View {
             if what == "asks-there" { pc.id = "not-let-in" }
             link.selected = pc
             (link.macLocked, link.hostAsks) = (true, what == "asks" || what == "asks-there")
-            if what == "says" { link.lockedScreens.says = "Office PC can’t show this screen\nSomeone at Office PC has to answer." }
+            if what == "says" { link.lockedScreens.says = "Office PC can’t show this screen\nSomeone needs to respond at Office PC." }
             if let file = argument("--ui-locked-picture"), let picture = UIImage(contentsOfFile: file)?.cgImage {
               link.lockedScreens.preview(what == "signin" ? .lock : .prompt, picture, name: "Office PC",
                                          ready: what != "again" && what != "waiting", again: what == "again")

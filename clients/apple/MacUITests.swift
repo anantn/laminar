@@ -912,7 +912,7 @@ private final class OffscreenWindow: NSWindow {
       link.selected = pc
       link.hostAsks = false
       try snapshot("locked-is" + name, over(), size: size)
-      locked.says = "Office PC can’t show this screen\nSomeone at Office PC has to answer."
+      locked.says = "Office PC can’t show this screen\nSomeone needs to respond at Office PC."
       try snapshot("locked-says" + name, over(), size: size)
       locked.says = ""
       locked.preview(.prompt, prompt, name: "Office PC")
@@ -1095,7 +1095,7 @@ private final class OffscreenWindow: NSWindow {
     precondition(!deaf.dictation.on && refusal.isEmpty, "D does nothing when the host has no dictation")
     deaf.dictation.offer()
     Surface(deaf).keyDown(with: key(2, [], "d"))
-    precondition(!deaf.dictation.on && refusal == T("\(deaf.hostName) can’t take typing right now"))
+    precondition(!deaf.dictation.on && refusal == T("Can’t dictate to \(deaf.hostName) right now."))
     refused.cancel()
     // Escape ends dictation and stays here, also while it is held. The next one goes to the computer.
     do {
@@ -1277,12 +1277,12 @@ private final class OffscreenWindow: NSWindow {
                                            until: Date().addingTimeInterval(178), codes: 2))
       try snapshot("pair-ssh", OverSSHView(code: "4827"))
       link.shownCode = nil
-      link.status = T("Nobody typed the code on the computer in time.")
+      link.status = T("No one typed the code on the computer in time. Try again.")
       try snapshot("pair-late", PairSheet(computer: computers.rows.last!, link: link, address: {}, submit: { _ in }))
       link.status = ""
       try snapshot("invite", InvitePage(computers: computers, invite: Inviting(squares: .example, until: Date().addingTimeInterval(290))))
       try snapshot("invited", InvitePage(computers: computers, invite: Inviting(squares: Squares(), until: nil,
-        added: Admitted(by: "Sam\u{2019}s Duo", names: ["Workshop", "Office PC"], failed: [.init(name: "Living room", why: T("Not reachable now."))]))))
+        added: Admitted(by: "Sam\u{2019}s Duo", names: ["Workshop", "Office PC"], failed: [.init(name: "Living room", why: T("Can’t reach this computer."))]))))
     }
     // This Mac: off, the first-time explanation, sharing with a code, streaming.
     let shareHome = FileManager.default.temporaryDirectory.appendingPathComponent("laminar-share-shots").path
@@ -1358,14 +1358,14 @@ private final class OffscreenWindow: NSWindow {
     try snapshot("share-restarting", SharePage(share: restarting), size: CGSize(width: 640, height: 900))
     let gone = ShareModel(files: profile, preview: inSession, quiet: .trying)
     gone.hangup()
-    precondition(gone.shown == nil && gone.line == T("Not running yet. macOS keeps trying."))
+    precondition(gone.shown == nil && gone.line == T("Not running yet. macOS will keep trying."))
     try sessionShots(link)
     for state in ["downloading", "ready", "failed"] {
       var s = waiting
       s.dictation = fixture.dictation
       s.dictation.state = state
       if state == "ready" { s.dictation.have = s.dictation.total }
-      if state == "failed" { s.dictation.why = "The connection was lost." }
+      if state == "failed" { s.dictation.why = "Connection lost." }
       try snapshot("share-dictation-\(state)", SharePage(share: ShareModel(files: profile, preview: s)), size: CGSize(width: 640, height: 780))
     }
     scheme = .dark
@@ -1654,7 +1654,7 @@ private final class OffscreenWindow: NSWindow {
       precondition(OwnBar("menu-linux", mac: false).shown == ["lockMouse", "fullScreen", "dictate", "laminar"], "Linux: \(OwnBar("menu-linux", mac: false).shown)")
       let steam = OwnBar("menu-test", steam: true)
       precondition(steam.shown == ["lockMouse", "fullScreen", "dictate", "laminar"] && steam.tray.contains("search"), "Steam: \(steam.shown)")
-      precondition(keyed("Full screen", "F") == "Full screen (F)" && keyed("Edit menu", "") == "Edit menu")
+      precondition(keyed("Full screen", "F") == "Full screen (F)" && keyed("Edit quick menu", "") == "Edit quick menu")
       UserDefaults.standard.removeObject(forKey: "bar.shortcuts")
       bar.save()
       precondition(Shortcut.spell([225, 227, 33]) == "⇧⌘ 4" && Shortcut.spell([227, 44], pc: true) == "\(T("Win"))+\(T("Space"))")
@@ -1710,7 +1710,7 @@ private final class OffscreenWindow: NSWindow {
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
     link.macLocked = false
     link.dictation.stop()
-    link.copying = "Copying from Workshop: 10%, 3 min left, the picture goes first"
+    link.copying = "Copying from Workshop: 10%, 3 min left, slower to keep the video smooth"
     try snapshot("copying", overlay(), size: size)
     link.copying = ""
     try snapshot("stats", StatsSheet(link: link))
@@ -1933,7 +1933,7 @@ final class FakeAgent: ShareAgent {
   model.look(now: Date(timeIntervalSinceNow: 60))
   let patience = Date(timeIntervalSinceNow: 10)
   while model.quiet != .trying && Date() < patience { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
-  precondition(model.quiet == .trying && model.on && model.line == T("Not running yet. macOS keeps trying."), model.line)
+  precondition(model.quiet == .trying && model.on && model.line == T("Not running yet. macOS will keep trying."), model.line)
   try Data().write(to: files.otherAgent)
   model.turnOff()
   precondition(!model.on && model.shown == nil && model.error.isEmpty)

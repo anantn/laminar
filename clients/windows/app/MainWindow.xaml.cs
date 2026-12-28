@@ -192,7 +192,7 @@ public sealed partial class MainWindow : Window
             case "forget" when selected is not null: _ = ForgetAsync(selected); break;
             case "menu" when selected is not null: RowMenu(selected).ShowAt(items[selected]); break;
             case "forgotten" when selected is not null: Fail(selected, Forgotten, null); break;
-            case "failed" when selected is not null: Fail(selected, "Can’t reach workshop. Check that it’s awake, that Laminar there shares on this network, and that the address is right. If it shares over Tailscale only, use its Tailscale address on a device with Tailscale.", null); break; // English
+            case "failed" when selected is not null: Fail(selected, "Can’t reach workshop. Make sure the computer is awake, Laminar is sharing on this network, and the address is right. If it shares only over Tailscale, use its Tailscale address and turn on Tailscale here.", null); break; // English
             case "connecting" or "waking" or "streaming" when selected is not null:
                 sessions[selected] = new Live(null!) { State = screen == "waking" ? State.Waking : screen == "streaming" ? State.Streaming : State.Connecting };
                 Refresh(selected);
@@ -281,8 +281,8 @@ public sealed partial class MainWindow : Window
         State.Ready => probes.TryGetValue(address, out var p) ? F($"Ready · {p.Ms} ms") : T("Ready"),
         State.Unreachable => T("Unreachable"),
         State.Connecting => T("Connecting…"),
-        State.Waking => T("Waking up. This can take a minute."),
-        State.Streaming => T("Streaming"),
+        State.Waking => T("Waking up… This may take a minute."),
+        State.Streaming => T("Connected"),
         _ => T("Checking…"),
     };
 
@@ -352,7 +352,7 @@ public sealed partial class MainWindow : Window
         connect.Click += (_, _) => Connect(address);
         var rename = new MenuFlyoutItem { Text = T("Rename…"), Icon = new FontIcon { Glyph = "\uE8AC" } };
         rename.Click += (_, _) => _ = RenameAsync(address);
-        var forget = new MenuFlyoutItem { Text = T("Forget…"), Icon = new FontIcon { Glyph = "\uE74D" } };
+        var forget = new MenuFlyoutItem { Text = T("Remove…"), Icon = new FontIcon { Glyph = "\uE74D" } };
         forget.Click += (_, _) => _ = ForgetAsync(address);
         menu.Items.Add(connect);
         menu.Items.Add(rename);
@@ -418,13 +418,13 @@ public sealed partial class MainWindow : Window
         StatusText.Text = StatusOf(c.Address);
         MarkDot.Fill = Dot(state);
         LastText.Text = state == State.Streaming ? T("Running now")
-            : o.LastConnected is { } when ? F($"Last connected {Ago(when)}") : "";
+            : o.LastConnected is { } when ? Ago(when, lastConnected: true) : "";
         LastText.Visibility = Shown(LastText.Text.Length > 0);
         ConnectText.Text = state switch
         {
             State.Connecting => T("Connecting…"),
             State.Waking => T("Stop"),
-            State.Streaming => T("Show stream"),
+            State.Streaming => T("Show session"),
             _ => T("Connect"),
         };
         ConnectRing.IsActive = state is State.Connecting or State.Waking;
@@ -518,7 +518,7 @@ public sealed partial class MainWindow : Window
         (choices.TryGetValue(address, out var now) && now.TryGetProperty("mac", out var mac) && mac.GetBoolean());
 
     static string ReachTitle(string name, bool mac) =>
-        mac ? F($"Sign in to {name} remotely") : F($"Reach {name} when it’s locked");
+        mac ? F($"Sign in to {name} remotely") : F($"Use {name} when it’s locked");
 
     /// Hears the digits and the end while this PC is being let in.
     Action<JsonElement>? joined;
@@ -548,7 +548,7 @@ public sealed partial class MainWindow : Window
             dialog.CloseButtonText = T("Cancel");
             dialog.Title = ReachTitle(name, mac);
             code.Visibility = Visibility.Collapsed;
-            note.Text = T("Windows Hello asks whether it’s you.");
+            note.Text = T("Windows Hello will ask to confirm it’s you.");
             bridge.MayComeForward();
             bridge.Send(new { op = "join", address = c.Address });
         }
@@ -557,13 +557,11 @@ public sealed partial class MainWindow : Window
             if (m.GetProperty("address").GetString() != c.Address) return;
             if (m.TryGetProperty("code", out var digits))
             {
-                dialog.Title = F($"Type this on {name}");
+                dialog.Title = F($"Type this code on {name}");
                 code.Text = digits.GetString()!;
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(code, F($"Code {string.Join(' ', code.Text.ToCharArray())}"));
                 code.Visibility = Visibility.Visible;
-                note.Text = mac
-                    ? F($"At {name} itself, open Laminar, click Allow a device, and type this code.")
-                    : F($"At {name} itself, open Laminar, choose Let a device in when locked, and type these digits.");
+                note.Text = F($"At {name} itself, open Laminar, click Allow a device, and type this code.");
                 bridge.MayComeForward();
                 return;
             }
@@ -573,11 +571,11 @@ public sealed partial class MainWindow : Window
             (dialog.Title, note.Text) = end switch
             {
                 "joined" when mac => (F($"{name} is ready"), F($"You can now sign in to {name} from this PC.")),
-                "joined" => (F($"{name} is ready"), T("You can answer its permission prompts and sign in from this PC.")),
-                "wrong" => (T("Those weren’t the digits"), F($"Get a new code and type it on {name}.")),
-                "unreachable" => (F($"{name} doesn’t answer"), T("It may be off, or on another network.")),
-                "slow" => (T("That didn’t work"), T("It took longer than a minute. Try again with a new code.")),
-                "disagreed" => (T("That didn’t work"), T("Windows Hello has to check that it’s you, with a face, a finger or your PIN.")),
+                "joined" => (F($"{name} is ready"), F($"You can now unlock {name}, sign in, and answer permission prompts from this PC.")),
+                "wrong" => (T("That code didn’t match"), F($"Get a new code and type it in Laminar on {name}.")),
+                "unreachable" => (F($"Can’t reach {name}"), T("It may be off or on another network.")),
+                "slow" => (T("That didn’t work"), T("That took too long. Try again with a new code.")),
+                "disagreed" => (T("That didn’t work"), T("Windows Hello needs to confirm it’s you with your face, fingerprint, or PIN.")),
                 _ => (T("That didn’t work"), T("Try again with a new code.")),
             };
             dialog.PrimaryButtonText = end == "joined" ? "" : T("New code");
@@ -606,14 +604,14 @@ public sealed partial class MainWindow : Window
         if (!LetIn.Here || now == letIn) return;
         letIn = now;
         list.Children.Clear();
-        var add = new Button { Content = T("Let in…") };
+        var add = new Button { Content = T("Allow a device…") };
         add.Click += async (_, _) => await RunLetIn("let", add);
-        if (on) list.Children.Add(Row("\uE72E", T("Let a device in when locked"), T("Do this at this PC. Windows asks first."), add, false));
+        if (on) list.Children.Add(Row("\uE72E", T("Allowed devices"), T("You must be at this PC to allow a device. Windows will ask for permission."), add, false));
         if (devices is null)
         {
             var all = new Button { Content = T("Remove all") };
             all.Click += async (_, _) => await RunLetIn("remove", all);
-            list.Children.Add(Row("\uE7BA", T("Laminar can’t read who is let in"), "", all, false));
+            list.Children.Add(Row("\uE7BA", T("Can’t read the list of allowed devices"), "", all, false));
         }
         foreach (var d in devices ?? [])
         {
@@ -631,7 +629,7 @@ public sealed partial class MainWindow : Window
         if (!await LetIn.Old() || now != letIn) return;
         var renew = new Button { Content = T("Update") };
         renew.Click += async (_, _) => await RunLetIn("setup", renew);
-        list.Children.Insert(on ? 1 : 0, Row("\uE895", T("An update waits"), "", renew, false));
+        list.Children.Insert(on ? 1 : 0, Row("\uE895", T("An update is ready"), "", renew, false));
         Lines(list);
     }
     async Task<bool> AskAtThisPC()
@@ -639,10 +637,10 @@ public sealed partial class MainWindow : Window
         if (share.Status?.Viewer is not { } viewer || LetIn.Devices() is not { Count: 0 }) return true;
         var text = new TextBlock
         {
-            Text = F($"{viewer} can’t answer Windows’ question, and it may not show on this PC’s monitor while {viewer} is connected. Continue only if someone is at this PC to click Yes."),
+            Text = F($"{viewer} can’t answer the permission prompt, and it may not appear on this PC’s screen while {viewer} is connected. Continue only if someone is at this PC to click Yes."),
             TextWrapping = TextWrapping.Wrap,
         };
-        var dialog = Dialog(T("Windows asks at this PC"), text, T("Disconnect and continue"));
+        var dialog = Dialog(T("Windows will ask for permission"), text, T("Disconnect and continue"));
         dialog.DefaultButton = ContentDialogButton.Close;
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return false;
         if (share.Status is { Viewer: null }) return true;
@@ -666,7 +664,7 @@ public sealed partial class MainWindow : Window
         {
             if (await LetIn.Run(words))
             {
-                var changed = Dialog(T("Laminar’s files on this PC have changed"),
+                var changed = Dialog(T("Laminar’s files on this PC were changed"),
                     new TextBlock { Text = T("Nothing was done. Install Laminar again."), TextWrapping = TextWrapping.Wrap }, T("OK"));
                 changed.CloseButtonText = "";
                 await changed.ShowAsync();
@@ -681,10 +679,10 @@ public sealed partial class MainWindow : Window
     {
         if (!LetIn.Here || LetIn.Devices() is { Count: 0 }) return;
         var names = LetIn.Devices()?.Select(d => d.Name).ToList();
-        var still = Dialog(names is null ? T("Laminar can’t read who is let in") : T("Still let in when this PC is locked"),
+        var still = Dialog(names is null ? T("Can’t read the list of allowed devices") : T("Still allowed when this PC is locked"),
             new TextBlock
             {
-                Text = names is null ? T("The device you removed may still be able to use this PC when it’s locked.") : T("The device you removed may be one of these, under another name.") + "\n\n" + string.Join("\n", names),
+                Text = names is null ? T("The device you removed may still be allowed to use this PC when it’s locked.") : T("This list is separate from paired devices. The device you removed may be listed below under another name.") + "\n\n" + string.Join("\n", names),
                 TextWrapping = TextWrapping.Wrap,
             }, T("Remove all"));
         still.CloseButtonText = names is null ? T("Cancel") : T("Keep");
@@ -716,11 +714,14 @@ public sealed partial class MainWindow : Window
         return box;
     }
 
-    static string Ago(DateTimeOffset when)
+    static string Ago(DateTimeOffset when, bool lastConnected = false)
     {
         var local = when.ToLocalTime();
-        return local.Date == DateTime.Today ? F($"today, {local:t}") : local.Date == DateTime.Today.AddDays(-1) ? F($"yesterday, {local:t}")
-            : $"{local:d MMM}, {local:t}";
+        if (local.Date == DateTime.Today)
+            return lastConnected ? F($"Last connected today at {local:t}") : F($"Today at {local:t}");
+        if (local.Date == DateTime.Today.AddDays(-1))
+            return lastConnected ? F($"Last connected yesterday at {local:t}") : F($"Yesterday at {local:t}");
+        return lastConnected ? F($"Last connected {local:d MMM} at {local:t}") : F($"{local:d MMM} at {local:t}");
     }
 
     void OnPreferenceChanged(object sender, SelectionChangedEventArgs e)
@@ -731,7 +732,7 @@ public sealed partial class MainWindow : Window
 
     void ShowVersion()
     {
-        VersionText.Text = Updates.Waiting is { } next ? F($"Version {next} is installed as soon as no device is connected and no session is open.")
+        VersionText.Text = Updates.Waiting is { } next ? F($"Laminar {next} will install when no device is connected and no session is open.")
             : F($"Version {typeof(App).Assembly.GetName().Version?.ToString(2)}");
         UpdateRow.Visibility = Shown(Updates.On);
         UpdateButton.Visibility = Shown(Updates.On && Updates.Waiting is null);
@@ -770,7 +771,7 @@ public sealed partial class MainWindow : Window
         try { session = Viewer.Session(args); }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            Fail(address, F($"Couldn’t open the stream: {ex.Message}"), done);
+            Fail(address, F($"Couldn’t connect: {ex.Message}"), done);
             return;
         }
         var live = new Live(session);
@@ -843,7 +844,7 @@ public sealed partial class MainWindow : Window
 
     /// Core's text (laminar_live::FORGOTTEN) for a computer that has no
     /// pairing with this device.
-    const string Forgotten = "This computer doesn’t know this device any more. Pair again to connect."; // English
+    const string Forgotten = "The computer doesn’t recognize this device. Pair again to connect."; // English
 
     void Fail(string address, string error, Action<string?>? done)
     {
@@ -855,7 +856,7 @@ public sealed partial class MainWindow : Window
             var forgotten = error.EndsWith(Forgotten, StringComparison.Ordinal)
                 || error == "This device was removed from the computer.";
             ErrorBar.Title = forgotten ? T("Pair again") : T("Couldn’t connect");
-            ErrorBar.Message = forgotten ? F($"{NameAt(address)} no longer knows this PC.") : T(error);
+            ErrorBar.Message = forgotten ? F($"{NameAt(address)} doesn’t recognize this PC.") : T(error);
             if (forgotten)
             {
                 var again = new Button { Content = T("Pair again") };
@@ -982,7 +983,7 @@ public sealed partial class MainWindow : Window
             note.Text = F($"Type this code in Laminar on {NameAt(address)}.");
             status.Severity = InfoBarSeverity.Warning;
             status.Title = T("That code didn’t match");
-            status.Message = T("Type this new one.");
+            status.Message = T("Type this new code.");
             status.IsOpen = again;
             again = true;
             until = DateTimeOffset.Now.AddSeconds(seconds);
@@ -994,7 +995,7 @@ public sealed partial class MainWindow : Window
             again = false;
             dialog.PrimaryButtonText = "";
             status.IsOpen = false;
-            note.Text = F($"Reaching {NameAt(address)}…");
+            note.Text = F($"Connecting to {NameAt(address)}…");
             busy(true);
             Connect(address, "new", error =>
             {
@@ -1053,7 +1054,7 @@ public sealed partial class MainWindow : Window
             Text = T("You’ll have to pair again to connect."),
             TextWrapping = TextWrapping.Wrap,
         };
-        if (await Dialog(F($"Forget {NameOf(c)}?"), text, T("Forget")).ShowAsync() != ContentDialogResult.Primary) return;
+        if (await Dialog(F($"Remove {NameOf(c)}?"), text, T("Remove")).ShowAsync() != ContentDialogResult.Primary) return;
         store.Change(s => s.Computers.Remove(address));
         if (selected == address) selected = null;
         bridge.Send(new { op = "forget", address });
@@ -1086,7 +1087,7 @@ public sealed partial class MainWindow : Window
         }
         if (screen is "share-ready" or "share-ask" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
         if (screen == "share-dictation-ready") (status.Dictation.State, status.Dictation.Have) = ("ready", status.Dictation.Total);
-        if (screen == "share-dictation-failed") (status.Dictation.State, status.Dictation.Why) = ("failed", "The connection was lost."); // English
+        if (screen == "share-dictation-failed") (status.Dictation.State, status.Dictation.Why) = ("failed", "Connection lost."); // English
         if (screen == "share-news") status.News = [new() { By = "Sam’s iPhone", Name = "Sam’s Apple TV" }];
         if (screen == "share-ask") status.Requests = [new() { Id = 3, Name = "Sam’s Apple TV", Address = "192.168.1.77", Via = "network" }];
         if (screen == "share-alone") (status.Addresses, status.Waiting) = ([], "tailscale"); // nobody can reach this PC yet
@@ -1110,16 +1111,16 @@ public sealed partial class MainWindow : Window
     void ShowAsk(ShareStatus st)
     {
         NewsCard.Visibility = st.News.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        NewsText.Text = string.Join("\n", st.News.Select(n => F($"{n.By} let {n.Name} use this PC.")));
+        NewsText.Text = string.Join("\n", st.News.Select(n => F($"{n.By} paired {n.Name} with this PC.")));
         var first = st.AllowPairing ? st.Requests.FirstOrDefault() : null;
         if (first?.Id != asking?.Id) AskCode.Text = "";
         (asking, askWait) = (first, st.RequestWait);
         AskCard.Visibility = first is null ? Visibility.Collapsed : Visibility.Visible;
         if (first is null) return;
         AskText.Text = F($"{first.Name} wants to use this PC");
-        AskNote.Text = first.Again ? T("That code didn’t match. Type the new one on its screen.")
-            : T("Type the 4 digits on its screen.");
-        AskFrom.Text = $"{first.Address} · {(first.Via == "tailscale" ? "Tailscale" : T("This network"))}";
+        AskNote.Text = first.Again ? T("That code didn’t match. Type the new code shown on that device.")
+            : T("Type the 4-digit code on its screen.");
+        AskFrom.Text = $"{first.Address} · {(first.Via == "tailscale" ? "Tailscale" : T("Local network"))}";
         AskReady();
     }
 
@@ -1205,18 +1206,18 @@ public sealed partial class MainWindow : Window
         loading = false;
         DeviceList.Children.Clear();
         if (st.Devices.Count == 0)
-            DeviceList.Children.Add(Row("\uE8EA", T("None yet"), T("Open Laminar on another device and pick this PC."), null, false));
+            DeviceList.Children.Add(Row("\uE8EA", T("None yet"), T("Open Laminar on another device and choose this PC."), null, false));
         foreach (var d in st.Devices)
         {
-            var seen = d.Live ? T("Streaming now") : d.LastSeen is { } t ? Ago(DateTimeOffset.FromUnixTimeSeconds((long)t)) : T("Not yet");
+            var seen = d.Live ? T("Connected") : d.LastSeen is { } t ? Ago(DateTimeOffset.FromUnixTimeSeconds((long)t)) : T("Not connected yet");
             // Its word, not its unseen edge, lines up with the switches and buttons.
             var remove = new Button { Content = T("Remove"), Margin = new Thickness(0, 0, -11, 0), Style = (Style)Application.Current.Resources["SubtleButtonStyle"] };
             remove.Click += async (_, _) =>
             {
                 var text = new TextBlock
                 {
-                    Text = d.Added.Count == 0 ? T("It’ll have to pair again to connect.")
-                        : F($"{d.Name} let in {string.Join(", ", d.Added)}. Remove all removes them too."),
+                    Text = d.Added.Count == 0 ? T("This device will have to pair again to connect.")
+                        : F($"Remove all also removes devices paired using {d.Name}: {string.Join(", ", d.Added)}."),
                     TextWrapping = TextWrapping.Wrap,
                 };
                 var dialog = Dialog(F($"Remove {d.Name}?"), text, d.Added.Count == 0 ? T("Remove") : T("Remove all"));
@@ -1237,8 +1238,8 @@ public sealed partial class MainWindow : Window
         // declined or they are gone, and as one: Windows asks about both together.
         var drivers = st.Steps.Where(s => !s.Done && (s.Id == "pads" || s.Id == "display" && share.Settings.VirtualDisplay)).ToList();
         if (drivers.Count > 0)
-            StepList.Children.Add(Row("\uE946", T("Controllers and displays"),
-                T("Optional. Lets games here use your device’s controller, and gives each device a display of its own size."), SetUp(T("Set up…"), share.InstallDrivers), false));
+            StepList.Children.Add(Row("\uE946", T("Virtual display and controllers"),
+                T("Optional. Lets games on this PC use your device’s controller and gives each device a display sized to fit it."), SetUp(T("Set up…"), share.InstallDrivers), false));
         foreach (var step in st.Steps.Where(s => !s.Done && s.Id is not ("display" or "pads")))
         {
             var setUp = step.Id switch
@@ -1251,8 +1252,8 @@ public sealed partial class MainWindow : Window
             (step.Optional ? StepList : NeedList).Children.Add(Row(step.Optional ? "\uE946" : "\uE7BA", step.Called,
                 step.Id switch
                 {
-                    "firewall" => T("Replaces older rules for Laminar. Windows asks for an administrator."),
-                    "mic" => T("Lets apps here use another device’s microphone. Needs Steam."),
+                    "firewall" => T("Replaces older firewall rules for Laminar. Windows may ask for administrator permission."),
+                    "mic" => T("Lets apps on this PC use another device’s microphone. Requires Steam."),
                     _ => step.Optional ? T("Optional") : T("Needed"),
                 }, setUp, false));
         }
@@ -1375,11 +1376,12 @@ public sealed partial class MainWindow : Window
         var here = d.Total > 0 && d.Have >= d.Total;
         var note = d.State switch
         {
-            "downloading" => F($"Downloading the speech model: {ShareDictation.Megabytes(d.Have)} of {size}"),
-            "ready" => T("Recognized on this PC, never stored."),
-            "failed" => F($"{(d.Why.Length > 0 ? T(d.Why) : T("The download stopped."))} Turn it on to try again."),
+            "downloading" => F($"Downloading speech model: {ShareDictation.Megabytes(d.Have)} of {size}"),
+            "ready" => T("Your speech is turned into text on this PC. Laminar never saves recordings."),
+            "failed" when d.Why.Length > 0 => T(d.Why),
+            "failed" => T("Couldn’t download the speech model.") + " " + T("Turn dictation on to try again."),
             _ when here => F($"The speech model is still on this PC ({size})."),
-            _ => F($"Downloads a {size} speech model from NVIDIA ([license])"),
+            _ => F($"Downloads NVIDIA’s {size} speech model ([license])."),
         };
         if (note != dictated)
         {
@@ -1481,7 +1483,7 @@ public sealed partial class MainWindow : Window
         if (!allowed) share.Refuse(Refused);
     }
 
-    static string Asking => T("Setting up… Windows asks first.");
+    static string Asking => T("Setting up… Windows may ask for permission.");
 
     /// The page says what is going on until the end of a using block. After a few
     /// seconds it also says where a Windows question may be hiding.
@@ -1491,13 +1493,13 @@ public sealed partial class MainWindow : Window
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(6);
         timer.IsRepeating = false;
-        timer.Tick += (_, _) => { if (share.Busy == what) share.Begin($"{what} {T("If nothing happens, look for its question behind this window.")}"); };
+        timer.Tick += (_, _) => { if (share.Busy == what) share.Begin($"{what} {T("If nothing happens, look for a window behind this one.")}"); };
         timer.Start();
         return new Ends(() => { timer.Stop(); share.End(); });
     }
     sealed class Ends(Action end) : IDisposable { public void Dispose() => end(); }
 
-    static string Refused => T("Sharing is still off. Turn it on again and choose Yes when Windows asks.");
+    static string Refused => T("Sharing is still off. Turn it on again, and choose Yes if Windows asks for permission.");
 
     void OnShareDisconnect(object sender, RoutedEventArgs e) => share.Send(new { cmd = "disconnect" });
     // Where viewers can reach this PC.

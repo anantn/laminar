@@ -42,7 +42,7 @@ import Sparkle
     sparkle.userDriver.dismissUpdateInstallation()
     guard let waiting, said == nil, let window = sessions?.frontWindow ?? NSApp.mainWindow else { return }
     let alert = NSAlert()
-    alert.messageText = T("Version \(waiting) is installed as soon as no session is open.")
+    alert.messageText = T("Laminar \(waiting) will install when no session is open.")
     alert.addButton(withTitle: T("OK"))
     said = alert
     alert.beginSheetModal(for: window) { _ in self.said = nil }

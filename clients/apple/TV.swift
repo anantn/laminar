@@ -141,7 +141,7 @@ struct TVHome: View {
     }
     #endif
   }
-  private var busy: Bool { link.status == T("Connecting…") || link.status == T("Forgetting…") }
+  private var busy: Bool { link.status == T("Connecting…") || link.status == T("Removing…") }
 
   private func state(_ computer: Computer) -> LinkState {
     if link.selected?.id == computer.id && (link.active || busy || link.waking != nil) { return link.linkState }
@@ -183,7 +183,7 @@ struct TVHome: View {
       if let saved = computers.saved.first(where: { $0.id == computer.id }) {
         Button(T("Sessions")) { history = saved }
         Button(T("Edit \(saved.title)")) { editing = saved }
-        Button(T("Forget \(saved.title)"), role: .destructive) { removal = saved }
+        Button(T("Remove \(saved.title)"), role: .destructive) { removal = saved }
       }
     }
   }
@@ -287,11 +287,11 @@ struct TVHome: View {
         if !result.paired { pairing = result }
       }
     }
-    .confirmationDialog(T("Forget \(removal?.title ?? "")?"),
+    .confirmationDialog(T("Remove \(removal?.title ?? "")?"),
       isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
       titleVisibility: .visible, presenting: removal
     ) { computer in
-      Button(T("Forget"), role: .destructive) { link.forget(computer.id) { computers.forget(computer) } }
+      Button(T("Remove"), role: .destructive) { link.forget(computer.id) { computers.forget(computer) } }
     } message: { computer in
       Text(T("You’ll have to pair again to connect."))
     }
@@ -563,7 +563,7 @@ struct SessionView: View {
       Button(role: .destructive) { link.disconnect() } label: { Label(T("End session"), systemImage: "xmark") }
         .focused($focus, equals: "end")
         .onMoveCommand { if $0 == .down { focus = "sound" } }
-      Text(T("Hold the click and let go to right-click. Press and slide to drag."))
+      Text(T("Press, hold, and release to right-click. Press and slide to drag."))
         .font(.system(size: 21)).foregroundStyle(Color.haze)
         .frame(maxWidth: .infinity).padding(.top, 8)
     }

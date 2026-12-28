@@ -87,7 +87,7 @@ struct LockedAccess: Codable {
 extension Computer {
   var canSignIn: Bool { mac == true || windows == true }
   var reachTitle: String {
-    mac == true ? T("Sign in to \(title) remotely") : T("Reach \(title) when it’s locked")
+    mac == true ? T("Sign in to \(title) remotely") : T("Use \(title) when it’s locked")
   }
 
   /// An address without its port, as the second connection has its own.
@@ -304,7 +304,7 @@ private final class LockedRun: @unchecked Sendable {
     guard run == nil else { return soon() }
     guard let access = LockedAccess.of(computer) else { return end(.refused) }
     (name, place, mac) = (computer.title, Self.place(of: computer), computer.mac == true)
-    let run = LockedRun(reason: mac ? T("Sign in") : T("Answer \(name) from here"))
+    let run = LockedRun(reason: mac ? T("Sign in") : T("Unlock \(name) or answer its prompts"))
     run.tell = { [weak self, weak run] in
       // One that was stopped has nothing more to say, also not about the next one.
       guard let self, let run, self.run === run else { return }
@@ -390,7 +390,7 @@ private final class LockedRun: @unchecked Sendable {
       switch why {
       case 3:
         (password, back) = ("", false)
-        over(saying: T("\(name) can’t show this screen"), T("Someone at \(name) has to answer."))
+        over(saying: T("\(name) can’t show this screen"), T("Someone needs to respond at \(name)."))
       case 2: says = T("\(name) didn’t accept that")
       case 1 where kind == .prompt: says = T("Nothing was pressed")
       default: break
@@ -405,12 +405,12 @@ private final class LockedRun: @unchecked Sendable {
     (open, seated) = (false, false)
     guard shown else { return }
     switch end {
-    case .unreachable: over(saying: T("\(name) doesn’t answer"), T("It may be off, or on another network."))
-    case .refused: over(saying: T("This \(Self.device) isn’t allowed any more"), T("Set it up again on \(name)."))
-    case .busy: over(saying: T("Another device is answering"))
+    case .unreachable: over(saying: T("Can’t reach \(name)"), T("It may be off or on another network."))
+    case .refused: over(saying: T("This \(Self.device) is no longer allowed"), T("Set it up again here."))
+    case .busy: over(saying: T("Another device is using this screen"))
     // The login window can disappear with its connection.
     case .lost where signingIn: done?()
-    case .lost: over(saying: T("Lost \(name)"))
+    case .lost: over(saying: T("Lost connection to \(name)"))
     default: break
     }
   }
@@ -459,7 +459,7 @@ private final class LockedRun: @unchecked Sendable {
     says = ""
     run?.act({ live_locked_type($0, text, 1) }) { [weak self] in
       if $0 == 1 { self?.password = "" }
-      if $0 < 0 { self?.says = T("This password can’t be typed from here") }
+      if $0 < 0 { self?.says = T("Can’t type this password remotely") }
     }
   }
   private var buttons: Set<Bool> = []
@@ -583,7 +583,7 @@ struct LockedSays: View {
   }
 }
 
-/// "gamepc asks for permission  [Answer here]  x", over the stream.
+/// "gamepc is asking for permission  [Answer here]  x", over the stream.
 struct LockedNotice: View {
   let text: String
   var action: String?
@@ -710,12 +710,12 @@ struct LockedPage: View {
     HStack(spacing: asks ? 8 : 12) {
       Image(systemName: "checkmark.shield").font(asks ? .body : .title2).foregroundStyle(Color.flow).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 1) {
-        Text(locked.kind == nil ? T("Opening \(name)") : asks ? T("\(name)’s real permission prompt") : T("\(name)’s real sign-in screen"))
+        Text(locked.kind == nil ? T("Waiting for \(name)…") : asks ? T("\(name)’s real permission prompt") : T("\(name)’s real sign-in screen"))
           .font(asks ? .subheadline.weight(.semibold) : .headline).lineLimit(2).minimumScaleFactor(0.8)
-        let more = locked.again && !locked.ready ? T("A new one, please look again") : locked.says
+        let more = locked.again && !locked.ready ? T("Check the prompt again before you answer.") : locked.says
         if reserve {
           ZStack {
-            Text(T("A new one, please look again"))
+            Text(T("Check the prompt again before you answer."))
             Text(T("Nothing was pressed"))
             Text(T("\(name) didn’t accept that"))
           }.font(.subheadline)
@@ -1014,10 +1014,10 @@ struct LockedSetup: View {
   }
   func title(_ pc: String) -> String {
     switch end {
-    case nil: T("Type this on \(pc)")
+    case nil: T("Type this code on \(pc)")
     case .joined: T("\(pc) is ready")
-    case .wrongCode: T("Those weren’t the digits")
-    case .unreachable: T("\(pc) doesn’t answer")
+    case .wrongCode: T("That code didn’t match")
+    case .unreachable: T("Can’t reach \(pc)")
     default: T("That didn’t work")
     }
   }
@@ -1025,13 +1025,12 @@ struct LockedSetup: View {
     let pc = computer.title
     return switch end {
     case .joined where computer.mac == true: T("You can now sign in to \(pc) from this \(LockedLink.device).")
-    case nil where computer.mac == true: T("At \(pc) itself, open Laminar, click Allow a device, and type this code.")
-    case nil: T("At \(pc) itself, open Laminar, choose Let a device in when locked, and type these digits.")
-    case .joined: T("You can answer its permission prompts and sign in from this \(LockedLink.device).")
-    case .wrongCode: T("Get a new code and type it on \(pc).")
-    case .unreachable: T("It may be off, or on another network.")
-    case .slow: T("It took longer than a minute. Try again with a new code.")
-    case .disagreed: T("This \(LockedLink.device) has to check that it’s you, with a face, a finger or its passcode.")
+    case nil: T("At \(pc) itself, open Laminar, click Allow a device, and type this code.")
+    case .joined: T("You can now unlock \(pc), sign in, and answer permission prompts from this \(LockedLink.device).")
+    case .wrongCode: T("Get a new code and type it in Laminar on \(pc).")
+    case .unreachable: T("It may be off or on another network.")
+    case .slow: T("That took too long. Try again with a new code.")
+    case .disagreed: T("This \(LockedLink.device) needs to verify it’s you with your face, fingerprint, or passcode.")
     default: T("Try again with a new code.")
     }
   }

@@ -719,7 +719,7 @@ enum PanelItem: String, CaseIterable {
     case .commandCtrl: return T("Command as Ctrl")
     case .keyboard: return T("Show keyboard")
     case .keys: return T("Show keys")
-    case .fit: return T("Fit")
+    case .fit: return T("Fit to screen")
     case .bringHere: return T("Bring active window here")
     case .bandwidth: return T("Bandwidth")
     case .screen: return T("Screen")
@@ -728,7 +728,7 @@ enum PanelItem: String, CaseIterable {
     case .paste: return T("Paste")
     case .sendFiles: return T("Send photos or files")
     case .sendKey: return T("Send key")
-    case .editBar: return T("Edit menu")
+    case .editBar: return T("Edit quick menu")
     case .end: return T("End session")
     }
   }
@@ -817,7 +817,7 @@ enum PanelItem: String, CaseIterable {
 /// How to type this device's code on a computer that nobody sits at (icons.json "ssh").
 enum OverSSH {
   static let title = T("Pair over SSH")
-  static let note = T("Log in to that computer over SSH, then run:")
+  static let note = T("Sign in to the computer over SSH and run:")
   static func commands(_ code: String) -> [(on: String, run: String)] {
     [
       ("Mac", "/Applications/Laminar.app/Contents/MacOS/Laminar --pair \(code)"), // English

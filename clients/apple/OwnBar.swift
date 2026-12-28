@@ -33,7 +33,7 @@ struct Shortcut: Codable, Hashable, Identifiable {
   static func keyName(_ u: UInt16) -> String { keys.first { $0.0 == u }?.1 ?? "?" }
   /// The key as a key cap writes it, short enough for the bar.
   static func capName(_ u: UInt16) -> String {
-    [44: "␣", 40: "↩", 41: "esc", 43: "⇥", 42: "⌫"][u] ?? keyName(u)
+    [44: "␣", 40: "↩", 43: "⇥", 42: "⌫"][u] ?? keyName(u)
   }
   /// The keys as words: "⌘ Space" for a Mac, "Win+Space" for a PC.
   static func spell(_ keys: [UInt16], pc: Bool = false) -> String {
@@ -267,14 +267,14 @@ struct EditBar: View {
           preview
           label(addTitle)
           tray(columns: 3)
-          Text(T("Tap a shortcut to change it. Drag a spot down here to take it off."))
+          Text(T("Tap a shortcut on the menu to change it. Drag it off the menu to remove it."))
             .font(.footnote).foregroundStyle(Color.haze)
-          Button(T("Show the first steps again")) { dismiss(); steps() }
+          Button(T("Show tutorial again")) { dismiss(); steps() }
             .font(.callout).frame(minHeight: 44)
         }.padding(.horizontal, 18).padding(.top, 4)
       }
       .background(Color.surface)
-      .navigationTitle(T("Edit menu")).navigationBarTitleDisplayMode(.inline)
+      .navigationTitle(T("Edit quick menu")).navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button(T("Reset")) { bar.reset() } }
         ToolbarItem(placement: .confirmationAction) { Button(T("Done")) { dismiss() }.bold() }
@@ -304,7 +304,7 @@ struct EditBar: View {
         label(addTitle)
         tray(columns: 3)
         Spacer(minLength: 0)
-        Button(T("Reset the menu")) { bar.reset(); picked = nil }
+        Button(T("Reset menu and shortcuts")) { bar.reset(); picked = nil }
           .buttonStyle(.plain).font(.callout).foregroundStyle(Color.haze)
       }.frame(width: 250)
       detail
@@ -313,7 +313,7 @@ struct EditBar: View {
 
   private var header: some View {
     HStack {
-      Text(T("Edit menu")).font(.title3.weight(.semibold))
+      Text(T("Edit quick menu")).font(.title3.weight(.semibold))
       Spacer()
       Button(T("Done")) { dismiss() }
         .buttonStyle(Pill(fill: .flow)).keyboardShortcut(.defaultAction)
@@ -321,7 +321,7 @@ struct EditBar: View {
   }
   #endif
 
-  private var addTitle: String { bar.full ? T("The menu is full. Take one off to add another.") : T("Add to the menu") }
+  private var addTitle: String { bar.full ? T("The menu is full. Remove a spot to add another.") : T("Add to the menu") }
   private func label(_ s: String) -> some View {
     Text(s).font(.footnote).foregroundStyle(Color.haze)
   }
@@ -367,9 +367,9 @@ struct EditBar: View {
   }
   private var dragHint: String {
     #if os(macOS)
-    T("Drag to change the order. Drag a spot down to take it off.")
+    T("Drag to change the order. Drag a spot off the menu to remove it.")
     #else
-    T("Hold and drag to change the order")
+    T("Hold and drag to change the order.")
     #endif
   }
 
@@ -393,7 +393,7 @@ struct EditBar: View {
       chipFace(id).frame(width: d, height: d).contentShape(Circle())
     }
     .buttonStyle(.plain)
-    .contextMenu { if id != OwnBar.stays { Button(T("Take off the menu")) { withAnimation(.snappy) { bar.takeOff(id) } } } }
+    .contextMenu { if id != OwnBar.stays { Button(T("Remove from menu")) { withAnimation(.snappy) { bar.takeOff(id) } } } }
     .overlay(Circle().strokeBorder(Color.flow, lineWidth: 2).opacity(picked == id ? 1 : 0))
     .help(bar.shortcut(id).map { "\($0.title(pc: windows)), \(Shortcut.spell($0.keys, pc: windows))" } ?? OwnBar.title(id))
     .accessibilityLabel(bar.shortcut(id)?.title(pc: windows) ?? OwnBar.title(id))
@@ -482,8 +482,8 @@ struct EditBar: View {
       } else {
         VStack(spacing: 8) {
           Spacer()
-          Text(picked.map { $0 == OwnBar.stays ? T("Laminar opens More and always stays.") : T("\(OwnBar.title($0)) is built in. Drag it down to take it off.") }
-               ?? T("Pick a shortcut to change it, or make a new one."))
+          Text(picked.map { $0 == OwnBar.stays ? T("Laminar opens More and can’t be removed.") : T("\(OwnBar.title($0)) is built in. Drag it on or off the menu.") }
+               ?? T("Choose a shortcut to change it, or add a new one."))
             .font(.callout).foregroundStyle(Color.haze).multilineTextAlignment(.center)
           Spacer()
         }.frame(maxWidth: .infinity)
@@ -544,7 +544,7 @@ struct ShortcutForm: View {
           Button(T("Delete shortcut"), action: delete).buttonStyle(.plain).font(.callout).foregroundStyle(Color.coral)
         }
         Spacer()
-        Text(T("Remembered on this Mac")).font(.footnote).foregroundStyle(Color.haze)
+        Text(T("Saved on this Mac")).font(.footnote).foregroundStyle(Color.haze)
       }
       #endif
     }
@@ -592,7 +592,7 @@ struct ShortcutForm: View {
         }
         ForEach(Array(parts.enumerated()), id: \.offset) { cap($0.element) }
         Spacer()
-        Text(recording ? T("Press the keys") : T("Click to change")).font(.footnote).foregroundStyle(recording ? Color.flow : Color.haze)
+        Text(recording ? T("Press shortcut keys") : T("Click to change")).font(.footnote).foregroundStyle(recording ? Color.flow : Color.haze)
       }
       .padding(.horizontal, 8).frame(height: 40)
       .background(RoundedRectangle(cornerRadius: 9).fill(Color.abyss))
@@ -638,7 +638,7 @@ struct ShortcutForm: View {
           }
         }.padding(.top, 5)
       } label: {
-        Text(T("Numbers, F-keys and arrows")).font(.footnote).foregroundStyle(Color.haze)
+        Text(T("Numbers, function keys, and arrows")).font(.footnote).foregroundStyle(Color.haze)
       }
     }
     #endif

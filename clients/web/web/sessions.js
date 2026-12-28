@@ -148,7 +148,7 @@ export async function show(name, vault, id) {
     }
     await read(mine);
   } catch (e) {
-    if (mine === turn) page(el('p', { className: 'bad', textContent: T`Couldn’t read this browser’s log. ${e.message}` }));
+    if (mine === turn) page(el('p', { className: 'bad', textContent: T`Couldn’t read this browser’s session logs. ${e.message}` }));
   }
 }
 // Again while the page is open: a running session grows.
@@ -192,7 +192,7 @@ function list() {
       old.length > 0 && el('button', { textContent: T`Delete all…`, className: 'plain', onclick: () => remove(old) })),
     el('div', { className: 'all' }, rows.map((r) => r.row)),
     !rows.length && el('div', { className: 'empty' }, el('b', { textContent: T`No sessions yet` }),
-      el('p', { textContent: T`Connect to ${at.name} and it shows up here.` })));
+      el('p', { textContent: T`Connect to ${at.name} to see your sessions here.` })));
   rows.forEach((r) => r.draw());
 }
 async function remove(gone) {
@@ -259,12 +259,12 @@ function session(s) {
     const [a, b] = shown(), close = span() < 120, time = length(b - a), when = s.live ? T`Running now` : day(s.from);
     top.replaceChildren(...(part ? [
       el('h2', { textContent: T`${clock(a, close)} to ${clock(b, close)}` }),
-      el('p', {}, s.live ? T`${time} of the running session` : when === T`Today` ? T`${time} of today’s session` : when === T`Yesterday` ? T`${time} of yesterday’s session` : T`${time} of ${when}`, ' ',
-        el('button', { className: 'plain', textContent: T`Show all of it`, onclick: reset })),
+      el('p', {}, s.live ? T`${time} of the current session` : when === T`Today` ? T`${time} of today’s session` : when === T`Yesterday` ? T`${time} of yesterday’s session` : T`${time} of ${when}`, ' ',
+        el('button', { className: 'plain', textContent: T`Reset zoom`, onclick: reset })),
     ] : [
       el('h2', { textContent: when }),
       el('p', { textContent: [s.live ? T`Since ${clock(s.from)}` : T`${clock(s.from)} to ${clock(s.to)}`, length(s.to - s.from), T`${size(s.bytes)} used`].join(' · ') }),
-      s.kept > s.from && el('p', { textContent: T`The start has dropped off. This begins ${day(s.kept)} at ${clock(s.kept)}.` }),
+      s.kept > s.from && el('p', { textContent: T`Earlier data was deleted to save space. The chart starts ${day(s.kept)} at ${clock(s.kept)}.` }),
     ]).filter(Boolean));
     facts.replaceChildren(...(s.live ? [] : [el('button', { className: 'plain', textContent: T`Delete…`, onclick: () => remove([s]) })]));
   }
@@ -280,8 +280,8 @@ function session(s) {
     const rows = rough.map((r) => row(clock(r.from, fine), r.why, () => near(r.from, r.to, Math.max(30, (r.to - r.from) * 0.15))));
     if (changes.length) {
       const last = changes.at(-1);
-      rows.push(row(clock(changes[0].at, fine), changes.length === 1 ? last.text : `${T`Codec changed ${changes.length} times.`} ${last.text}`,
-        () => near(changes[0].at, last.at, 60)));
+      const what = N(changes.length, A`Video mode changed once. ${last.text}`, A`Video mode changed ${changes.length} times. ${last.text}`);
+      rows.push(row(clock(changes[0].at, fine), what, () => near(changes[0].at, last.at, 60)));
     }
     worth.replaceChildren(...(rows.length ? [el('div', { className: 'line' }, el('b', { textContent: T`Worth a look` }),
       v.rough.length > 3 && el('button', {
@@ -290,10 +290,10 @@ function session(s) {
       })), ...rows] : []));
     const [cpu, gpu, app, own] = data.load, used = (n, name, one) => (n >= 0 ? [[name, one ? T`${n.toFixed()}% of one core` : T`${n.toFixed()}% on average`]] : []);
     const side = (name, all) => el('div', {}, el('b', { textContent: name }), el('dl', {}, all.length
-      ? all.flatMap(([k, t]) => [el('dt', { textContent: k }), el('dd', { textContent: t })]) : el('dt', { textContent: T`Not in this log` })));
-    ran.replaceChildren(el('summary', { textContent: T`Computers and codec` }), el('div', { className: 'sides' },
-      side(T`${at.name}, sending`, [...s.host, ...used(cpu, T`Processor use`), ...used(gpu, T`Graphics use`), ...used(app, 'Laminar', true)]),
-      side(T`This browser, showing`, [...s.viewer, ...used(own, 'Laminar', true)])));
+      ? all.flatMap(([k, t]) => [el('dt', { textContent: k }), el('dd', { textContent: t })]) : el('dt', { textContent: T`Not recorded for this session` })));
+    ran.replaceChildren(el('summary', { textContent: T`Devices and video` }), el('div', { className: 'sides' },
+      side(T`${at.name} (sending)`, [...s.host, ...used(cpu, T`Processor use`), ...used(gpu, T`Graphics use`), ...used(app, 'Laminar', true)]),
+      side(T`This browser (receiving)`, [...s.viewer, ...used(own, 'Laminar', true)])));
   }
 
   // The three charts on one canvas, on the same times.
@@ -311,7 +311,7 @@ function session(s) {
     return [
       [T`Delay`, T`0 to ${delay} ms`, delay, (i) => data.delay[i] || -1],
       [T`Frame rate`, T`0 to ${frames} fps`, frames, (i) => data.pictures[i]],
-      [T`Bitrate`, most(data.kbps, 1) / 1000 > mbps ? T`0 to ${mbps} Mb/s, peaks cut off` : T`0 to ${mbps} Mb/s`, mbps, (i) => data.kbps[i] / 1000],
+      [T`Data rate`, most(data.kbps, 1) / 1000 > mbps ? T`0 to ${mbps} Mb/s, peaks cut off` : T`0 to ${mbps} Mb/s`, mbps, (i) => data.kbps[i] / 1000],
     ];
   }
   const connected = (i) => data.marks[i] !== undefined && data.marks[i] !== 3 && (data.pictures[i] > 0 || data.kbps[i] > 0 || data.delay[i] > 0);
@@ -400,7 +400,7 @@ function session(s) {
     const ms = (v) => (v > 0 ? T`${v.toFixed()} ms` : '–');
     const gap = s.breaks.find((b) => b.from - 1 <= t && t <= b.to);
     values.replaceChildren(el('b', { textContent: clock(t, span() < 7200) }), ...(i >= 0 && connected(i) ? [
-      line(T`Delay`, ms(data.delay[i])), line(T`Frame rate`, T`${data.pictures[i].toFixed()} fps`), line(T`Bitrate`, rate(data.kbps[i])),
+      line(T`Delay`, ms(data.delay[i])), line(T`Frame rate`, T`${data.pictures[i].toFixed()} fps`), line(T`Data rate`, rate(data.kbps[i])),
       line(T`Longest wait`, data.delay[i] > 0 || data.wait[i] > 0 ? T`${data.wait[i].toFixed()} ms` : '–'), line(T`Lost`, T`${decimals(data.loss[i], 1)}%`),
     ] : [el('div', { textContent: gap?.why ?? T`Not connected` }),
       ...(gap && gap.to > gap.from ? [el('div', {}, el('span', { textContent: T`Back after ${length(gap.to - gap.from)}` }))] : [])]));

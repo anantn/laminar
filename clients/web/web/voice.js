@@ -52,8 +52,8 @@ export function voice({ talk, to, say, dictate, failed }) {
       } catch (e) {
         if (opening !== mine) return;
         self.stop();
-        return failed(e.name === 'NotAllowedError' ? T`This browser doesn’t let the page use the microphone.`
-          : e.name === 'NotFoundError' ? T`There is no microphone here.` : T`Microphone unavailable: ${e.message}`);
+        return failed(e.name === 'NotAllowedError' ? T`Can’t use the microphone. Check microphone access in your browser.`
+          : e.name === 'NotFoundError' ? T`Couldn’t find a microphone on this device.` : T`Microphone unavailable: ${e.message}`);
       }
     } else await opening.catch(() => {});
     if (!needed()) opening = undefined;

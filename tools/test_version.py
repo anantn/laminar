@@ -76,7 +76,7 @@ class Version(unittest.TestCase):
                     os.write(it, b".")
                     said = os.read(us, 1000).decode()
                     os.close(us), os.close(it)
-                    self.assertEqual("is out" in said, j > i, f"{have} here, {new} on the list")
+                    self.assertEqual(f"Laminar {new} is available" in said, j > i, f"{have} here, {new} on the list")
 
 
 if __name__ == "__main__":

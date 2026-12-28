@@ -30,13 +30,28 @@ const PER_ADDRESS: usize = 2;
 /// A host's answer when it checks others: ask again. Not pair.rs's UNKNOWN.
 const LATER: [u8; 33] = [b'*'; 33];
 const _: () = assert!(LATER[0] != UNKNOWN[0]);
-pub const OLD_HOST: &str = crate::listed!("This computer needs a newer Laminar for that.");
-pub const SILENT: &str = crate::listed!("This computer didn’t answer.");
+pub const OLD_HOST: &str = crate::listed!("Couldn’t pair. Laminar on the computer may need an update.");
+pub const SILENT: &str = crate::listed!("The computer didn’t respond.");
 pub const CROWDED: &str = crate::listed!("This computer is busy with other devices. Try again.");
 pub const THERE: &str = crate::listed!("This device is already paired with that computer.");
+
+// Both the computer's answer to the phone and the phone's report to
+// the new device can come from a version with the previous English keys.
+fn refusal(why: &str) -> &str {
+    match why {
+        "This computer has as many paired devices as it allows. Remove one in Laminar there first." => FULL, // English
+        "This computer doesn’t know this device any more. Pair again to connect." => FORGOTTEN, // English
+        "This computer isn’t taking new devices now. Turn on Let new devices pair in Laminar there." => ASK_OFF, // English
+        "This computer couldn’t save the new device." => ASK_UNSAVED, // English
+        "This computer needs a newer Laminar for that." => OLD_HOST, // English
+        "This computer didn’t answer." => SILENT, // English
+        other => other,
+    }
+}
+
 pub const NOT_QR: &str = crate::listed!("That isn’t a Laminar pairing code.");
-pub const NO_DEVICE: &str = crate::listed!("The new device can’t be reached. Are both on the same network?");
-pub const GONE: &str = crate::listed!("The new device no longer shows its code. Try again with a new one.");
+pub const NO_DEVICE: &str = crate::listed!("Can’t reach the new device. Make sure both devices are on the same network, then scan its code again.");
+pub const GONE: &str = crate::listed!("That code is no longer valid. Scan the new one.");
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -475,7 +490,7 @@ impl Vouch {
             .ok()
             .and_then(|mut all| all.find(|a| allowed(a.ip())))
             .and_then(|a| TcpStream::connect_timeout(&a, Duration::from_secs(4)).ok())
-            .context("This computer can’t be reached.")?;
+            .context("Can’t reach this computer.")?;
         tcp.set_nodelay(true)?;
         tcp.set_write_timeout(Some(Duration::from_secs(3)))?;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -496,7 +511,7 @@ impl Vouch {
         let sig = sig.to_bytes().to_vec();
         channel.send(&Voucher { cert: vault.cert, sig, pin: self.pin.clone(), name: self.name.clone() })?;
         let granted: Granted = channel.read(deadline).context(SILENT)?;
-        ensure!(granted.why.is_empty(), granted.why);
+        ensure!(granted.why.is_empty(), "{}", refusal(&granted.why));
         ensure!(granted.id != 0 && granted.secret.len() == 32, "invalid answer");
         // Where the phone reaches it may be the only way that works.
         let mut addresses = granted.addresses;
@@ -564,7 +579,7 @@ impl Invite {
         Self::at(name, best(all))
     }
     fn at(name: &str, at: Vec<Ipv4Addr>) -> Result<Self> {
-        ensure!(!at.is_empty(), crate::listed!("This device has no network."));
+        ensure!(!at.is_empty(), crate::listed!("Connect this device to a network, then try again."));
         let id = laminar_net::identity()?;
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         listener.set_nonblocking(true)?;
@@ -687,10 +702,18 @@ impl Shared {
             .failed
             .into_iter()
             .take(64)
-            .map(|f| Failed { name: viewer_name(&f.name), why: short(crate::texts::said(&f.why)) })
+            .map(|f| Failed { name: viewer_name(&f.name), why: short(crate::texts::said(refusal(&f.why))) })
             .collect();
         Ok(serde_json::json!({ "by": by, "added": added, "failed": failed }).to_string())
     }
+}
+
+#[test]
+fn old_pairing_refusals_use_the_current_keys() {
+    assert_eq!(refusal("This computer couldn’t save the new device."), ASK_UNSAVED); // English
+    assert_eq!(refusal("This computer didn’t answer."), SILENT); // English
+    assert_eq!(refusal(FULL), FULL);
+    assert_eq!(refusal(""), "");
 }
 
 #[cfg(test)]

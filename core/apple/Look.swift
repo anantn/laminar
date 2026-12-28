@@ -46,10 +46,10 @@ enum LinkState {
   var name: String {
     switch self {
     case .ready: T("Ready")
-    case .connecting: T("Connecting")
-    case .streaming: T("Streaming")
+    case .connecting: T("Connecting…")
+    case .streaming: T("Connected")
     case .adapting: T("Adapting")
-    case .reconnecting: T("Reconnecting")
+    case .reconnecting: T("Reconnecting…")
     case .lost: T("Lost")
     case .asleep: T("Asleep")
     case .unreachable: T("Unreachable")
@@ -199,9 +199,9 @@ extension Date {
     let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: self),
                                                to: Calendar.current.startOfDay(for: .now)).day ?? 7
     let time = formatted(date: .omitted, time: .shortened)
-    if days == 0 { return T("Last connected today, \(time)") }
-    if days == 1 { return T("Last connected yesterday, \(time)") }
-    return T("Last connected \(days < 7 ? formatted(.dateTime.weekday(.wide)) : formatted(date: .abbreviated, time: .omitted)), \(time)")
+    if days == 0 { return T("Last connected today at \(time)") }
+    if days == 1 { return T("Last connected yesterday at \(time)") }
+    return T("Last connected \(days < 7 ? formatted(.dateTime.weekday(.wide)) : formatted(date: .abbreviated, time: .omitted)) at \(time)")
   }
 }
 
@@ -270,8 +270,8 @@ struct AskCard: View {
   var body: some View {
     VStack(spacing: 8) {
       Text(T("\(request.name) wants to use this Mac")).fontWeight(.semibold)
-      Text(request.again ? T("That code didn’t match. Type the new one on its screen.")
-        : T("Type the 4 digits on its screen."))
+      Text(request.again ? T("That code didn’t match. Type the new code shown on that device.")
+        : T("Type the 4-digit code on its screen."))
         .font(.callout).foregroundStyle(request.again ? AnyShapeStyle(Color.lostText) : AnyShapeStyle(.secondary))
         .fixedSize(horizontal: false, vertical: true)
       TextField(T("Code"), text: Binding(get: { code }, set: { code = String($0.filter { $0.isASCII && $0.isNumber }.prefix(4)) }),
@@ -283,7 +283,7 @@ struct AskCard: View {
         Button(T("Decline"), action: decline).buttonStyle(.bordered)
         Button(wait > 0 ? T("Wait \(wait) s") : T("Pair"), action: send).buttonStyle(.borderedProminent).disabled(!ready)
       }
-      Text("\(request.address) · \(request.via == "tailscale" ? T("Tailscale") : T("This network"))")
+      Text("\(request.address) · \(request.via == "tailscale" ? T("Tailscale") : T("Local network"))")
         .font(.footnote).foregroundStyle(.secondary)
     }.multilineTextAlignment(.center).frame(maxWidth: .infinity)
   }
@@ -296,9 +296,9 @@ struct LetInCard: View {
   var body: some View {
     VStack(spacing: 8) {
       ForEach(Array(news.enumerated()), id: \.offset) { _, one in
-        Text(T("\(one.by) let \(one.name) use this Mac.")).fixedSize(horizontal: false, vertical: true)
+        Text(T("\(one.by) paired \(one.name) with this Mac.")).fixedSize(horizontal: false, vertical: true)
       }
-      Text(T("If that wasn’t you, remove it under Paired devices.")).font(.callout).foregroundStyle(.secondary)
+      Text(T("If you didn’t allow this, remove the device under Paired devices.")).font(.callout).foregroundStyle(.secondary)
       Button(T("OK"), action: seen).buttonStyle(.bordered)
     }.multilineTextAlignment(.center).frame(maxWidth: .infinity)
   }

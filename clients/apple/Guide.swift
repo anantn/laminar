@@ -41,10 +41,10 @@ struct GuidePlan: Equatable {
         title: T("Let your devices control this Mac"),
         steps: [T("Click **+** below the list and choose **Laminar**."),
                 T("Click **Override System Protections**, not Choose Apps."),
-                T("macOS lists what full control means. Scroll down and click **OK** for each of them, then **Allow System & App Protection Override**."),
+                T("macOS lists what full control includes. Scroll down, click **OK** for each item, and then click **Allow System & App Protection Override**."),
                 T("Enter your password and click **Modify Settings**.")],
-        missing: T("Laminar isn’t offered?"),
-        easier: T("Easier: click **Cancel**, then **+** again, and choose **Laminar** under Recently Requested.")
+        missing: T("Don’t see Laminar?"),
+        easier: T("If **Laminar** is under Recently Requested, click **Cancel**, then **+**, and choose **Laminar**.")
       ) { s in
         if s.menu || s.picker { return 0 }
         if s.sheets.contains(where: { $0.width < 350 && $0.height >= 330 }) { return 3 }
@@ -60,8 +60,8 @@ struct GuidePlan: Equatable {
     let last = steps.count - 1
     return GuidePlan(
       title: title, steps: steps,
-      missing: T("Laminar isn’t in the list?"),
-      easier: T("Easier: click **Cancel** and turn on **Laminar** in the list.")
+      missing: T("Don’t see Laminar in the list?"),
+      easier: T("If **Laminar** is already in the list, click **Cancel** and turn it on there.")
     ) { s in
       if s.menu || s.picker { return 0 }
       guard let sheet = s.sheets.first(where: { $0.width < 350 }) else { return s.sheets.isEmpty ? 0 : nil }
@@ -290,7 +290,7 @@ struct GuideCard: View {
           .buttonStyle(.plain).foregroundStyle(.secondary).help(T("Close")).accessibilityLabel(T("Close"))
       }
       if guide.limited && guide.step == 0 && !guide.picking {
-        Text(styled(T("Laminar is only allowed for some apps now. Select it in the list and click **−** first.")))
+        Text(styled(T("Laminar can only control some apps right now. Select Laminar in the list and click **−** first.")))
           .foregroundStyle(Color.lostText).fixedSize(horizontal: false, vertical: true)
       }
       if !guide.picking {
@@ -328,7 +328,7 @@ struct GuideCard: View {
         Text(styled(plan.easier)).fixedSize(horizontal: false, vertical: true)
         Divider()
         HStack(alignment: .firstTextBaseline) {
-          Text(styled(T("Still missing? Copy its location, then press **⇧⌘G**, **⌘V** and **Return** twice."))).fixedSize(horizontal: false, vertical: true)
+          Text(styled(T("Still don’t see it? Copy its location, press **⇧⌘G**, then **⌘V**, and then **Return** twice."))).fixedSize(horizontal: false, vertical: true)
           Spacer(minLength: 8)
           Button(copied ? T("Copied") : T("Copy")) {
             NSPasteboard.general.clearContents()
@@ -340,9 +340,9 @@ struct GuideCard: View {
       .onAppear { copied = false }
     } else if guide.step == 0 {
       HStack(alignment: .firstTextBaseline) {
-        Text(guide.asked ? T("Asked. Look again.") : plan.missing).fixedSize(horizontal: false, vertical: true)
+        Text(guide.asked ? T("Check System Settings again.") : plan.missing).fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 8)
-        if !guide.asked { Button(T("Ask again")) { guide.again() }.controlSize(.small) }
+        if !guide.asked { Button(T("Ask macOS again")) { guide.again() }.controlSize(.small) }
       }.font(.footnote).foregroundStyle(.secondary)
     }
   }

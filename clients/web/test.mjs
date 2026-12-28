@@ -64,7 +64,7 @@ try {
   const admin = join(out, 'admin_front'), watch = join(out, 'watch'), asks = join(out, 'asks');
   const visible = () => page.evaluate(() => {
     const toast = document.getElementById('toast');
-    return !toast.hidden && toast.textContent.includes('runs as administrator');
+    return !toast.hidden && toast.textContent.includes('is running as administrator');
   });
   try {
     await writeFile(watch, '');
@@ -179,7 +179,7 @@ try {
   await plays('after a reload and a key');
   const link = await page.context().newPage();
   await link.goto(`http://${PAGE}/#desk`);
-  await wait('the link to find it busy', async () => /another device/.test(await link.locator('#note').textContent()));
+  await wait('the link to find it busy', async () => /The computer is in use/.test(await link.locator('#note').textContent()));
   await link.close();
   if (!(await state())?.controlling) throw new Error('a link took the session over');
   results['reload and link'] = await settled('link');
@@ -188,7 +188,7 @@ try {
   // doesn't fight for it, then takes it back when asked.
   const other = await page.context().newPage();
   await other.goto(`http://${PAGE}/`);
-  await wait('the other tab to find it busy', async () => /another device/.test(await other.locator('#note').textContent()));
+  await wait('the other tab to find it busy', async () => /The computer is in use/.test(await other.locator('#note').textContent()));
   await other.getByRole('button', { name: 'Desk' }).click();
   await opened(other);
   await wait('the takeover notice', async () => /took over/.test(await page.locator('#note').textContent()));
@@ -221,7 +221,7 @@ try {
   results['back after silence, ms'] = Date.now() - at;
   results['picture after silence'] = await settled('silence');
   desk.kill('SIGKILL');
-  await wait('the lost notice', () => shown('Lost'), 20000);
+  await wait('the lost notice', () => shown('Lost connection to '), 20000);
   await page.screenshot({ path: join(out, 'lost.png') });
   at = Date.now();
   const next = run('examples/desk', HOST, join(out, 'font'), out);

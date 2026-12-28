@@ -47,7 +47,7 @@
           <TextBlock x:Name="When" Style="{StaticResource SubtitleTextBlockStyle}" />
           <StackPanel Orientation="Horizontal" Spacing="4">
             <TextBlock x:Name="WhenNote" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <HyperlinkButton x:Name="AllButton" Content="{local:Tr Text='Show all of it'}" Padding="6,0" Click="OnAll" />
+            <HyperlinkButton x:Name="AllButton" Content="{local:Tr Text='Reset zoom'}" Padding="6,0" Click="OnAll" />
           </StackPanel>
           <TextBlock x:Name="KeptNote" Style="{StaticResource CardNote}" TextWrapping="Wrap" />
         </StackPanel>
@@ -86,7 +86,7 @@
 
         <local:HistoryLanes x:Name="Lanes" Canvas.ZIndex="1" />
 
-        <Expander x:Name="RanOn" Header="{local:Tr Text='Computers and codec'}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+        <Expander x:Name="RanOn" Header="{local:Tr Text='Devices and video'}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
           <Grid x:Name="Sides" ColumnSpacing="24">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*" />

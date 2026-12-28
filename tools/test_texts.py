@@ -4,7 +4,10 @@ import subprocess
 import tempfile
 import unittest
 
-import texts
+if __package__:
+    from . import texts
+else:
+    import texts
 
 
 def shown(name, code):
@@ -21,7 +24,7 @@ class Reading(unittest.TestCase):
         self.assertEqual(shown("a.rs", "fn a<'a>() { p.text(&format!(\"Pair with {host}\")) }"), same)
         self.assertEqual(shown("a.js", "const r = /['\"`]/; show(`Pair with ${host.name}`);"), same)
         self.assertEqual(shown("a.xaml", '<Button Content="Pair now"/><!-- <Button Content="Not this"/> -->'), ["Pair now"])
-        self.assertEqual(shown("a.html", '<p title="Pair now">Not\n  yet</p>'), ["Pair now", "Not yet"])
+        self.assertEqual(shown("a.html", '<p title="Pair now">Not connected\n  yet</p>'), ["Pair now", "Not connected yet"])
 
     def test_a_string_inside_a_part_is_not_the_end(self):
         self.assertEqual(shown("a.swift", r'Text("Saved \(ok ? "a" : "b") files here") + Text("More to come")'), ["Saved {ok} files here", "More to come"])
@@ -90,8 +93,8 @@ class Whole(unittest.TestCase):
         self.assertEqual(texts.problems(self.root), ["clients/apple/B.swift:2 has a straight apostrophe. Write it with ’: It didn’t work"])
 
     def test_a_text_within_a_part(self):
-        self.put("clients/windows/app/A.xaml.cs", 'a = $"{address} · {(there ? T("This network") : T("Far away"))}";')
-        self.assertLessEqual({"This network", "Far away"}, set(texts.collect(self.root)))
+        self.put("clients/windows/app/A.xaml.cs", 'a = $"{address} · {(there ? T("Local network") : T("Far away"))}";')
+        self.assertLessEqual({"Local network", "Far away"}, set(texts.collect(self.root)))
 
     def test_a_made_up_language(self):
         self.put("clients/windows/app/A.xaml.cs", 'a = N(n, $"1 file for {who}", $"{n} files for {who}");')

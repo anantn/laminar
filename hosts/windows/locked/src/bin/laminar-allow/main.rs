@@ -126,7 +126,7 @@ mod setup {
             if let Some(program) = program? {
                 let program = Handle(program);
                 if WaitForSingleObject(program.0, 30_000) != WAIT_OBJECT_0 {
-                    return Err("The service doesn't stop, so nothing was changed. Restart the PC and try again".into());
+                    return Err("Couldn't stop the service, so nothing was changed. Restart this PC and try again".into());
                 }
             }
             Ok(true)
@@ -137,7 +137,7 @@ mod setup {
     pub fn let_in() -> Done {
         Ok(window::open(Page { head: "Getting ready…".into(), ..Page::default() }, |window, did| {
             if let Err(e) = through(window, &did) {
-                window.show(Page { head: "That didn’t work".into(), note: e.to_string(), yes: "Close", ..Page::default() });
+                window.show(Page { head: "Laminar couldn’t allow this device".into(), note: e.to_string(), yes: "Close", ..Page::default() });
                 let _ = did.recv();
             }
         })?)
@@ -249,7 +249,7 @@ mod setup {
         };
         // An old copy of the app would bring back faults that are repaired here.
         if new && version(&to) > VERSION {
-            return Err("This PC has a newer one already. Update Laminar first".into());
+            return Err("This PC already has a newer version. Update Laminar first".into());
         }
         let as_new = |name: &str| to.join(format!("{name}.new"));
         let as_old = |name: &str| to.join(format!("{name}.old"));
@@ -257,7 +257,7 @@ mod setup {
         // that could come back in its place.
         for name in PROGRAMS {
             if as_old(name).exists() && fs::remove_file(as_old(name)).is_err() {
-                return Err("Another window of this program is still open. Close it and try again".into());
+                return Err("Another Laminar setup window is still open. Close it and try again".into());
             }
         }
         for (name, bytes) in PROGRAMS.into_iter().zip(brought).filter(|_| new) {
@@ -414,10 +414,10 @@ mod setup {
             }
         });
         wait(&words, |now| match now {
-            Now::Waits => println!("On the other device, choose this PC in Laminar and set up \"Reach it when it's locked\".\nWaiting for it. Close this window to stop."),
+            Now::Waits => println!("On the other device, choose this PC in Laminar and set up \"Use it when it's locked\".\nWaiting for it. Close this window to stop."),
             Now::Again(why) => println!("That didn't work: {why}.\nWaiting for the next try."),
             Now::Asks(kind, from) => {
-                print!("\n{kind} at {from} asks. Type the 4 digits it shows: ");
+                print!("\n{kind} at {from} asks. Type the 4-digit code it shows: ");
                 let _ = std::io::stdout().flush();
             }
             Now::Agrees => {}

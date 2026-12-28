@@ -13,7 +13,7 @@ export function keyName(u) {
   if (u >= 58 && u <= 69) return `F${u - 57}`;
   return '?';
 }
-export const capName = (u) => ({ 44: '␣', 40: '↩', 41: 'esc', 43: '⇥', 42: '⌫' })[u] ?? keyName(u);
+export const capName = (u) => ({ 44: '␣', 40: '↩', 43: '⇥', 42: '⌫' })[u] ?? keyName(u);
 // "⇧⌘ 4" for a Mac, "Shift+Win+4" for a PC.
 export function spell(keys, pc) {
   const mods = MODIFIERS.filter(([u]) => keys.includes(u));

@@ -107,12 +107,12 @@ const MOST: usize = 8192;
 /// The viewers this process has removed, in order. A host that waits has a list
 /// of its own and takes them off that.
 pub(crate) static GONE: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
-pub const UNAVAILABLE: &str = crate::listed!("This computer is busy or out of reach. End any other session on it and try again.");
-pub const FULL: &str = crate::listed!("This computer has as many paired devices as it allows. Remove one in Laminar there first.");
-pub const BUSY: &str = crate::listed!("This computer is showing on another device. End that session first.");
+pub const UNAVAILABLE: &str = crate::listed!("The computer is busy or can’t be reached. End any other session on it and try again.");
+pub const FULL: &str = crate::listed!("The computer has reached its limit of paired devices. Remove one in Laminar there first.");
+pub const BUSY: &str = crate::listed!("The computer is in use. End the other session first.");
 /// The host has no pairing with this viewer's id (removed while away, or
 /// never saved). Offer to pair again; never forget the saved pairing for it.
-pub const FORGOTTEN: &str = crate::listed!("This computer doesn’t know this device any more. Pair again to connect.");
+pub const FORGOTTEN: &str = crate::listed!("The computer doesn’t recognize this device. Pair again to connect.");
 /// The host's whole answer to a viewer id it doesn't know: always these
 /// bytes, nothing about the host.
 const UNKNOWN: [u8; 33] = [b'~'; 33];
@@ -141,7 +141,7 @@ pub const REMOVED: &str = crate::listed!("This device was removed from the compu
 pub const RESTARTING: &str = crate::listed!("Laminar is restarting on the computer.");
 /// Not final: Windows shows a permission prompt on the host, and no program
 /// there may change displays until someone answers it. Dial again later.
-pub const ASKING: &str = crate::listed!("Windows is asking for permission on the computer. Someone there needs to answer it.");
+pub const ASKING: &str = crate::listed!("The computer may be asking for permission. Someone there needs to respond.");
 /// The host ended its session for this viewer's takeover: dial again.
 pub const RETRY: &str = "host released its session";
 pub const PEER_ENDED: &str = "peer ended session";
@@ -633,14 +633,14 @@ pub(crate) fn ask_in(stream: &mut TcpStream, code: &str, name: &str, stops: u64)
 /// Changes when the person at the new device gives up (live_stop_asking).
 pub static STOPS: AtomicU64 = AtomicU64::new(0);
 /// The host can't take a code from this device: it shows one of its own.
-pub const ASK_OLD: &str = crate::listed!("This computer needs a newer Laminar for that.");
-pub const ASK_OFF: &str = crate::listed!("This computer isn’t taking new devices now. Turn on Let new devices pair in Laminar there.");
-pub const ASK_UNSAVED: &str = crate::listed!("This computer couldn’t save the new device.");
-pub const ASK_LATE: &str = crate::listed!("Nobody typed the code on the computer in time.");
-pub const ASK_DECLINED: &str = crate::listed!("Someone at the computer said no.");
+pub const ASK_OLD: &str = crate::listed!("Couldn’t pair. Laminar on the computer may need an update.");
+pub const ASK_OFF: &str = crate::listed!("The computer isn’t accepting new devices. Turn on Let new devices pair in Laminar there.");
+pub const ASK_UNSAVED: &str = crate::listed!("The computer couldn’t save the pairing. Try again.");
+pub const ASK_LATE: &str = crate::listed!("No one typed the code on the computer in time. Try again.");
+pub const ASK_DECLINED: &str = crate::listed!("Someone at the computer declined.");
 pub const ASK_STOPPED: &str = crate::listed!("Pairing stopped.");
 /// After [ASK_TRIES] codes that failed, one after the other.
-pub const ASK_WRONG: &str = crate::listed!("The codes didn’t match. If they were typed right, something on this network may be in between.");
+pub const ASK_WRONG: &str = crate::listed!("The codes didn’t match. If you typed them correctly, someone may be intercepting the connection.");
 /// How asking can end without a pairing.
 pub(crate) const ASK_ENDS: [&str; 6] = [ASK_OLD, ASK_OFF, ASK_LATE, ASK_DECLINED, ASK_STOPPED, ASK_WRONG];
 /// Codes a device tries before it gives up. Each meets one answer only.

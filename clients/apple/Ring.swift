@@ -363,7 +363,7 @@ struct RingGlass<S: Shape>: ViewModifier {
 #if os(iOS) || os(macOS)
 /// The first session on this device: three steps that show the menu, each done
 /// by doing it, however it is done. Only the last one or Skip ends them; what
-/// closes the menu before that doesn't. Edit menu shows them again.
+/// closes the menu before that doesn't. Edit quick menu shows them again.
 @MainActor final class Lesson: ObservableObject {
   /// 0: none. 4: all done, and where to find them again.
   @Published private(set) var step = 0
@@ -433,11 +433,11 @@ struct LessonCard: View {
   @ObservedObject var lesson: Lesson
   private var words: (String, String) {
     switch lesson.step {
-    case 1: (T("Pull in from either side"), T("Slide a thumb in from the left or right edge, then let go."))
-    case 2 where !lesson.out: (T("Tap a spot"), T("Pull in again and let go, then tap one."))
-    case 2: (T("Tap a spot"), T("Laminar has the rest. Tap the middle or outside to close."))
-    case 3: (T("Or do it in one go"), T("Pull in, keep sliding to a spot and let go there."))
-    default: (T("That’s the menu"), T("To see these steps again, open Laminar, then Edit menu."))
+    case 1: (T("Open the quick menu"), T("Slide in from the left or right edge, then let go."))
+    case 2 where !lesson.out: (T("Tap a spot"), T("Slide in again and let go, then tap a spot."))
+    case 2: (T("Tap a spot"), T("Tap Laminar for more controls. Tap the center or outside to close."))
+    case 3: (T("Or do it in one motion"), T("Slide in, keep sliding to a spot, and let go."))
+    default: (T("That’s the quick menu"), T("To see these steps again, tap Laminar, then Edit quick menu."))
     }
   }
   var body: some View {

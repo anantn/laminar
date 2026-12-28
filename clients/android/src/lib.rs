@@ -723,7 +723,7 @@ fn stream(
     (held.touch.direct, held.touch.mac_keys) = (direct, mac_keys);
     held.fit();
     if std::mem::take(&mut held.dictating) {
-        tell(state, tr!("Dictation stopped: the connection dropped"));
+        tell(state, tr!("Dictation stopped: the connection ended"));
     }
     let mut caption = String::new();
     PHYSICAL.store(viewer.physical_keys(), Relaxed);
@@ -789,7 +789,7 @@ fn stream(
                 }
                 // Spoken words need a focused field on an unlocked computer.
                 Event::Set(7, _) if s.locked != 0 || s.controlling == 0 => {
-                    tell(state, tr!("{name} can’t take typing right now", name = viewer.name()));
+                    tell(state, tr!("Can’t dictate to {name} right now.", name = viewer.name()));
                 }
                 Event::Set(7, _) => viewer.dictate(true)?,
                 Event::Set(12, on) => {
@@ -814,7 +814,7 @@ fn stream(
                                 held.microphone = mic;
                             }
                             if mic && used == Some(false) {
-                                tell(state, tr!("Your microphone opens only while an app on {name} listens", name = viewer.name()));
+                                tell(state, tr!("Your microphone is shared only while an app on {name} uses it.", name = viewer.name()));
                             }
                         }
                         9 => return Ok(End::Chose(1, value.max(0) as u32)),
@@ -876,7 +876,7 @@ fn stream(
         if listening != used {
             (used, dirty) = (listening, true);
             if mic && used == Some(true) && !std::mem::replace(&mut explained, true) {
-                tell(state, tr!("An app on {name} is using your microphone", name = viewer.name()));
+                tell(state, tr!("{name} is using your microphone.", name = viewer.name()));
             }
         }
         listen(viewer, mic && used != Some(false) && held.plane.1.get(), held.dictating)?;
@@ -1444,7 +1444,7 @@ extern "C" fn android_ask(request: *const c_char) -> *mut c_char {
             }
             Some("vouch") => {
                 let c = load(Path::new(r["dir"].as_str().unwrap_or_default()));
-                let c = c.into_iter().find(|c| c.address == address).with_context(|| tr!("Its pairing here can’t be read."))?;
+                let c = c.into_iter().find(|c| c.address == address).with_context(|| tr!("Couldn’t read this device’s pairing. Reopen Laminar and try again."))?;
                 let vouch = SCANNED.lock().unwrap().1.clone().context(vouch::GONE)?;
                 vouch.add(&c.saved, r["at"].as_str().unwrap_or_default(), c.title())?;
                 return Ok(json!({}));

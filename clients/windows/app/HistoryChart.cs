@@ -262,7 +262,7 @@ public abstract class HistoryTimeline : UserControl
         {
             lines.Add((T("Delay"), data.Delay[i] > 0 ? F($"{data.Delay[i]:0} ms") : "–"));
             lines.Add((T("Frame rate"), F($"{data.Frames[i]:0} fps")));
-            lines.Add((T("Bitrate"), HistoryText.Rate(data.Kbps[i])));
+            lines.Add((T("Data rate"), HistoryText.Rate(data.Kbps[i])));
             lines.Add((T("Longest wait"), data.Delay[i] > 0 || data.Wait[i] > 0 ? F($"{data.Wait[i]:0} ms") : "–"));
             lines.Add((T("Lost"), $"{data.Loss[i]:0.0}%"));
         }
@@ -303,7 +303,7 @@ public sealed class HistoryRibbon : HistoryTimeline
     const double Dots = 0, Height0 = 22;
     protected override (double Top, double Bottom) Span => (Dots, Dots + Height0);
     protected override double Tall => Dots + Height0 + 22;
-    public HistoryRibbon() => AutomationProperties.SetName(this, T("How it went over time"));
+    public HistoryRibbon() => AutomationProperties.SetName(this, T("Session quality over time"));
 
     protected override void Paint(HistoryInk ink)
     {
@@ -353,7 +353,7 @@ public sealed class HistoryLanes : HistoryTimeline
 
     protected override (double Top, double Bottom) Span => (Head - 4, Tall);
     protected override double Tall => 3 * (Head + High) + 2 * Gap;
-    public HistoryLanes() => AutomationProperties.SetName(this, T("Delay, frame rate and bitrate over time"));
+    public HistoryLanes() => AutomationProperties.SetName(this, T("Delay, frame rate, and data rate over time"));
 
     static double Floor(int lane) => lane * (Head + High + Gap) + Head + High;
     static double Place(Lane l, int lane, double v) => Floor(lane) - Math.Min(v / l.Top, 1) * High;
@@ -377,7 +377,7 @@ public sealed class HistoryLanes : HistoryTimeline
         [
             new(T("Delay"), F($"0 to {delay:0} ms"), delay, i => data.Delay[i] > 0 ? data.Delay[i] : -1),
             new(T("Frame rate"), F($"0 to {frames:0} fps"), frames, i => data.Frames[i]),
-            new(T("Bitrate"), cut ? F($"0 to {mbps:0.##} Mb/s, peaks cut off") : F($"0 to {mbps:0.##} Mb/s"), mbps, i => data.Kbps[i] / 1000.0),
+            new(T("Data rate"), cut ? F($"0 to {mbps:0.##} Mb/s, peaks cut off") : F($"0 to {mbps:0.##} Mb/s"), mbps, i => data.Kbps[i] / 1000.0),
         ];
         var times = Clock().Times;
         for (var n = 0; n < lanes.Length; n++)

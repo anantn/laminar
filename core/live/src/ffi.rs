@@ -987,23 +987,23 @@ pub(super) extern "C" fn live_end(l: &mut Live, reason: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_path(l: &Live) -> *const c_char {
     match l.path {
-        pair::BUSY => c"This computer is showing on another device. End that session first.", // English
+        pair::BUSY => c"The computer is in use. End the other session first.", // English
         pair::TAKEN_OVER => c"Another device took over this session.", // English
         pair::DISCONNECTED => c"Someone ended this session on the computer.", // English
         pair::REMOVED => c"This device was removed from the computer.", // English
         pair::RESTARTING => c"Laminar is restarting on the computer.", // English
-        pair::ASKING => c"Windows is asking for permission on the computer. Someone there needs to answer it.", // English
+        pair::ASKING => c"The computer may be asking for permission. Someone there needs to respond.", // English
         "no HEVC decoder" => c"no HEVC decoder",
-        pair::FULL => c"This computer has as many paired devices as it allows. Remove one in Laminar there first.", // English
-        pair::ASK_OLD => c"This computer needs a newer Laminar for that.", // English
-        pair::ASK_OFF => c"This computer isn’t taking new devices now. Turn on Let new devices pair in Laminar there.", // English
-        pair::FORGOTTEN => c"This computer doesn’t know this device any more. Pair again to connect.", // English
-        pair::ASK_UNSAVED => c"This computer couldn’t save the new device.", // English
-        pair::ASK_LATE => c"Nobody typed the code on the computer in time.", // English
-        pair::ASK_DECLINED => c"Someone at the computer said no.", // English
+        pair::FULL => c"The computer has reached its limit of paired devices. Remove one in Laminar there first.", // English
+        pair::ASK_OLD => c"Couldn’t pair. Laminar on the computer may need an update.", // English
+        pair::ASK_OFF => c"The computer isn’t accepting new devices. Turn on Let new devices pair in Laminar there.", // English
+        pair::FORGOTTEN => c"The computer doesn’t recognize this device. Pair again to connect.", // English
+        pair::ASK_UNSAVED => c"The computer couldn’t save the pairing. Try again.", // English
+        pair::ASK_LATE => c"No one typed the code on the computer in time. Try again.", // English
+        pair::ASK_DECLINED => c"Someone at the computer declined.", // English
         pair::ASK_STOPPED => c"Pairing stopped.", // English
-        pair::ASK_WRONG => c"The codes didn’t match. If they were typed right, something on this network may be in between.", // English
-        pair::UNAVAILABLE => c"This computer is busy or out of reach. End any other session on it and try again.", // English
+        pair::ASK_WRONG => c"The codes didn’t match. If you typed them correctly, someone may be intercepting the connection.", // English
+        pair::UNAVAILABLE => c"The computer is busy or can’t be reached. End any other session on it and try again.", // English
         ice::STRICT => c"can't reach: both networks are strict",
         ice::UNREACHABLE => c"can't reach: no direct UDP path",
         "direct LAN" => c"direct LAN",
@@ -1329,7 +1329,7 @@ pub(super) extern "C" fn live_controlling(l: &mut Live, enabled: i32) -> i32 {
         l.control(Message::Controlling(enabled != 0))?;
         l.timing.controlling = enabled != 0;
         if enabled == 0 {
-            l.dictation.desk.cancel(crate::listed!("Dictation stopped: the computer isn’t allowing control"));
+            l.dictation.desk.cancel(dictate::LOST_CONTROL);
         }
         Ok(1)
     })

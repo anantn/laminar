@@ -36,7 +36,7 @@ cat > "$stage/Contents/Info.plist" <<PLIST
 <key>LaminarLoginVersion</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
-<key>NSLocalNetworkUsageDescription</key><string>Lets your devices reach this Mac before anyone signs in.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Let your devices find this Mac before anyone signs in.</string>
 </dict></plist>
 PLIST
 bash clients/apple/minimum.sh "$stage"

@@ -152,7 +152,7 @@ impl Source<'_> {
                     break;
                 }
                 fs::remove_file(&part)?;
-                ensure!(again, crate::listed!("The download was damaged. Try again."));
+                ensure!(again, crate::listed!("The downloaded file was damaged. Try again."));
             }
             match f.folder {
                 None => fs::rename(&part, dir.join(f.name))?,
@@ -192,7 +192,7 @@ fn unpack(dir: &Path, archive: &Path, folder: &str) -> Result<()> {
     command.args(["--strip-components", "1"]);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let done = command.status()?;
-    ensure!(done.success(), crate::listed!("The model couldn’t be saved. Check that there is enough disk space."));
+    ensure!(done.success(), crate::listed!("Couldn’t save the download. Make sure there’s enough disk space."));
     clear(&to)?; // one that lost its library
     Ok(fs::rename(&new, to)?)
 }
@@ -229,10 +229,10 @@ fn curl(url: &str, to: &Path, stop: &AtomicBool) -> Result<()> {
                 wait *= 2;
             }
             Some(23) => {
-                bail!(crate::listed!("The model couldn’t be saved. Check that there is enough disk space."))
+                bail!(crate::listed!("Couldn’t save the download. Make sure there’s enough disk space."))
             }
             Some(5..=7 | 18 | 28 | 35 | 52 | 56) => {
-                bail!(crate::listed!("The download server can’t be reached. Check the connection and try again."))
+                bail!(crate::listed!("Couldn’t reach the download server. Check your internet connection and try again."))
             }
             code => {
                 eprintln!("speech model: curl ended with {}", code.unwrap_or(-1));
@@ -279,7 +279,7 @@ fn curl_once(url: &str, to: &Path, stop: &AtomicBool) -> Result<Option<i32>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .context(crate::listed!("The download needs curl, which isn’t installed."))?;
+        .context(crate::listed!("The download needs curl. Install it and try again."))?;
     let mut bytes = child.stdout.take().context("curl")?;
     // Ends with curl. If the disk is full, curl ends with it.
     let writer = thread::spawn(move || std::io::copy(&mut bytes, &mut file).is_ok());
@@ -382,7 +382,7 @@ fn setup(source: &'static Source, dir: &Path, action: i32) -> Result<(i32, u64, 
                         }
                         if began.elapsed() > Duration::from_secs(10) {
                             *failure.lock().unwrap() =
-                                Some(crate::listed!("Files of the speech model are still in use. Try again later.").into());
+                                Some(crate::listed!("Couldn’t delete all the files. Try again later.").into());
                             break;
                         }
                         thread::sleep(Duration::from_millis(100));
@@ -549,7 +549,7 @@ mod tests {
         // A damaged file is never used.
         fs::write(server.path().join("model"), vec![8u8; 300_000])?;
         setup(source, &dir, 1)?;
-        assert_eq!(wait(source, &dir).2, "The download was damaged. Try again.");
+        assert_eq!(wait(source, &dir).2, "The downloaded file was damaged. Try again.");
         assert!(!dir.join("model").exists() && !dir.join("model.part").exists());
         // The rest of a partial download is enough.
         fs::write(server.path().join("model"), &body)?;

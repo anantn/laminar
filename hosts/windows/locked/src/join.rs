@@ -33,16 +33,16 @@ fn take(stream: &mut TcpStream, got: &mut Vec<u8>, most: u64) -> Done<Vec<u8>> {
     let until = Instant::now() + Duration::from_secs(most);
     let mut buf = [0; 4096];
     loop {
-        if let Some(record) = unframe(got, RECORD).map_err(|_| "not a Laminar device")? {
+        if let Some(record) = unframe(got, RECORD).map_err(|_| "Laminar couldn’t read the device’s request")? {
             return Ok(record);
         }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err("the device took too long".into());
+            return Err("the device took too long to respond".into());
         }
         stream.set_read_timeout(Some(left))?;
         match stream.read(&mut buf)? {
-            0 => return Err("the device went away".into()),
+            0 => return Err("the device disconnected before setup finished".into()),
             n => got.extend(&buf[..n]),
         }
     }
@@ -59,11 +59,11 @@ fn way(from: IpAddr, here: &'static str) -> &'static str {
     match from {
         IpAddr::V4(ip) if ip.is_loopback() => here,
         IpAddr::V4(ip) if ip.octets()[0] == 100 => "Tailscale",
-        _ => "This network",
+        _ => "Local network",
     }
 }
 pub fn add(list: &mut List, joined: &Joined, owner: &str) -> Done {
-    list.add(joined, owner).map_err(|_| "the list is full, take a device off first")?;
+    list.add(joined, owner).map_err(|_| "the list of allowed devices is full, so remove one first")?;
     Ok(())
 }
 
@@ -77,8 +77,8 @@ fn another_device(peer: IpAddr, mut ours: impl Iterator<Item = IpAddr>) -> bool 
 /// `save` writes the entry and returns this computer's name.
 pub fn wait(key: &Key, words: &Receiver<String>, tell: impl Fn(Now), save: impl Fn(&Joined) -> Done<String>) -> Done {
     let listener = listen(JOIN).map_err(|e| match e.raw_os_error() {
-        Some(10048 | 10013) => format!("Another window like this one is open, or a program uses port {JOIN}"),
-        _ => format!("Port {JOIN} can't be used ({e})"),
+        Some(10048 | 10013) => format!("Laminar may already be open in another setup window, or another app is using port {JOIN}"),
+        _ => format!("Couldn’t open port {JOIN} ({e})"),
     })?;
     let mut wrong = 0;
     tell(Now::Waits);
@@ -102,7 +102,7 @@ pub fn wait(key: &Key, words: &Receiver<String>, tell: impl Fn(Now), save: impl 
             // Windows checks the list again when its window closes. On Mac
             // never leave it looking as if nobody was let in.
             Ok((kind, Err(_))) if cfg!(target_os = "macos") => {
-                return Err(format!("{kind} is on the list, but the connection ended. Set it up again.").into());
+                return Err(format!("{kind} is on the list of allowed devices, but Laminar couldn’t let it know. Set it up again.").into());
             }
             Ok((_, Err(e))) => e.into(),
             Err(e) => e,
@@ -110,7 +110,7 @@ pub fn wait(key: &Key, words: &Receiver<String>, tell: impl Fn(Now), save: impl 
         // Each try is one guess at the code, for somebody who isn't who they say.
         wrong += error.to_string().contains(WRONG) as u32;
         if wrong == 5 {
-            return Err("Five wrong codes. Start this again to go on".into());
+            return Err("The wrong code was typed five times. Start over to try again.".into());
         }
         tell(Now::Again(&error.to_string()));
     }
@@ -124,17 +124,17 @@ fn one(
     save: &impl Fn(&Joined) -> Done<String>,
 ) -> Done<(&'static str, std::io::Result<()>)> {
     let mut got = vec![];
-    let asked = Request::read(&take(stream, &mut got, 5)?).map_err(|_| "not a Laminar device")?;
+    let asked = Request::read(&take(stream, &mut got, 5)?).map_err(|_| "Laminar couldn’t read the device’s request")?;
     // Its own words may be the digits it wants typed, so none of them is shown.
     let kind = laminar_code::kind(&asked.name);
     let code = typed(stream, words, || tell(Now::Asks(kind, from)))?;
-    let (answered, half) = asked.typed(code.trim()).map_err(|_| "that isn't a code of 4 digits")?;
+    let (answered, half) = asked.typed(code.trim()).map_err(|_| "Laminar couldn’t use that code")?;
     stream.write_all(&frame(&half))?;
     // Its person has to agree there first.
     tell(Now::Agrees);
     let joined = answered.keys(&take(stream, &mut got, 90)?).map_err(|_| WRONG)?;
     let pc = Pc { key: key.public, name: save(&joined)?, port: PORT };
-    let reply = joined.done(&pc).map_err(|_| "no answer")?;
+    let reply = joined.done(&pc).map_err(|_| "Laminar couldn’t respond to the device")?;
     Ok((kind, stream.write_all(&frame(&reply))))
 }
 
@@ -144,8 +144,8 @@ impl Now<'_> {
         match self {
             Now::Waits => "waits".into(),
             Now::Again(why) if why == DECLINED => "waits".into(),
-            Now::Again(why) if why == WRONG => "again\tThe digits didn’t match".into(),
-            Now::Again(_) => "again\tThat didn’t work".into(),
+            Now::Again(why) if why == WRONG => "again\tThat code didn’t match".into(),
+            Now::Again(_) => "again\tSomething went wrong".into(),
             Now::Asks(kind, from) => format!("asks\t{kind}\t{from} · {}", way(from, here)),
             Now::Agrees => "agrees".into(),
             Now::In(kind) => format!("in\t{kind}"),
@@ -163,7 +163,7 @@ impl Page {
     /// `mac`: only its login window. A PC's other locked screens can be used too.
     pub fn show(what: &str, more: &str, from: &str, pc: &str, mac: bool) -> Done<Page> {
         let to = if mac { "sign in to this Mac" } else { "use this PC when it’s locked" };
-        let row = if mac { format!("Sign in to {pc} remotely") } else { format!("Reach {pc} when it’s locked") };
+        let row = if mac { format!("Sign in to {pc} remotely") } else { format!("Use {pc} when it’s locked") };
         Ok(match what {
             "waits" | "again" => Page {
                 head: if more.is_empty() { "Waiting for the other device" } else { more }.into(),
@@ -173,11 +173,11 @@ impl Page {
             },
             "asks" => Page {
                 head: format!("{more} wants to {to}"),
-                note: "Type the 4 digits on its screen.".into(),
+                note: "Type the 4-digit code shown on its screen.".into(),
                 digits: true,
                 from: from.into(),
                 no: "Decline",
-                yes: "Let in",
+                yes: "Allow",
             },
             "agrees" => Page { head: "Confirm on the other device".into(), no: "Cancel", ..Page::default() },
             "in" => Page { head: format!("{more} can now {to}"), yes: "Done", ..Page::default() },
@@ -219,9 +219,9 @@ mod tests {
         let (what, more, source) = Page::read(&line);
         let page = Page::show(what, more, source, "Desk", false).unwrap();
         assert_eq!(page.head, "An iPhone wants to use this PC when it’s locked");
-        assert_eq!((page.digits, page.no, page.yes), (true, "Decline", "Let in"));
+        assert_eq!((page.digits, page.no, page.yes), (true, "Decline", "Allow"));
         assert_eq!(Now::Again(DECLINED).line("This PC"), "waits");
-        assert_eq!(Now::Again(WRONG).line("This PC"), "again\tThe digits didn’t match");
+        assert_eq!(Now::Again(WRONG).line("This PC"), "again\tThat code didn’t match");
     }
 
     #[test]

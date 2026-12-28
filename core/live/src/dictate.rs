@@ -28,6 +28,38 @@ pub(super) const OFF: u8 = 0;
 pub(super) const PREPARING: u8 = 1;
 pub(super) const LISTENING: u8 = 2;
 
+const NOTHING_TYPED: &str = ". Nothing you said was typed"; // English
+const TOO_SLOW: &str = crate::listed!("Dictation stopped: the computer can’t keep up");
+const LOCKED: &str = crate::listed!("Can’t dictate while the computer is locked");
+const NO_CONTROL: &str = crate::listed!("Can’t dictate without control of the computer");
+const UNAVAILABLE: &str = crate::listed!("Dictation is no longer available on the computer");
+pub(super) const START_FAILED: &str = crate::listed!("Couldn’t start dictation on the computer");
+pub(super) const NO_RESPONSE: &str = crate::listed!("Dictation stopped: the computer didn’t respond");
+pub(super) const FAILED: &str = crate::listed!("Dictation failed on the computer");
+pub(super) const LOST_CONTROL: &str = crate::listed!("Dictation stopped: this device isn’t in control");
+
+// Older computers send the previous English keys, sometimes with a second sentence.
+// Only an OFF message carries a reason. Captions are the person's own words.
+fn stop_reason(text: &str) -> String {
+    let reason = text.strip_suffix(NOTHING_TYPED).unwrap_or(text);
+    let key = match reason {
+        "Dictation stopped: speech recognition can’t keep up" => TOO_SLOW, // English
+        "Can’t dictate: the computer is locked" => LOCKED, // English
+        "Can’t dictate: the computer isn’t allowing control" => NO_CONTROL, // English
+        "Dictation was turned off on that computer" => UNAVAILABLE, // English
+        "Dictation can’t start on this computer" => START_FAILED, // English
+        "Dictation stopped: speech recognition isn’t answering" => NO_RESPONSE, // English
+        "This computer can’t run speech recognition" => FAILED, // English
+        "Dictation stopped: the computer isn’t allowing control" => LOST_CONTROL, // English
+        other => other,
+    };
+    let mut shown = crate::texts::said(key);
+    if reason != text {
+        shown.push_str(NOTHING_TYPED);
+    }
+    shown
+}
+
 fn loud(pcm: &[f32]) -> bool {
     pcm.iter().map(|x| x * x).sum::<f32>() > QUIET * pcm.len() as f32
 }
@@ -206,7 +238,7 @@ impl Desk {
         (self.lifted, self.unsure) = (0, None);
         self.on = false;
         self.caption.clear();
-        self.out.push_back((OFF, format!("{why}{}", if lost { ". Nothing you said was typed" } else { "" })));
+        self.out.push_back((OFF, format!("{why}{}", if lost { NOTHING_TYPED } else { "" })));
     }
     fn hear(&mut self, now: u64, packets: &[u8]) {
         let mut rest = packets;
@@ -226,7 +258,7 @@ impl Desk {
             if self.quiet > SILENCE {
                 self.stop(now, crate::listed!("Dictation stopped after 30 seconds without words"));
             } else if self.events.len() > 2 * SILENCE {
-                self.cancel(crate::listed!("Dictation stopped: speech recognition can’t keep up"));
+                self.cancel(TOO_SLOW);
             }
         }
     }
@@ -649,8 +681,8 @@ impl Live {
                     self.timing.locked || self.adapter.locked.is_some_and(|locked| locked());
                 if locked || !self.timing.controlling {
                     let why = match locked {
-                        true => crate::listed!("Can’t dictate: the computer is locked"),
-                        false => crate::listed!("Can’t dictate: the computer isn’t allowing control"),
+                        true => LOCKED,
+                        false => NO_CONTROL,
                     };
                     return self.control(Message::Heard(run, OFF, why.into()));
                 }
@@ -670,7 +702,7 @@ impl Live {
                     self.dictation.voice = None;
                 }
                 // Why it stopped is in English on the way here.
-                let text = if state == OFF { crate::texts::said(&text) } else { text };
+                let text = if state == OFF { stop_reason(&text) } else { text };
                 self.dictation.heard = Some((state, text));
             }
             _ => {}
@@ -686,7 +718,7 @@ impl Live {
             return Ok(());
         };
         if r.switched_off(now) {
-            desk.cancel(crate::listed!("Dictation was turned off on that computer"));
+            desk.cancel(UNAVAILABLE);
         }
         while let Some(event) = desk.events.pop_front() {
             let sent = match event {
@@ -696,7 +728,7 @@ impl Live {
                 Event::Drop(id) => r.send(id, 4, &[], now),
             };
             if sent.is_err() {
-                desk.cancel(crate::listed!("Dictation can’t start on this computer"));
+                desk.cancel(START_FAILED);
                 break;
             }
         }
@@ -846,6 +878,14 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_dictation_reasons_use_the_current_keys() {
+        let old = "Dictation can’t start on this computer";
+        assert_eq!(stop_reason(old), stop_reason(START_FAILED));
+        assert_eq!(stop_reason(&format!("{old}{NOTHING_TYPED}")), format!("{START_FAILED}{NOTHING_TYPED}"));
+        assert_eq!(stop_reason("Other reason"), "Other reason");
+    }
 
     fn desk() -> Desk {
         let mut d = Desk::default();

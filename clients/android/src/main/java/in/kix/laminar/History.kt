@@ -193,7 +193,7 @@ fun Sessions(address: String, name: String, back: () -> Unit, show: (Past) -> Un
         Spacer(Modifier.height(10.dp))
         if (all?.isEmpty() == true) {
             Text(T("No sessions yet"), style = MaterialTheme.typography.titleMedium)
-            Text(F("Connect to {name} and it shows up here.", name), color = haze)
+            Text(F("Connect to {name} to see your sessions here.", name), color = haze)
         }
         for (s in all.orEmpty()) Column(
             Modifier.fillMaxWidth().combinedClickable(onLongClick = { if (!s.live) gone = listOf(s) }, onLongClickLabel = T("Delete")) { show(s) }.padding(vertical = 8.dp),
@@ -214,7 +214,7 @@ fun Sessions(address: String, name: String, back: () -> Unit, show: (Past) -> Un
     }
     if (kept > 0) AlertDialog(
         { kept = 0 }, { TextButton({ kept = 0 }) { Text(T("OK")) } }, title = { Text(N(kept, "Couldn’t delete that session", "Couldn’t delete {n} sessions")) },
-        text = { Text(if (kept == 1) T("It’s still here. Try again later.") else T("They’re still here. Try again later.")) },
+        text = { Text(T("Try again later.")) },
     )
     gone?.let { list ->
         val title = N(list.size, "Delete this session?", "Delete all {n} sessions?")
@@ -269,16 +269,16 @@ fun One(address: String, name: String, opened: Past, back: () -> Unit) {
             if (part) Row(verticalAlignment = Alignment.CenterVertically) {
                 val time = length(shown.length)
                 Text(when {
-                    s.live -> F("{time} of the running session", time)
+                    s.live -> F("{time} of the current session", time)
                     ago(s.start) == 0L -> F("{time} of today’s session", time)
                     ago(s.start) == 1L -> F("{time} of yesterday’s session", time)
                     else -> F("{time} of {day}", time, today)
                 }, color = haze, fontSize = 14.sp)
-                TextButton({ look(s.range) }, contentPadding = PaddingValues(10.dp, 0.dp)) { Text(T("Show all of it")) }
+                TextButton({ look(s.range) }, contentPadding = PaddingValues(10.dp, 0.dp)) { Text(T("Reset zoom")) }
             } else {
                 val times = if (s.live) F("Since {from}", clock(s.start)) else F("{from} to {to}", clock(s.start), clock(s.end))
                 Text("$times · ${length(s.end - s.start)} · ${F("{size} used", size(s.bytes))}", color = haze, fontSize = 14.sp)
-                if (s.range.from > s.start) Text(F("The start has dropped off. This begins {day} at {time}.", day(s.range.from), clock(s.range.from)), color = haze, fontSize = 14.sp)
+                if (s.range.from > s.start) Text(F("Earlier data was deleted to save space. The chart starts {day} at {time}.", day(s.range.from), clock(s.range.from)), color = haze, fontSize = 14.sp)
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth().background(panel, RoundedCornerShape(14.dp)).padding(16.dp)) {
@@ -319,7 +319,7 @@ fun One(address: String, name: String, opened: Past, back: () -> Unit) {
 @Composable
 private fun Marks(s: Past, data: Columns?, shown: Span) = Column {
     val text = rememberTextMeasurer(64)
-    Ribbon(data?.get("marks") ?: s.marks.takeIf { shown == s.range } ?: FloatArray(0), 18, Modifier.semantics { contentDescription = T("How it went over time") })
+    Ribbon(data?.get("marks") ?: s.marks.takeIf { shown == s.range } ?: FloatArray(0), 18, Modifier.semantics { contentDescription = T("Session quality over time") })
     Canvas(Modifier.fillMaxWidth().height(20.dp)) {
         val (step, times) = steps(shown, size.width / density)
         for (t in times) {
@@ -364,7 +364,8 @@ private fun Notable(s: Past, verdict: Verdict, shown: Span, every: Boolean, togg
             Item(clock(r.span.from, fine), r.why) { look(around(r.span, max(30.0, r.span.length * 0.15))) }
         if (changes.isNotEmpty()) {
             val (first, last) = changes.first() to changes.last()
-            val what = when (changes.size) { 1 -> first.second; 2 -> F("Codec changed twice. {codec}", last.second); else -> N(changes.size, "Codec changed once. {codec}", "Codec changed {n} times. {codec}", last.second) }
+            val what = if (changes.size == 2) F("Video mode changed twice. {codec}", last.second)
+                else N(changes.size, "Video mode changed once. {codec}", "Video mode changed {n} times. {codec}", last.second)
             Item(clock(first.first, fine), what) { look(around(Span(first.first, last.first), 60.0)) }
         }
     }
@@ -399,7 +400,7 @@ private fun lanes(d: Columns): List<Lane> {
     return listOf(
         Lane(T("Delay"), F("0 to {delay} ms", delay), delay.toFloat()) { i -> d["delay"][i].let { if (it > 0) it else -1f } },
         Lane(T("Frame rate"), F("0 to {frames} fps", frames), frames.toFloat()) { d["frames"][it] },
-        Lane(T("Bitrate"), rates, mbps.toFloat()) { d["kbps"][it] / 1000 },
+        Lane(T("Data rate"), rates, mbps.toFloat()) { d["kbps"][it] / 1000 },
     )
 }
 
@@ -470,7 +471,7 @@ private fun Lanes(s: Past, data: Columns?, shown: Span, touch: MutableState<Offs
     val base = LocalViewConfiguration.current
     val quick = remember(base) { object : ViewConfiguration by base { override val longPressTimeoutMillis = 200L } }
     CompositionLocalProvider(LocalViewConfiguration provides quick) {
-    Canvas(Modifier.fillMaxSize().then(gestures).semantics { contentDescription = F("Delay, frame rate and bitrate from {from} to {to}", clock(shown.from), clock(shown.to)) }) {
+    Canvas(Modifier.fillMaxSize().then(gestures).semantics { contentDescription = F("Delay, frame rate, and data rate from {from} to {to}", clock(shown.from), clock(shown.to)) }) {
         scale(density, Offset.Zero) {
             if (d == null) return@scale
             val seconds = d["seconds"]
@@ -539,7 +540,7 @@ private fun Lanes(s: Past, data: Columns?, shown: Span, touch: MutableState<Offs
             val (delay, wait) = d["delay"][i] to d["wait"][i]
             Value(T("Delay"), if (delay > 0) F("{ms} ms", "%.0f".format(delay)) else "–")
             Value(T("Frame rate"), F("{fps} fps", "%.0f".format(d["frames"][i])))
-            Value(T("Bitrate"), rate(d["kbps"][i]))
+            Value(T("Data rate"), rate(d["kbps"][i]))
             Value(T("Longest wait"), if (delay > 0 || wait > 0) F("{ms} ms", "%.0f".format(wait)) else "–")
             Value(T("Lost"), F("{percent}%", "%.1f".format(d["loss"][i])))
         } else {
@@ -557,7 +558,7 @@ private fun RanOn(s: Past, name: String, sum: Columns?) {
     var open by remember { mutableStateOf(false) }
     HorizontalDivider(color = lines)
     Row(Modifier.fillMaxWidth().clickable { open = !open }.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(T("Computers and codec"), Modifier.weight(1f), fontWeight = FontWeight.Medium)
+        Text(T("Devices and video"), Modifier.weight(1f), fontWeight = FontWeight.Medium)
         Text(if (open) "−" else "+", color = haze, fontSize = 20.sp)
     }
     fun load(vararg keys: String) = keys.zip(listOf(T("Processor use"), T("Graphics use"), "Laminar")).mapNotNull { (key, what) ->
@@ -566,9 +567,9 @@ private fun RanOn(s: Past, name: String, sum: Columns?) {
         else "%.0f".format(value).let { what to if (what == "Laminar") F("{percent}% of one core", it) else F("{percent}% on average", it) }
     }
     val busy = listOf(load("hostCpu", "hostGpu", "hostApp"), load("cpu", "gpu", "app"))
-    if (open) for ((i, who) in listOf(F("{name}, sending", name), T("This phone, showing")).withIndex()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    if (open) for ((i, who) in listOf(F("{name} (sending)", name), T("This device (receiving)")).withIndex()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(who, fontWeight = FontWeight.Medium)
-        if (s.sides[i].isEmpty()) Text(T("Not in this log"), color = haze, fontSize = 14.sp)
+        if (s.sides[i].isEmpty()) Text(T("Not recorded for this session"), color = haze, fontSize = 14.sp)
         for ((key, value) in s.sides[i] + busy[i]) Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(key, Modifier.width(100.dp), color = haze, fontSize = 14.sp)
             Text(value, fontSize = 14.sp)

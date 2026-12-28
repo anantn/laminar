@@ -113,7 +113,7 @@ impl Recognizer {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("speech recognition: {e}");
-                    let _ = answer.send((0, 4, crate::listed!("Dictation can’t start on this computer").into()));
+                    let _ = answer.send((0, 4, dictate::START_FAILED.into()));
                     return;
                 }
             };
@@ -176,7 +176,7 @@ impl Recognizer {
             Err(TryRecvError::Disconnected) => crate::listed!("Dictation stopped working").into(),
             // The first time a graphics card runs it can take a while.
             Err(_) if r.asked.is_some_and(|t| now.saturating_sub(t) > 60_000_000_000) => {
-                crate::listed!("Dictation stopped: speech recognition isn’t answering").into()
+                dictate::NO_RESPONSE.into()
             }
             Err(_) => {
                 if now.saturating_sub(r.used) > 300_000_000_000 {
@@ -241,7 +241,7 @@ pub extern "C" fn live_recognize() -> i32 {
         Err(e) => {
             // Nobody reads this but a person running it by hand.
             eprintln!("{e:#}");
-            say(u32::MAX, 4, crate::listed!("This computer can’t run speech recognition"));
+            say(u32::MAX, 4, dictate::FAILED);
             1
         }
     }

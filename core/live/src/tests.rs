@@ -4573,7 +4573,7 @@ fn pairing_failures_in_plain_words() {
         let said = unpaired(cause, "10.0.0.2:49761", "Office");
         assert!(said.contains(words), "{cause}: {said}");
     };
-    says("incompatible viewer or host", "another version");
+    says("incompatible viewer or host", "a different version");
     says("failed to lookup address information", "10.0.0.2");
     says("No such host is known. (os error 11001)", "10.0.0.2");
     says("pair rejected: pairing EOF", "Couldn’t pair with Office");

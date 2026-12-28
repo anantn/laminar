@@ -72,9 +72,9 @@ impl State {
     pub fn word(&self) -> &str {
         match self {
             Self::Connecting => tr!("Connecting…"),
-            Self::Waking => tr!("Waking up. This can take a minute."),
-            Self::Streaming => tr!("Streaming"),
-            Self::Reconnecting => tr!("Reconnecting"),
+            Self::Waking => tr!("Waking up… This may take a minute."),
+            Self::Streaming => tr!("Connected"),
+            Self::Reconnecting => tr!("Reconnecting…"),
             Self::Code(code, until) if *until > Instant::now() => code,
             Self::Code(..) => tr!("Connecting…"),
         }
@@ -82,9 +82,9 @@ impl State {
 
     pub fn button(&self) -> &'static str {
         match self {
-            Self::Streaming | Self::Code(..) => tr!("Show stream"),
+            Self::Streaming | Self::Code(..) => tr!("Show session"),
             Self::Waking => tr!("Stop"),
-            Self::Reconnecting => tr!("Reconnecting"),
+            Self::Reconnecting => tr!("Reconnecting…"),
             Self::Connecting => tr!("Connecting…"),
         }
     }
@@ -198,7 +198,7 @@ impl App {
         #[cfg(not(target_os = "linux"))]
         let token = None;
         if let Err(message) = self.streams.open(address, code, token) {
-            self.streams.errors.insert(address.into(), tr!("Couldn’t open the stream: {message}", message = message));
+            self.streams.errors.insert(address.into(), tr!("Couldn’t connect: {message}", message = message));
         }
     }
 }
@@ -374,7 +374,7 @@ fn focus_and_retries_follow_the_lines_from_each_process() {
     line("a", r#"{"event":"connecting"}"#);
     let waking = line("a", r#"{"event":"waking"}"#);
     assert_eq!(line("a", r#"{"event":"reconnecting","cause":"silent"}"#), waking);
-    assert_eq!(line("a", r#"{"event":"connected","name":"a"}"#), "Streaming"); // English
+    assert_eq!(line("a", r#"{"event":"connected","name":"a"}"#), "Connected"); // English
     line("a", r#"{"event":"front"}"#);
     for (old, next) in [("a", "b"), ("b", "a"), ("a", "c")] {
         line(next, r#"{"event":"front"}"#);

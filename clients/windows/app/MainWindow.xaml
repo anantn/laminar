@@ -62,7 +62,7 @@
                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8AC;" /></MenuFlyoutItem.Icon>
                   </MenuFlyoutItem>
                   <MenuFlyoutSeparator />
-                  <MenuFlyoutItem Text="{local:Tr Text='Forget…'}" Click="OnForget">
+                  <MenuFlyoutItem Text="{local:Tr Text='Remove…'}" Click="OnForget">
                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74D;" /></MenuFlyoutItem.Icon>
                   </MenuFlyoutItem>
                 </MenuFlyout>
@@ -174,8 +174,8 @@
                       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                       <FontIcon Glyph="&#xE8AF;" FontSize="20" VerticalAlignment="Center" />
                       <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="{local:Tr Text='Windows asks for an administrator once'}" TextWrapping="Wrap" />
-                        <TextBlock Style="{StaticResource CardNote}" Text="{local:Tr Text='To let Laminar through its firewall, and once more about the display and controller drivers, from SignPath Foundation. Nobody gets in until you type their code here.'}" />
+                        <TextBlock Text="{local:Tr Text='Windows will ask for administrator permission'}" TextWrapping="Wrap" />
+                        <TextBlock Style="{StaticResource CardNote}" Text="{local:Tr Text='Windows will ask to let Laminar through the firewall, and may ask to install drivers signed by SignPath Foundation. Only devices you pair can connect.'}" />
                       </StackPanel>
                     </Grid>
                   </Border>
@@ -184,7 +184,7 @@
 
             <!-- Devices that were let in can still use this PC when it's locked, so they are here too -->
             <StackPanel x:Name="LetInOffPart" Spacing="12" Visibility="Collapsed">
-              <TextBlock Text="{local:Tr Text='When it’s locked'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
+              <TextBlock Text="{local:Tr Text='Use this PC when it’s locked'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
               <Border Style="{StaticResource Group}"><StackPanel x:Name="LetInOffList" /></Border>
             </StackPanel>
 
@@ -204,7 +204,7 @@
               <Border x:Name="NewsCard" Style="{StaticResource Card}">
                 <StackPanel HorizontalAlignment="Center" Spacing="6" Padding="0,8">
                   <TextBlock x:Name="NewsText" TextWrapping="Wrap" TextAlignment="Center" />
-                  <TextBlock Text="{local:Tr Text='If that wasn’t you, remove it under Paired devices.'}" Style="{StaticResource CardNote}" HorizontalAlignment="Center" />
+                  <TextBlock Text="{local:Tr Text='If you didn’t allow this, remove the device under Paired devices.'}" Style="{StaticResource CardNote}" HorizontalAlignment="Center" />
                   <Button Content="{local:Tr Text='OK'}" HorizontalAlignment="Center" Click="OnNewsSeen" />
                 </StackPanel>
               </Border>
@@ -247,7 +247,7 @@
                       <FontIcon Glyph="&#xE701;" FontSize="20" VerticalAlignment="Center" />
                       <StackPanel Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock Text="{local:Tr Text='Share on'}" TextWrapping="Wrap" />
-                        <TextBlock x:Name="NetworkNote" Style="{StaticResource CardNote}" Text="{local:Tr Text='Others there can see this PC’s name, but not connect without pairing.'}" />
+                        <TextBlock x:Name="NetworkNote" Style="{StaticResource CardNote}" Text="{local:Tr Text='Others can see this PC’s name but can’t connect without pairing.'}" />
                       </StackPanel>
                       <Grid Grid.Column="2" VerticalAlignment="Center">
                         <ComboBox x:Name="NetworkChoice" SelectionChanged="OnNetworkChanged" AutomationProperties.Name="{local:Tr Text='Share on'}">
@@ -263,11 +263,11 @@
                       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                       <FontIcon Glyph="&#xE774;" FontSize="20" VerticalAlignment="Center" />
                       <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="{local:Tr Text='Public networks too'}" TextWrapping="Wrap" />
-                        <TextBlock Text="{local:Tr Text='Windows marks new networks public, even at home. A café’s is public too.'}" Style="{StaticResource CardNote}" />
+                        <TextBlock Text="{local:Tr Text='Share on public networks'}" TextWrapping="Wrap" />
+                        <TextBlock Text="{local:Tr Text='Windows may mark your home network as public too. This also covers public Wi-Fi, such as at a café.'}" Style="{StaticResource CardNote}" />
                       </StackPanel>
                       <ToggleSwitch x:Name="PublicSwitch" Grid.Column="2" Style="{StaticResource RowSwitch}" Toggled="OnPublicToggled"
-                                    AutomationProperties.Name="{local:Tr Text='Public networks too'}" />
+                                    AutomationProperties.Name="{local:Tr Text='Share on public networks'}" />
                     </Grid>
                   </Border>
                   <Border Style="{StaticResource GroupRow}">
@@ -276,7 +276,7 @@
                       <FontIcon Glyph="&#xE8FA;" FontSize="20" VerticalAlignment="Center" />
                       <StackPanel Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock Text="{local:Tr Text='Let new devices pair'}" TextWrapping="Wrap" />
-                        <TextBlock x:Name="AllowNote" Text="{local:Tr Text='A new device needs its code typed here, or a paired phone to let it in.'}" TextWrapping="Wrap"
+                        <TextBlock x:Name="AllowNote" Text="{local:Tr Text='To pair a new device, type its code here or allow it on a paired phone.'}" TextWrapping="Wrap"
                                    Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                       </StackPanel>
                       <ToggleSwitch x:Name="AllowSwitch" Grid.Column="2" Style="{StaticResource RowSwitch}" Toggled="OnAllowToggled"
@@ -290,7 +290,7 @@
                       <StackPanel Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock Text="{local:Tr Text='Use this PC from a browser'}" TextWrapping="Wrap" />
                         <TextBlock x:Name="PageNote" Style="{StaticResource CardNote}" />
-                        <HyperlinkButton x:Name="PageLink" Content="{local:Tr Text='Open Tailscale’s settings'}" Padding="0,2" />
+                        <HyperlinkButton x:Name="PageLink" Content="{local:Tr Text='Open Tailscale settings'}" Padding="0,2" />
                       </StackPanel>
                       <ToggleSwitch x:Name="PageSwitch" Grid.Column="2" Style="{StaticResource RowSwitch}" Toggled="OnPageToggled"
                                     AutomationProperties.Name="{local:Tr Text='Use this PC from a browser'}" />
@@ -299,7 +299,7 @@
                   <Border x:Name="PageRow" Style="{StaticResource GroupRow}">
                     <Grid ColumnSpacing="16" Margin="36,0,0,0">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                      <TextBlock Text="{local:Tr Text='Address in a browser'}" VerticalAlignment="Center" />
+                      <TextBlock Text="{local:Tr Text='Web address'}" VerticalAlignment="Center" />
                       <ContentPresenter x:Name="PageAddress" Grid.Column="1" Margin="0,0,-8,0" HorizontalAlignment="Right" VerticalAlignment="Center" />
                     </Grid>
                   </Border>
@@ -310,7 +310,7 @@
               <Border Style="{StaticResource Group}"><StackPanel x:Name="DeviceList" /></Border>
 
               <StackPanel x:Name="LetInPart" Spacing="12">
-                <TextBlock Text="{local:Tr Text='When it’s locked'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
+                <TextBlock Text="{local:Tr Text='Use this PC when it’s locked'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
                 <Border Style="{StaticResource Group}"><StackPanel x:Name="LetInList" /></Border>
               </StackPanel>
 
@@ -338,7 +338,7 @@
                       </StackPanel>
                       <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <Button x:Name="DictationRemove" Content="{local:Tr Text='Remove'}" Style="{StaticResource SubtleButtonStyle}" Click="OnDictationRemove"
-                                ToolTipService.ToolTip="{local:Tr Text='Remove the speech model from this PC'}" />
+                                ToolTipService.ToolTip="{local:Tr Text='Delete the speech model from this PC'}" />
                         <ToggleSwitch x:Name="DictationSwitch" Style="{StaticResource RowSwitch}" Toggled="OnDictationToggled"
                                       AutomationProperties.Name="{local:Tr Text='Dictation from other devices'}" />
                       </StackPanel>
@@ -373,7 +373,7 @@
               <StackPanel Spacing="4">
                 <FontIcon Glyph="&#xE7F4;" FontSize="24" HorizontalAlignment="Left" Margin="0,0,0,8" />
                 <TextBlock Text="{local:Tr Text='Use another computer'}" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                <TextBlock Text="{local:Tr Text='See and use it here. Laminar must be open there too.'}"
+                <TextBlock Text="{local:Tr Text='See and use it from here. Laminar must be open on that computer.'}"
                            Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
               </StackPanel>
@@ -397,7 +397,7 @@
           <Grid>
           <StackPanel MaxWidth="680" Padding="32,24,32,32" Spacing="4">
             <TextBlock Text="{local:Tr Text='Settings'}" Style="{StaticResource TitleTextBlockStyle}" Margin="0,0,0,20" />
-            <TextBlock Text="{local:Tr Text='Streaming'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
+            <TextBlock Text="{local:Tr Text='Video'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
             <Border Style="{StaticResource Card}">
               <Grid ColumnSpacing="16">
                 <Grid.ColumnDefinitions>
@@ -415,9 +415,9 @@
                 </ComboBox>
               </Grid>
             </Border>
-            <TextBlock Text="{local:Tr Text='During a stream'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,20,0,4" />
+            <TextBlock Text="{local:Tr Text='During a session'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,20,0,4" />
             <Border Style="{StaticResource Card}">
-              <TextBlock VerticalAlignment="Center" Text="{local:Tr Text='Tap Ctrl twice for controls'}" />
+              <TextBlock VerticalAlignment="Center" Text="{local:Tr Text='Press Ctrl twice for the menu'}" />
             </Border>
             <TextBlock Text="{local:Tr Text='About'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,20,0,4" />
             <Border Style="{StaticResource Group}">

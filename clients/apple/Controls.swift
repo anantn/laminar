@@ -86,8 +86,8 @@ private struct ModifierKey: UIViewRepresentable {
     button.accessibilityValue = locked ? T("Locked") : on ? T("On") : T("Off")
     if index == 0 {
       button.accessibilityHint = link.remoteWindows
-        ? T("Double tap to hold for the next key. Touch and hold to open the Start menu.")
-        : T("Double tap to hold for the next key. Touch and hold to press Command by itself.")
+        ? T("Tap once for the next key. Double-tap to lock it. Touch and hold to open the Start menu.")
+        : T("Tap once for the next key. Double-tap to lock it. Touch and hold to press this key alone.")
       button.accessibilityCustomActions = [UIAccessibilityCustomAction(
         name: link.remoteWindows ? T("Open the Start menu") : T("Press Command by itself")
       ) { [weak link] _ in link?.key(55, special: true); return true }]
@@ -228,8 +228,8 @@ struct ModifierRow: View {
           }.clipShape(RoundedRectangle(cornerRadius: 8))
         default:
           ForEach(link.modifierOrder.filter { hide == nil || $0 != 3 }, id: \.self) { modifier($0) }
-          key(text(windows ? T("Esc") : T("esc")), T("Escape"), 53)
-          key(text(windows ? T("Tab") : T("tab")), T("Tab"), 48)
+          key(text(T("Esc")), T("Escape"), 53)
+          key(text(T("Tab")), T("Tab"), 48)
           key(icon("arrowtriangle.left.fill", 11), T("Left"), 123, repeats: true)
           arrows
           key(icon("arrowtriangle.right.fill", 11), T("Right"), 124, repeats: true)
@@ -409,7 +409,7 @@ struct ViewerControls: View {
     switch spot {
     case .laminar: withAnimation(.easeOut(duration: 0.14)) { open = true }
     case .type: break  // Only on Apple TV.
-    case .dictate: if link.dictation.ready { link.dictate() } else { toast = T("\(link.hostName) has no dictation") }
+    case .dictate: if link.dictation.ready { link.dictate() } else { toast = T("Dictation isn’t available on \(link.hostName).") }
     case .windows, .escape, .return: link.press(spot: id)
     case .search:
       link.press(spot: id)
@@ -730,7 +730,7 @@ struct ViewerControls: View {
               .font(.note.monospacedDigit()).foregroundStyle(Color.mist.opacity(0.6)).lineLimit(1).fixedSize()
           }.padding(.leading, shape.round).padding(.vertical, 6)
             .frame(maxWidth: .infinity, minHeight: shape.row(), alignment: .leading).contentShape(Rectangle())
-        }.accessibilityLabel(T("Link statistics"))
+        }.accessibilityLabel(T("Connection details"))
         Button { hints = true; open = false } label: {
           Image(systemName: "questionmark.circle").font(.system(size: 17)).foregroundStyle(Color.mist.opacity(0.6))
             .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -959,7 +959,7 @@ struct ViewerControls: View {
           .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: menu.ring.whole ? .center : menu.ring.left ? .leading : .trailing)))
       }
       // The menu for those who can't pull: VoiceOver, Switch Control, Voice Control.
-      Color.clear.frame(width: 44, height: 44).accessibilityElement().accessibilityLabel(T("Menu"))
+      Color.clear.frame(width: 44, height: 44).accessibilityElement().accessibilityLabel(T("Quick menu"))
         .accessibilityAddTraits(.isButton).accessibilityAction { open = true }
         .accessibilityActions { ForEach(own.shown.filter { !menu.without.contains($0) }, id: \.self) { id in Button(id == OwnBar.stays ? T("Laminar") : face(id).title) { act(id) } } }
         .allowsHitTesting(false).position(x: screen.maxX - 22, y: screen.midY)
@@ -974,7 +974,7 @@ struct ViewerControls: View {
           Circle().fill(Color.coral).frame(width: 10, height: 10)
             .overlay { Circle().stroke(Color.overlayStrong, lineWidth: 1) }
             .frame(width: 24, height: 24).contentShape(Circle())
-        }.buttonStyle(.plain).help(T("Mic on")).accessibilityLabel(T("Microphone on"))
+        }.buttonStyle(.plain).help(T("Microphone on")).accessibilityLabel(T("Microphone on"))
           .position(x: screen.maxX - 28, y: screen.minY + 28)
       }
       macMenu
@@ -1097,7 +1097,7 @@ struct ViewerControls: View {
       .onChange(of: ObjectIdentifier(own)) { ready() }
       .onReceive(link.dictation.$ready.removeDuplicates()) { _ in DispatchQueue.main.async { ready() } }
       .onChange(of: link.typeable) {
-        if !link.typeable { link.dictation.stop(T("Dictation stopped: \(link.hostName) can’t take typing")) }
+        if !link.typeable { link.dictation.stop(T("Dictation stopped: can’t type on \(link.hostName) right now")) }
       }
       .onReceive(link.audio.$error.removeDuplicates()) { if !$0.isEmpty { toast = $0 } }
       .task(id: link.lost) { if link.lost { await link.lookForSignIn() } }
@@ -1200,9 +1200,9 @@ struct StatsSheet: View {
       : [latency, smooth].allSatisfy { $0 == .green } ? T("Running smoothly") : T("Good")
     Form {
       Section {
-        row(T("Latency"), T("How fast your input lands"), T("\(decimals(s.rtt, 0)) ms"), latency)
+        row(T("Delay"), T("Time to reach the computer and back"), T("\(decimals(s.rtt, 0)) ms"), latency)
         row(T("Smoothness"), T("Frames arriving on time"), T("\(decimals(s.fps, 0)) fps · \(decimals(s.loss, 1))% loss"), smooth)
-        row(T("Data"), T("What this stream uses"), T("\(decimals(s.kbps / 1000, 1)) Mb/s"), nil)
+        row(T("Data rate"), T("Data received per second"), T("\(decimals(s.kbps / 1000, 1)) Mb/s"), nil)
         if !s.path.isEmpty { LabeledContent(T("Route"), value: s.path) }
       } header: {
         HStack(spacing: 10) {
@@ -1265,7 +1265,7 @@ struct UpdateRows: View {
   @ObservedObject private var updates = Updates.shared
   var body: some View {
     Toggle(T("Check for updates automatically"), isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
-    if let next = updates.waiting { Text(T("Version \(next) is installed as soon as no session is open.")) }
+    if let next = updates.waiting { Text(T("Laminar \(next) will install when no session is open.")) }
     else { Button(T("Check for updates")) { updates.look() } }
   }
 }
@@ -1302,7 +1302,7 @@ struct SettingsView: View {
         }
         #if os(iOS)
         Section(T("Input")) {
-          Picker(T("Fingers"), selection: Binding(get: { link.direct }, set: { if $0 != link.direct { link.switchMode() } })) {
+          Picker(T("Touch mode"), selection: Binding(get: { link.direct }, set: { if $0 != link.direct { link.switchMode() } })) {
             Text(T("Touch")).tag(true)
             Text(T("Pointer")).tag(false)
           }
@@ -1314,7 +1314,7 @@ struct SettingsView: View {
         Section {
           LogsToggle()
         } footer: {
-          Text(T("Numbers only, never pictures, sound or typing."))
+          Text(T("Keeps connection details, never images, sound, or what you type."))
         }
         #if !os(tvOS)
         Section {
@@ -1391,26 +1391,26 @@ private struct GestureHints: View {
           if direct {
             line("hand.tap", T("Tap to click where you touch."))
             line("arrow.up.and.down", T("Swipe to scroll what’s under your finger. Touch to stop."))
-            line("hand.draw", T("Touch and hold, then move, to drag or select. A ring means the button is down."))
+            line("hand.draw", T("Touch and hold, then slide, to drag or select. A steady ring means the mouse button is down."))
             line("hand.point.up.left", T("Touch and hold, or tap with two fingers, to right-click."))
             line(
               "arrow.up.left.and.arrow.down.right",
               T("Pinch to zoom. Slide two fingers to move around the screen. Double-tap with two fingers to fit."))
           } else {
             line("hand.tap", T("Slide to move the pointer. Tap to click."))
-            line("hand.draw", T("To drag, tap then immediately slide, or hold then slide."))
-            line("hand.point.up.left", T("Hold and release or tap with two fingers to right-click."))
+            line("hand.draw", T("To drag, tap, then touch again and slide. Or touch and hold, then slide."))
+            line("hand.point.up.left", T("To right-click, hold and release, or tap with two fingers."))
             line("arrow.up.and.down", T("Swipe two fingers to scroll. Touch to stop."))
             line(
               "arrow.up.left.and.arrow.down.right",
               T("Pinch to zoom; the view follows the pointer. Double-tap with two fingers to fit."))
           }
-          line("switch.2", T("Pull in from either side for the menu. It also switches between touch and pointer."))
+          line("switch.2", T("Slide in from either edge to open the quick menu, where you can also switch between Touch and Pointer."))
           line("keyboard", T("Tap with three fingers to show or hide the keyboard."))
           line("hand.raised", T("Touch and hold with three fingers to middle-click."))
           line(
             "command",
-            T("Tap a modifier once for the next key or click. Double-tap to lock. Tap to unlock."))
+            T("Tap a modifier key once for the next key or click. Double-tap to lock it. Tap again to unlock."))
         }.frame(maxWidth: .infinity, alignment: .leading)
       }
     }.padding(20).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28))

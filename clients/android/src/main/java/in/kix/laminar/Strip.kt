@@ -188,7 +188,7 @@ fun Controls(state: JSONObject, quick: QuickMenu, window: Rect, full: Size, typi
     }
     /** What a spot does. */
     fun act(id: String) {
-        val no = T("This computer can’t take these keys")
+        val no = T("The computer can’t accept these keys")
         when (RingSpot.entries.firstOrNull { it.id == id }) {
             null -> menu.shortcut(id)?.let { if (!Native.combo(it.keys.toIntArray())) say(no) }
             RingSpot.Laminar -> { if (typing) keyboard(false); quick.more = true }
@@ -197,7 +197,7 @@ fun Controls(state: JSONObject, quick: QuickMenu, window: Rect, full: Size, typi
                 Native.set(0, if (direct) 0 else 1)
                 say(if (direct) T("Pointer: slide to move, tap to click") else T("Touch: tap to click, swipe to scroll"))
             }
-            RingSpot.Dictate -> if (offered) listen(7, !dictating) else say(T("This computer has no dictation"))
+            RingSpot.Dictate -> if (offered) listen(7, !dictating) else say(T("Dictation isn’t available on the computer"))
             RingSpot.Keyboard -> keyboard(!typing)
             RingSpot.Search -> {
                 if (!Native.spot(id)) say(no)
@@ -233,7 +233,7 @@ fun Controls(state: JSONObject, quick: QuickMenu, window: Rect, full: Size, typi
     if (health < 2 || live) EdgeSigns(full, window.center.y, health, live)
     // The menu for those who can't pull: a screen reader's button for it.
     Box(Modifier.absoluteOffset((window.right - 44).dp, (window.center.y - 22).dp).size(44.dp).semantics {
-        contentDescription = T("Menu")
+        contentDescription = T("Quick menu")
         role = Role.Button
         onClick { quick.openSide(false); true }
         customActions = menu.shown.map { id -> CustomAccessibilityAction(face(id).title) { act(id); true } }
@@ -272,7 +272,7 @@ fun Controls(state: JSONObject, quick: QuickMenu, window: Rect, full: Size, typi
                 PanelItem.bringHere -> Native.set(11, 0)
                 PanelItem.editBar -> editing = true
                 // The computer's microphone for its apps: why it can't be had, or that it waits.
-                PanelItem.microphone -> if (hears) listen(2, !on) else say(T("This computer has no Laminar microphone"))
+                PanelItem.microphone -> if (hears) listen(2, !on) else say(T("Virtual microphone isn’t set up on the computer"))
                 // At once: nobody gets here by accident.
                 PanelItem.end -> end()
                 else -> {}
@@ -310,7 +310,7 @@ private fun EdgeSigns(full: Size, y: Float, health: Int, live: Boolean) {
     for (left in listOf(true, false)) {
         val x = if (left) 6f else full.width - 10
         if (health < 2) Box(Modifier.absoluteOffset(x.dp, (y - 22).dp).size(4.dp, 44.dp).background(if (health == 1) amber else coral, CircleShape)
-            .semantics { contentDescription = if (health == 1) T("Controls, connection slowing") else T("Controls, connection in trouble") })
+            .semantics { contentDescription = if (health == 1) T("Quick menu, slow connection") else T("Quick menu, poor connection") })
         if (live && !left) MicDot(Modifier.absoluteOffset((x - 1.5f).dp, (y - 36).dp).semantics { contentDescription = T("Microphone on") })
     }
 }
@@ -438,20 +438,20 @@ private fun Gestures(direct: Boolean, close: () -> Unit) = AlertDialog(
             for (line in (if (direct) listOf(
                 T("Tap to click where you touch."),
                 T("Swipe to scroll what’s under your finger. Touch to stop."),
-                T("Touch and hold, then move, to drag or select. A ring means the button is down."),
+                T("Touch and hold, then slide, to drag or select. A steady ring means the mouse button is down."),
                 T("Touch and hold, or tap with two fingers, to right-click."),
                 T("Pinch to zoom. Slide two fingers to move around the screen. Double-tap with two fingers to fit."),
             ) else listOf(
                 T("Slide to move the pointer. Tap to click."),
-                T("To drag, tap then immediately slide, or hold then slide."),
-                T("Hold and release or tap with two fingers to right-click."),
+                T("To drag, tap, then touch again and slide. Or touch and hold, then slide."),
+                T("To right-click, hold and release, or tap with two fingers."),
                 T("Swipe two fingers to scroll. Touch to stop."),
                 T("Pinch to zoom; the view follows the pointer. Double-tap with two fingers to fit."),
             )) + listOf(
-                T("Pull in from either side for the menu. It also switches between touch and pointer."),
+                T("Slide in from either edge to open the quick menu, where you can also switch between Touch and Pointer."),
                 T("Tap with three fingers to show or hide the keyboard."),
                 T("Touch and hold with three fingers to middle-click."),
-                T("Tap a modifier once for the next key or click. Double-tap to lock. Tap to unlock."),
+                T("Tap a modifier key once for the next key or click. Double-tap to lock it. Tap again to unlock."),
             )) Text(line)
         }
     },

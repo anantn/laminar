@@ -58,7 +58,7 @@ const wide = (text, size) => {
   return Math.ceil(pen.measureText(text).width);
 };
 
-// The band with its icons round (0, 0) of what is returned, for the menu and for Edit menu.
+// The band with its icons round (0, 0) of what is returned, for the menu and for Edit quick menu.
 function band(r, faces) {
   const k = r.scale, half = 104 * k, whole = r.whole;
   const shape = whole ? circle(100 * k, half) + circle(52 * k, half) : path(outline(-1), half);
@@ -230,7 +230,7 @@ export function quick({ spots, face, act, told = () => {} }) {
       return [...new Uint16Array(wasm.memory.buffer, at + ROOM + 64, n)];
     },
     draw,
-    // For Edit menu: the ring as it will look, its icons and names round the middle.
+    // For Edit quick menu: the ring as it will look, its icons and names round the middle.
     example(all, touch) {
       wasm.live_ring_new(at, 1);
       if (touch) wasm.live_ring_open_side(at, true, 500, 1000, 0, 1000, all.length);
@@ -270,10 +270,10 @@ export function lesson() {
   const card = $('lesson'), pulls = $('pulls'), KEY = 'laminar.taught';
   let at = 0, waited = false, out = false; // 4: all done, and where to find them again.
   const words = () => [
-    [T`Pull in from either side`, T`Slide a thumb in from the left or right edge, then let go.`],
-    [T`Tap a spot`, out ? T`Laminar has the rest. Tap the middle or outside to close.` : T`Pull in again and let go, then tap one.`],
-    [T`Or do it in one go`, T`Pull in, keep sliding to a spot and let go there.`],
-    [T`That’s the menu`, T`To see these steps again, open Laminar, then Edit menu.`],
+    [T`Open the quick menu`, T`Slide in from the left or right edge, then let go.`],
+    [T`Tap a spot`, out ? T`Tap Laminar for more controls. Tap the center or outside to close.` : T`Slide in again and let go, then tap a spot.`],
+    [T`Or do it in one motion`, T`Slide in, keep sliding to a spot, and let go.`],
+    [T`That’s the quick menu`, T`To see these steps again, tap Laminar, then Edit quick menu.`],
   ][at - 1];
   function show(step) {
     at = step;

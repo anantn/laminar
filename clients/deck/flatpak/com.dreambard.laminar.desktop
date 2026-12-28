@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Laminar
-Comment=Use your computers from here
+Comment=Use your computers from this device
 Exec=laminar
 Icon=com.dreambard.laminar
 Categories=Network;RemoteAccess;Game;

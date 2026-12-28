@@ -66,7 +66,7 @@ FunctionEnd
 !macroend
 ; Ends what runs from this folder, and only that. The guard puts the displays back first.
 !macro Stop
-  DetailPrint "Closing Laminar"
+  DetailPrint "Closing Laminar…"
   !insertmacro PowerShell "function ours { Get-Process Laminar,laminar-viewer,laminar-host,laminar-guard -EA 0 | \
     Where-Object { $$_.Path -and $$_.Path.StartsWith($$env:LAMINAR_FOLDER, [StringComparison]::OrdinalIgnoreCase) } }; \
     ours | Where-Object Name -ne laminar-guard | Stop-Process -Force; \
@@ -138,7 +138,7 @@ Section
   ${GetRoot} "$LOCALAPPDATA" $0
   ${DriveSpace} "$0\" "/D=F /S=M" $0
   ${If} $0 < ${SPACE}
-    MessageBox MB_ICONSTOP "Laminar needs ${SPACE} MB of free space to install, and there are $0 MB. Nothing was changed." /SD IDOK
+    MessageBox MB_ICONSTOP "Laminar needs ${SPACE} MB of free disk space to install, but only $0 MB is available. Nothing was changed. Free up some space and run the installer again." /SD IDOK
     SetErrorLevel 2
     Abort
   ${EndIf}
@@ -176,12 +176,12 @@ Section
     ${If} ${Errors}
       SetErrorLevel 2
       Call GoBack
-      MessageBox MB_ICONSTOP "Windows still uses Laminar’s files, so nothing was changed. Restart this PC and run the installer again." /SD IDOK
+      MessageBox MB_ICONSTOP "Couldn’t replace Laminar’s files. Restart this PC and run the installer again." /SD IDOK
       Quit
     ${EndIf}
   ${EndIf}
   StrCpy $R1 "moved"
-  DetailPrint "Installing Laminar"
+  DetailPrint "Installing Laminar…"
   SetDetailsPrint none ; not the name of every file
   SetOutPath "$INSTDIR"
   FileOpen $0 "$INSTDIR\${HALF}" w
@@ -195,7 +195,7 @@ Section
   ${OrIfNot} ${FileExists} "$INSTDIR\${HALF}"
     SetErrorLevel 2
     Call GoBack
-    MessageBox MB_ICONSTOP "Laminar’s files couldn’t be written. Make room on the disk and run the installer again." /SD IDOK
+    MessageBox MB_ICONSTOP "Couldn’t write Laminar’s files. Free up disk space and run the installer again." /SD IDOK
     Quit
   ${EndIf}
   ; A PC that has Microsoft's runtime keeps to its own, which is as new as its graphics driver needs.
@@ -222,7 +222,7 @@ Section
   ; Whoever uses this PC from afar can't repair it, so a host that ran before has to run now.
   ${If} $R0 == "yes"
   ${AndIf} $R4 == "yes"
-    DetailPrint "Starting sharing"
+    DetailPrint "Starting sharing…"
     !insertmacro HostRuns 90 10 ""
     ${If} $1 != "yes"
       !insertmacro TaskOff
@@ -244,7 +244,7 @@ Section
     !insertmacro Stop
     SetErrorLevel 2
     Call GoBack
-    MessageBox MB_ICONSTOP "Laminar’s files couldn’t be written. Make room on the disk and run the installer again." /SD IDOK
+    MessageBox MB_ICONSTOP "Couldn’t write Laminar’s files. Free up disk space and run the installer again." /SD IDOK
     Quit
   ${EndIf}
   Delete "$INSTDIR\${HALF}"
@@ -329,10 +329,10 @@ Function GoBack
   ${EndIf}
   !insertmacro TaskOn
   ${If} $R1 == "stuck"
-    MessageBox MB_ICONSTOP "The new version of Laminar couldn’t be installed, and Windows still uses its files. Restart this PC and run the installer again." /SD IDOK
+    MessageBox MB_ICONSTOP "Couldn’t install the new version of Laminar or restore the previous one. Restart this PC and run the installer again." /SD IDOK
   ${ElseIf} $R1 == "refused"
   ${AndIfNot} ${Silent}
-    MessageBox MB_ICONINFORMATION|MB_SETFOREGROUND "The new version of Laminar couldn’t share this PC, so the one from before is back."
+    MessageBox MB_ICONINFORMATION|MB_SETFOREGROUND "The new version of Laminar couldn’t share this PC, so the installer restored the previous version."
     Exec '"$INSTDIR\Laminar.exe"'
   ${EndIf}
   StrCpy $R0 "" ; done, also if it is called again
@@ -371,14 +371,14 @@ Section "Uninstall"
   Rename "$INSTDIR" "$INSTDIR.old"
   ${If} ${Errors}
     !insertmacro TaskOn
-    MessageBox MB_ICONSTOP "Windows still uses Laminar’s files, so nothing was removed. Restart this PC and remove Laminar again." /SD IDOK
+    MessageBox MB_ICONSTOP "Couldn’t remove Laminar’s files. Restart this PC and try removing Laminar again." /SD IDOK
     SetErrorLevel 2
     Abort
   ${EndIf}
   Rename "$INSTDIR.old" "$INSTDIR"
   ; Before Windows' own question: after that one this window is behind others.
   StrCpy $R2 ""
-  MessageBox MB_YESNO|MB_DEFBUTTON2 "Also delete Laminar’s settings, session history and paired devices?" /SD IDNO IDNO keep
+  MessageBox MB_YESNO|MB_DEFBUTTON2 "Also delete Laminar’s settings, session history, and paired devices?" /SD IDNO IDNO keep
     StrCpy $R2 "delete"
   keep:
   ; What sharing set up needs the administrator again. Without sharing nothing is asked.
@@ -393,12 +393,12 @@ Section "Uninstall"
     ClearErrors
     ExecShellWait "runas" "$INSTDIR\Laminar Setup.exe" "--remove-setup" SW_HIDE
     IfErrors 0 asked
-    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION|MB_SETFOREGROUND "Without an administrator, the firewall rule and the drivers for controllers and displays stay on this PC. They do nothing without Laminar. Devices you let in for the lock screen can still use it.$\r$\n$\r$\nRetry asks again. Cancel leaves them there." IDRETRY again
+    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION|MB_SETFOREGROUND "Without administrator permission, Laminar’s firewall rule and drivers may stay on this PC. They do nothing without Laminar. Devices you allowed to use this PC when it’s locked may still be able to.$\r$\n$\r$\nChoose Retry to ask again, or Cancel to leave them there." IDRETRY again
     Goto left
     asked:
     ; Its list is the last to go, so while that is there the service may be too.
     ${If} ${FileExists} "$PROGRAMFILES64\Laminar\allowed.json"
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_SETFOREGROUND "Windows couldn’t remove everything. Devices you let in for the lock screen can still use this PC.$\r$\n$\r$\nRetry tries again. Cancel leaves it there." IDRETRY again
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_SETFOREGROUND "Windows couldn’t remove everything. Devices you allowed to use this PC when it’s locked may still be able to.$\r$\n$\r$\nChoose Retry to try again, or Cancel to leave the rest there." IDRETRY again
     ${EndIf}
     left:
   ${EndIf}

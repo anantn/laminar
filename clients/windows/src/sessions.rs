@@ -440,9 +440,9 @@ impl Sessions {
             (_, Some(o)) if o.about => vec![("Y", tr!("Charts")), ("B", tr!("Back"))],
             (_, Some(o)) => match (o.item.is_some(), o.view != span(&o.session)) {
                 (true, false) => vec![("Up/Down", tr!("Choose")), ("A", tr!("Look closer")), ("Y", tr!("Hardware")), ("B", tr!("Back"))],
-                (true, true) => vec![("Up/Down", tr!("Choose")), ("A", tr!("Look closer")), ("B", tr!("Whole session"))],
+                (true, true) => vec![("Up/Down", tr!("Choose")), ("A", tr!("Look closer")), ("B", tr!("Reset zoom"))],
                 (false, false) => vec![("Left/Right", tr!("Move")), ("L1/R1", tr!("Rough moments")), ("A", tr!("Zoom")), ("Y", tr!("Hardware")), ("B", tr!("Back"))],
-                (false, true) => vec![("Left/Right", tr!("Move")), ("L1/R1", tr!("Rough moments")), ("A", tr!("Zoom")), ("B", tr!("Whole session"))],
+                (false, true) => vec![("Left/Right", tr!("Move")), ("L1/R1", tr!("Rough moments")), ("A", tr!("Zoom")), ("B", tr!("Reset zoom"))],
             },
             (_, None) if self.all.is_empty() => vec![("Y", tr!("Logging")), ("B", tr!("Back"))],
             (_, None) => vec![("D-pad", tr!("Choose")), ("A", tr!("Open")), ("X", tr!("Delete")), ("Y", tr!("Logging")), ("B", tr!("Back"))],
@@ -476,7 +476,7 @@ impl Sessions {
         }
         if self.all.is_empty() {
             p.center_text(c, tr!("No sessions yet"), left + w / 2., h * 0.4, Font::Semi(20), MIST)?;
-            let text = tr!("Connect to {name} and it shows up here.", name = self.name);
+            let text = tr!("Connect to {name} to see your sessions here.", name = self.name);
             return p.center_text(c, &text, left + w / 2., h * 0.4 + 34., Font::Ui(14), HAZE);
         }
         let (tall, top) = (60., 104.);
@@ -523,7 +523,7 @@ impl Sessions {
         let (title, note) = if part {
             let time = length(to - from);
             let of = match ago(s.start.into()) {
-                _ if s.live() => tr!("{time} of the running session", time = time),
+                _ if s.live() => tr!("{time} of the current session", time = time),
                 Some(0) => tr!("{time} of today’s session", time = time),
                 Some(1) => tr!("{time} of yesterday’s session", time = time),
                 _ => tr!("{time} of {day}", time = time, day = today),
@@ -536,13 +536,13 @@ impl Sessions {
                 tr!("{from} to {to}", from = clock(s.start.into(), false), to = clock(s.end.into(), false))
             };
             let used = size(s.bytes() as f64);
-            let used = if s.kept() > s.start { tr!("{size} used, the start has dropped off", size = used) } else { tr!("{size} used", size = used) };
+            let used = if s.kept() > s.start { tr!("{size} used · earlier data deleted", size = used) } else { tr!("{size} used", size = used) };
             (today, format!("{when} · {} · {used}", length(f64::from(s.end - s.start))))
         };
         let x = left + p.text(c, &title, left, 42., Font::Semi(20), MIST)? + 12.;
         let x = x + p.text(c, &note, x, 49., Font::Ui(13), HAZE)? + 14.;
         if part && !pad {
-            let wide = p.text(c, tr!("Show all of it"), x, 49., Font::Ui(13), FLOW)?;
+            let wide = p.text(c, tr!("Reset zoom"), x, 49., Font::Ui(13), FLOW)?;
             hits.push((FRect::new(x - 6., 40., wide + 12., 32.), Tap::Whole));
         }
 
@@ -653,7 +653,7 @@ impl Sessions {
         let lanes: [(&str, String, f32, Value); 3] = [
             (tr!("Delay"), tr!("0 to {ms} ms", ms = ms), ms, delay),
             (tr!("Frame rate"), tr!("0 to {fps} fps", fps = fps), fps, |c| c.pictures),
-            (tr!("Bitrate"), mbits, mbps, |c| c.kbps / 1000.),
+            (tr!("Data rate"), mbits, mbps, |c| c.kbps / 1000.),
         ];
         const HEAD: f32 = 17.;
         const GAP: f32 = 8.;
@@ -704,7 +704,7 @@ impl Sessions {
             let ms = |on: bool, v: f32| if on { tr!("{ms} ms", ms = v.round()) } else { "–".into() };
             lines.push((tr!("Delay").into(), ms(timed, d.delay)));
             lines.push((tr!("Frame rate").into(), tr!("{fps} fps", fps = d.pictures.round())));
-            lines.push((tr!("Bitrate").into(), rate(d.kbps)));
+            lines.push((tr!("Data rate").into(), rate(d.kbps)));
             lines.push((tr!("Longest wait").into(), ms(timed || d.wait > 0., d.wait)));
             lines.push((tr!("Lost").into(), tr!("{percent}%", percent = number(d.loss, 1))));
         } else {
@@ -743,7 +743,7 @@ impl Sessions {
         let (s, sum) = (&o.session, &o.sum);
         let half = w / 2.;
         let mut end = top;
-        for (i, (name, host)) in [(tr!("{name}, sending", name = self.name), true), (tr!("This device, showing").into(), false)].into_iter().enumerate() {
+        for (i, (name, host)) in [(tr!("{name} (sending)", name = self.name), true), (tr!("This device (receiving)").into(), false)].into_iter().enumerate() {
             let x = left + i as f32 * half;
             p.text(c, &name, x, top + 6., Font::Semi(14), MIST)?;
             let mut facts: Vec<(String, String)> = s.ran_on(host).iter().map(|f| (f.0.to_string(), f.1.to_string())).collect();
@@ -755,7 +755,7 @@ impl Sessions {
                 }
             }
             if facts.is_empty() {
-                p.text(c, tr!("Not in this log"), x, top + 30., Font::Ui(13), HAZE)?;
+                p.text(c, tr!("Not recorded for this session"), x, top + 30., Font::Ui(13), HAZE)?;
             }
             let mut names: f32 = 88.;
             for (name, _) in &facts {
@@ -798,9 +798,8 @@ impl Open {
         let changes: Vec<_> = self.session.changes().into_iter().filter(|c| inside(c.0)).collect();
         if let (Some(a), Some(b)) = (changes.first(), changes.last()) {
             let text = match changes.len() {
-                1 => a.1.to_string(),
-                2 => tr!("Codec changed twice. {codec}", codec = b.1),
-                n => count!(n, "Codec changed once. {codec}", "Codec changed {n} times. {codec}", codec = b.1),
+                2 => tr!("Video mode changed twice. {codec}", codec = b.1),
+                n => count!(n, "Video mode changed once. {codec}", "Video mode changed {n} times. {codec}", codec = b.1),
             };
             all.push(Item { time: clock(a.0.into(), fine), text, go: around(a.0, b.0, 60.) });
         }
@@ -986,7 +985,7 @@ fn day(t: f64) -> String {
                 tr!("Jul"), tr!("Aug"), tr!("Sep"), tr!("Oct"), tr!("Nov"), tr!("Dec"),
             ];
             let (weekday, month) = (days[d.day_of_week as usize % 7], months[(d.month as usize + 11) % 12]);
-            tr!("{weekday} {month} {day}", weekday = weekday, month = month, day = d.day)
+            tr!("{weekday}, {month} {day}", weekday = weekday, month = month, day = d.day)
         }
     }
 }

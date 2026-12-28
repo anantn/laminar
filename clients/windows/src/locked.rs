@@ -635,7 +635,7 @@ impl<'a> Locked<'a> {
                     self.password.wipe();
                     self.shut();
                     self.back = false;
-                    self.says = format!("{}\n{}", tr!("{name} can’t show this screen", name = self.name), tr!("Someone at {name} has to answer.", name = self.name));
+                    self.says = format!("{}\n{}", tr!("{name} can’t show this screen", name = self.name), tr!("Someone needs to respond at {name}.", name = self.name));
                 }
                 Heard::Nothing(2) => self.says = tr!("{name} didn’t accept that", name = self.name),
                 Heard::Nothing(1) if self.kind == PROMPT => self.says = tr!("Nothing was pressed").into(),
@@ -680,15 +680,15 @@ impl<'a> Locked<'a> {
             return;
         }
         self.says = match end {
-            End::Unreachable => format!("{}\n{}", tr!("{name} doesn’t answer", name = name), tr!("It may be off, or on another network.")),
-            End::Refused => format!("{}\n{}", tr!("This PC isn’t allowed any more"), tr!("Set it up again on {name}.", name = name)),
-            End::Busy => tr!("Another device is answering").into(),
+            End::Unreachable => format!("{}\n{}", tr!("Can’t reach {name}", name = name), tr!("It may be off or on another network.")),
+            End::Refused => format!("{}\n{}", tr!("This PC is no longer allowed"), tr!("Set it up again here.")),
+            End::Busy => tr!("Another device is using this screen").into(),
             // The login window can disappear with its connection.
             End::Lost if signing_in => {
                 self.done = true;
                 return;
             }
-            End::Lost => tr!("Lost {name}", name = name).into(),
+            End::Lost => tr!("Lost connection to {name}", name = name).into(),
             _ => return,
         };
     }
@@ -704,7 +704,7 @@ impl<'a> Locked<'a> {
         let sent = self.act(|l| unsafe { core::live_locked_type(l, text.as_ptr().cast(), 1) });
         text.iter_mut().for_each(|b| unsafe { std::ptr::write_volatile(b, 0) });
         if sent < 0 {
-            self.says = tr!("This password can’t be typed from here").into();
+            self.says = tr!("Can’t type this password remotely").into();
         }
     }
     fn press(&mut self, hit: Hit) {
@@ -820,8 +820,8 @@ impl<'a> Locked<'a> {
         } else if self.is != 0 && !self.hidden {
             notice_words(&self.name, self.is, self.allowed)
         } else if self.admin && !self.hidden {
-            let title = tr!("A window at {name} runs as administrator", name = self.name);
-            let more = tr!("Laminar can’t control it. Click another window or the taskbar to go on.");
+            let title = tr!("A window on {name} is running as administrator", name = self.name);
+            let more = tr!("Laminar can’t control it. Click another window or the taskbar.");
             low = 64.; // the taskbar stays free
             (format!("{title}\n{more}"), None)
         } else {
@@ -872,12 +872,12 @@ impl<'a> Locked<'a> {
         const TOP: f32 = 60.;
         const FOOT: f32 = 68.;
         let title = match self.kind {
-            0 => tr!("Opening {name}", name = self.name).into(),
+            0 => tr!("Waiting for {name}…", name = self.name).into(),
             PROMPT => tr!("{name}’s real permission prompt", name = self.name),
             _ => tr!("{name}’s real sign-in screen", name = self.name),
         };
         let more = match (&*self.says, self.again && !self.ready) {
-            (_, true) => tr!("A new one, please look again"),
+            (_, true) => tr!("Check the prompt again before you answer."),
             (says, _) => says,
         };
         let (top, foot) = if asks {
@@ -985,7 +985,7 @@ impl<'a> Locked<'a> {
         self.allowed = what == "asks-here" || cfg!(windows) && what != "asks-there";
         self.is = if matches!(what, "asks" | "asks-here" | "asks-there") { 2 } else { 1 };
         if what == "says" {
-            self.says = "Office PC can’t show this screen\nSomeone at Office PC has to answer.".into(); // English
+            self.says = "Office PC can’t show this screen\nSomeone needs to respond at Office PC.".into(); // English
         }
         let Some(picture) = picture else { return Ok(()) };
         let mut jpeg = jpeg_decoder::Decoder::new(std::fs::File::open(picture)?);
@@ -1056,10 +1056,10 @@ fn the_mark_only_moves_a_picture_that_needs_room() {
 
 fn notice_words(name: &str, is: u32, allowed: bool) -> (String, Option<&'static str>) {
     if is == 2 {
-        let mut text = tr!("{name} asks for permission", name = name);
+        let mut text = tr!("{name} is asking for permission", name = name);
         if !allowed {
             text.push('\n');
-            text.push_str(&tr!("End the session to answer at {name}.", name = name));
+            text.push_str(&tr!("End the session to answer the prompt on {name}.", name = name));
         }
         (text, allowed.then_some(tr!("Answer here")))
     } else {
@@ -1075,8 +1075,8 @@ pub fn signed_in(system: System) -> Instant {
 
 #[test]
 fn who_can_answer() {
-    assert_eq!(notice_words("PC", 2, false), ("PC asks for permission\nEnd the session to answer at PC.".into(), None)); // English
-    assert_eq!(notice_words("PC", 2, true), ("PC asks for permission".into(), Some("Answer here"))); // English
+    assert_eq!(notice_words("PC", 2, false), ("PC is asking for permission\nEnd the session to answer the prompt on PC.".into(), None)); // English
+    assert_eq!(notice_words("PC", 2, true), ("PC is asking for permission".into(), Some("Answer here"))); // English
     assert_eq!(notice_words("PC", 1, false), ("PC is locked".into(), None)); // English
     assert_eq!(notice_words("PC", 1, true), ("PC is locked".into(), Some("Unlock here"))); // English
 }

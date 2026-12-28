@@ -28,7 +28,7 @@ data class Shortcut(val id: String, val name: String, val keys: List<Int>, val i
             80 -> "←"; 79 -> "→"; 82 -> "↑"; 81 -> "↓"
             else -> "?"
         }
-        fun capName(u: Int) = when (u) { 44 -> "␣"; 40 -> "↩"; 41 -> "esc"; 43 -> "⇥"; 42 -> "⌫"; else -> keyName(u) }
+        fun capName(u: Int) = when (u) { 44 -> "␣"; 40 -> "↩"; 43 -> "⇥"; 42 -> "⌫"; else -> keyName(u) }
         /** "⇧⌘ 4" for a Mac, "Shift+Win+4" for a PC. */
         fun spell(keys: List<Int>, pc: Boolean): String {
             val mods = MODIFIERS.filter { it.first in keys }

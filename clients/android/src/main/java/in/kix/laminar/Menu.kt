@@ -40,7 +40,7 @@ private val NAMED = listOf(44, 40, 41, 43, 42)
 private val LETTERS = listOf("QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM")
 private val OTHERS = (30..39) + (58..69) + listOf(80, 79, 82, 81)
 
-/** Edit menu: the ring itself is what you edit. Hold and drag a spot to move it
+/** Edit quick menu: the ring itself is what you edit. Hold and drag a spot to move it
  *  or out of the ring to take it off; tap one below to put it on. */
 @Composable
 fun EditMenu(menu: Menu, mac: Boolean, first: Menu, change: (Menu) -> Unit, steps: () -> Unit, close: () -> Unit) {
@@ -50,10 +50,10 @@ fun EditMenu(menu: Menu, mac: Boolean, first: Menu, change: (Menu) -> Unit, step
         val shown = page
         if (shown != null) ShortcutPage(shown, menu.shortcut(shown.id) == null, mac, { page = null }, { change(menu.without(shown.id)); page = null }) { change(menu.with(it)); page = null }
         else Column(Modifier.safeDrawingPadding()) {
-            Head(T("Edit menu"), T("Reset") to { change(first) }, T("Done") to close)
+            Head(T("Edit quick menu"), T("Reset") to { change(first) }, T("Done") to close)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).align(Alignment.CenterHorizontally).widthIn(max = 560.dp), Arrangement.spacedBy(14.dp)) {
                 Example(menu, mac, change) { page = it }
-                Note(if (menu.full) T("The menu is full. Take one off to add another.") else T("Add to the menu"))
+                Note(if (menu.full) T("The menu is full. Remove a spot to add another.") else T("Add to the menu"))
                 val all = menu.tray + ""
                 for (three in all.chunked(3)) Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
                     for (id in three) Tile(menu, id, mac, Modifier.weight(1f).fillMaxHeight()) {
@@ -63,8 +63,8 @@ fun EditMenu(menu: Menu, mac: Boolean, first: Menu, change: (Menu) -> Unit, step
                     }
                     repeat(3 - three.size) { Spacer(Modifier.weight(1f)) }
                 }
-                Note(T("Tap a shortcut to change it. Drag a spot down here to take it off."))
-                TextButton(steps, Modifier.align(Alignment.CenterHorizontally)) { Text(T("Show the first steps again"), color = flow) }
+                Note(T("Tap a shortcut on the menu to change it. Drag it off the menu to remove it."))
+                TextButton(steps, Modifier.align(Alignment.CenterHorizontally)) { Text(T("Show tutorial again"), color = flow) }
                 Spacer(Modifier.height(12.dp))
             }
         }
@@ -137,7 +137,7 @@ private fun Example(menu: Menu, mac: Boolean, change: (Menu) -> Unit, open: (Sho
                 val p = r.icons.getOrNull(i) ?: return@forEachIndexed
                 var asks by remember { mutableStateOf(false) }
                 val own = menu.shortcut(id)
-                val off = T("Take off the menu")
+                val off = T("Remove from menu")
                 Box(
                     Modifier.offset((left + p.x).dp, p.y.dp).size(44.dp).clip(CircleShape)
                         .clickable { if (own != null) open(own) else if (id != Menu.STAYS) asks = true }
@@ -160,7 +160,7 @@ private fun Example(menu: Menu, mac: Boolean, change: (Menu) -> Unit, open: (Sho
             }
             held?.let { Box(Modifier.offset((left + at.x).dp, at.y.dp).size(48.dp).background(tile, CircleShape), Alignment.Center) { SpotIcon(menu, it, mist, 22f) } }
         }
-        Note(T("Hold and drag to change the order"))
+        Note(T("Hold and drag to change the order."))
     }
 }
 
@@ -212,7 +212,7 @@ private fun ShortcutPage(first: Shortcut, new: Boolean, mac: Boolean, cancel: ()
             for (row in LETTERS) Row(Modifier.padding(horizontal = ((10 - row.length) * 16).dp), Arrangement.spacedBy(5.dp)) {
                 for (c in row) { val u = 4 + (c - 'A'); Cap(c.toString(), key == u, Modifier.weight(1f)) { keys(mods, u) } }
             }
-            Text(T("Numbers, F-keys and arrows") + if (more) "  ⌃" else "  ⌄", Modifier.fillMaxWidth().clickable { more = !more }.padding(vertical = 8.dp), color = haze, fontSize = 13.sp)
+            Text(T("Numbers, function keys, and arrows") + if (more) "  ⌃" else "  ⌄", Modifier.fillMaxWidth().clickable { more = !more }.padding(vertical = 8.dp), color = haze, fontSize = 13.sp)
             if (more) for (row in OTHERS.chunked(8)) Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 for (u in row) Cap(Shortcut.keyName(u), key == u, Modifier.weight(1f)) { keys(mods, u) }
                 repeat(8 - row.size) { Spacer(Modifier.weight(1f)) }

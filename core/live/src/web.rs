@@ -62,6 +62,7 @@ pub struct Web {
     outbound: VecDeque<(bool, Vec<u8>)>,
     input: Vec<u8>,
     output: Vec<u8>,
+    final_error: bool,
     base: Vec<u8>,
     video: Vec<u8>,
     sample: Sample,
@@ -78,7 +79,9 @@ pub struct Web {
 impl Web {
     fn run(&mut self, f: impl FnOnce(&mut Self) -> Result<i32>) -> i32 {
         f(self).unwrap_or_else(|e| {
-            self.output = texts::said(&format!("{e:#}")).into_bytes();
+            let reason = format!("{e:#}");
+            self.final_error = matches!(reason.as_str(), TAKEN_OVER | DISCONNECTED | REMOVED | FORGOTTEN | crate::NO_FURTHER);
+            self.output = texts::said(&reason).into_bytes();
             -1
         })
     }
@@ -172,6 +175,7 @@ extern "C" fn web_new(
         outbound: VecDeque::new(),
         input: vec![],
         output: vec![],
+        final_error: false,
         base: vec![],
         video: vec![],
         sample: Sample::default(),
@@ -308,10 +312,7 @@ extern "C" fn web_credentials(w: &mut Web) -> i32 {
 /// again by itself.
 #[unsafe(no_mangle)]
 extern "C" fn web_final(w: &Web) -> bool {
-    matches!(
-        std::str::from_utf8(&w.output),
-        Ok(TAKEN_OVER | DISCONNECTED | REMOVED | FORGOTTEN | crate::NO_FURTHER)
-    )
+    w.final_error
 }
 
 /// Input: one message, handled by the next step. `sequence` is the packet's

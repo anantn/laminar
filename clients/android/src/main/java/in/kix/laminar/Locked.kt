@@ -385,7 +385,7 @@ class LockedLink(private val context: Context) {
         this.session = session
         if (run != null) return soon()
         val access = Access.of(context, computer) ?: return end(End.Refused)
-        run = Run(context, if (mac) T("Sign in") else F("Answer {name} from here", title)).also {
+        run = Run(context, if (mac) T("Sign in") else F("Unlock {name} or answer its prompts", title)).also {
             it.ready = {
                 seated = true
                 // The desktop came back while the phone still asked for a finger.
@@ -417,7 +417,7 @@ class LockedLink(private val context: Context) {
                 if (why == 3) {
                     password = ""
                     back = false
-                    over(F("{name} can’t show this screen", name) + "\n" + F("Someone at {name} has to answer.", name))
+                    over(F("{name} can’t show this screen", name) + "\n" + F("Someone needs to respond at {name}.", name))
                 }
                 if (why == 2) says = F("{name} didn’t accept that", name)
                 if (why == 1 && kind == 1) says = T("Nothing was pressed")
@@ -471,11 +471,11 @@ class LockedLink(private val context: Context) {
         clear()
         seated = false
         if (shown) when (end) {
-            End.Unreachable -> over(F("{name} doesn’t answer", name) + "\n" + T("It may be off, or on another network."))
-            End.Refused -> over(T("This phone isn’t allowed any more") + "\n" + F("Set it up again on {name}.", name))
-            End.Busy -> over(T("Another device is answering"))
+            End.Unreachable -> over(F("Can’t reach {name}", name) + "\n" + T("It may be off or on another network."))
+            End.Refused -> over(T("This phone is no longer allowed") + "\n" + T("Set it up again here."))
+            End.Busy -> over(T("Another device is using this screen"))
             // The login window can disappear with its connection.
-            End.Lost -> if (signingIn) done() else over(F("Lost {name}", name))
+            End.Lost -> if (signingIn) done() else over(F("Lost connection to {name}", name))
             else -> {}
         }
     }
@@ -518,7 +518,7 @@ class LockedLink(private val context: Context) {
             try { LockedCore.type(run, bytes) } finally { bytes.fill(0) }
         }) {
             if (it == 1) password = ""
-            if (it < 0) says = T("This password can’t be typed from here")
+            if (it < 0) says = T("Can’t type this password remotely")
         }
     }
     fun click(x: Float, y: Float) {
@@ -572,7 +572,7 @@ private fun promptArea(image: Bitmap): Rect? {
     return Rect(max(0, left - 3) * step.toFloat(), max(0, top - 3) * step.toFloat(), min(w, right + 4) * step.toFloat(), min(h, bottom + 4) * step.toFloat())
 }
 
-/** "gamepc asks for permission  [Answer here]  x", over the stream. */
+/** "gamepc is asking for permission  [Answer here]  x", over the stream. */
 @Composable
 fun LockedNotice(text: String, action: String?, act: () -> Unit, dismiss: () -> Unit) =
     Row(Modifier.glass(RoundedCornerShape(26.dp), fill = 0.88f).heightIn(min = 52.dp).padding(start = 18.dp, end = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -611,12 +611,12 @@ fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedL
     ) {
         if (link.says.isNotEmpty()) LockedNotice(link.says, null, {}) { link.says = "" }
         else if (showAdmin && !hidden) LockedNotice(
-            F("A window at {name} runs as administrator", title) + "\n" +
-                T("Laminar can’t control it. Tap another window or the taskbar to go on."), null, {},
+            F("A window on {name} is running as administrator", title) + "\n" +
+                T("Laminar can’t control it. Tap another window or the taskbar."), null, {},
         ) { hidden = true }
         else if (locked != 0 && !hidden) LockedNotice(
-            if (locked == 2) F("{name} asks for permission", title) +
-                (if (allowed) "" else "\n" + F("End the session to answer at {name}.", title))
+            if (locked == 2) F("{name} is asking for permission", title) +
+                (if (allowed) "" else "\n" + F("End the session to answer the prompt on {name}.", title))
             else F("{name} is locked", title),
             if (!allowed) null else if (locked == 2) T("Answer here") else T("Unlock here"), answer,
         ) { hidden = true }
@@ -692,10 +692,10 @@ private fun LockedMark(link: LockedLink, modifier: Modifier, reserve: Boolean = 
     Row(modifier, Arrangement.spacedBy(if (asks) 8.dp else 12.dp), Alignment.CenterVertically) {
         Icon("shield", flow, if (asks) 19f else 24f)
         Column(Modifier.weight(1f, fill = !asks)) {
-            Text(if (link.kind == 0) F("Opening {name}", link.name) else if (asks) F("{name}’s real permission prompt", link.name) else F("{name}’s real sign-in screen", link.name), color = mist, fontWeight = FontWeight.SemiBold, fontSize = if (asks) 14.sp else 17.sp, maxLines = 2)
-            val more = if (link.again && !link.ready) T("A new one, please look again") else link.says
+            Text(if (link.kind == 0) F("Waiting for {name}…", link.name) else if (asks) F("{name}’s real permission prompt", link.name) else F("{name}’s real sign-in screen", link.name), color = mist, fontWeight = FontWeight.SemiBold, fontSize = if (asks) 14.sp else 17.sp, maxLines = 2)
+            val more = if (link.again && !link.ready) T("Check the prompt again before you answer.") else link.says
             if (reserve) Box {
-                Text(T("A new one, please look again"), fontSize = 14.sp)
+                Text(T("Check the prompt again before you answer."), fontSize = 14.sp)
                 Text(T("Nothing was pressed"), fontSize = 14.sp)
                 Text(F("{name} didn’t accept that", link.name), fontSize = 14.sp)
             } else if (more.isNotEmpty()) Text(more, color = haze, fontSize = 14.sp)
@@ -804,7 +804,7 @@ fun LockedRow(computer: String, title: String, addresses: List<String>, mac: Boo
     var allowed by remember { mutableStateOf(Access.of(context, computer) != null) }
     var setting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    val reach = if (mac) F("Reach {name} before anyone signs in", title) else F("Reach {name} when it’s locked", title)
+    val reach = if (mac) F("Sign in to {name} remotely", title) else F("Use {name} when it’s locked", title)
     Row({ if (allowed) menu = true else setting = true }, reach) {
         end(if (allowed) T("On") else T("Set up"))
         DropdownMenu(menu, { menu = false }) {
@@ -839,15 +839,14 @@ private fun LockedSetup(computer: String, pc: String, addresses: List<String>, m
         onDispose { view.keepScreenOn = false }
     }
     val (title, text) = when {
-        !lock -> T("Set a screen lock first") to F("This phone has to check that it’s you before it opens {name}.", pc)
+        !lock -> T("Set a screen lock first") to F("This phone must confirm it’s you before it can open {name}’s lock screen.", pc)
         mac && end == End.Joined -> F("{name} is ready", pc) to F("You can now sign in to {name} from this phone.", pc)
-        mac && end == null -> F("Type this on {name}", pc) to F("At {name} itself, open Laminar, click Allow a device, and type this code.", pc)
-        end == null -> F("Type this on {name}", pc) to F("At {name} itself, open Laminar, choose Let a device in when locked, and type these digits.", pc)
-        end == End.Joined -> F("{name} is ready", pc) to T("You can answer its permission prompts and sign in from this phone.")
-        end == End.WrongCode -> T("Those weren’t the digits") to F("Get a new code and type it on {name}.", pc)
-        end == End.Unreachable -> F("{name} doesn’t answer", pc) to T("It may be off, or on another network.")
-        end == End.Slow -> T("That didn’t work") to T("It took longer than a minute. Try again with a new code.")
-        end == End.Disagreed -> T("That didn’t work") to T("This phone has to check that it’s you, with a face, a finger or its screen lock.")
+        end == null -> F("Type this code on {name}", pc) to F("At {name} itself, open Laminar, click Allow a device, and type this code.", pc)
+        end == End.Joined -> F("{name} is ready", pc) to F("You can now unlock {name}, sign in, and answer permission prompts from this phone.", pc)
+        end == End.WrongCode -> T("That code didn’t match") to F("Get a new code and type it in Laminar on {name}.", pc)
+        end == End.Unreachable -> F("Can’t reach {name}", pc) to T("It may be off or on another network.")
+        end == End.Slow -> T("That didn’t work") to T("That took too long. Try again with a new code.")
+        end == End.Disagreed -> T("That didn’t work") to T("This phone needs to verify it’s you with your face, fingerprint, or screen lock.")
         else -> T("That didn’t work") to T("Try again with a new code.")
     }
     AlertDialog(

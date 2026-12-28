@@ -16,7 +16,7 @@ enum FullScreenStyle: String, Codable, CaseIterable {
   var short: String { self == .borderless ? name : T("macOS") }
   var line: String {
     self == .borderless ? T("Fills the whole screen and stays on this desktop.")
-      : T("Gets its own desktop to swipe to.")
+      : T("Opens on its own desktop so you can swipe between desktops.")
   }
   #endif
 }
@@ -251,9 +251,9 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
     if !problem.isEmpty { return problem }
     guard local == .denied else { return "" }
     #if os(macOS)
-    return T("Laminar can’t look for computers on this network. Turn on Local Network for Laminar in System Settings.")
+    return T("Laminar can’t find computers on your local network. Turn on Local Network for Laminar in System Settings.")
     #else
-    return T("Laminar can’t look for computers on this network. Turn on Local Network for Laminar in Settings.")
+    return T("Laminar can’t find computers on your local network. Turn on Local Network for Laminar in Settings.")
     #endif
   }
   /// Refused right now: also what the search says while the question shows,
@@ -378,7 +378,7 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
     var result: CFTypeRef?
     let rc = SecItemCopyMatching(query as CFDictionary, &result)
     guard rc == errSecSuccess || rc == errSecItemNotFound else {
-      problem = T("Couldn’t read pairings. Unlock and reopen Laminar.")
+      problem = T("Couldn’t read your paired computers. Quit Laminar and open it again.")
       return
     }
     #if os(macOS)
@@ -671,8 +671,8 @@ struct ConnectionOptions: View {
         if apps.isEmpty {
           ForEach(own, id: \.self) { Text($0[1]).tag($0[0]) }
         } else {
-          if !own.isEmpty { Section(T("Launchers")) { ForEach(own, id: \.self) { Text($0[1]).tag($0[0]) } } }
-          Section(T("Programs")) { ForEach(apps, id: \.self) { Text($0[1]).tag($0[0]) } }
+          if !own.isEmpty { Section(T("Game launchers")) { ForEach(own, id: \.self) { Text($0[1]).tag($0[0]) } } }
+          Section(T("Apps")) { ForEach(apps, id: \.self) { Text($0[1]).tag($0[0]) } }
         }
       }
     }
@@ -749,7 +749,7 @@ struct ComputerEditor: View {
   #endif
   @State private var finding = false
   private var saveButton: some View {
-    Button(finding ? T("Looking…") : adding ? T("Continue") : T("Save")) {
+    Button(finding ? T("Checking…") : adding ? T("Continue") : T("Save")) {
       draft.address = address
       guard adding else { return save(draft) }
       finding = true
@@ -800,7 +800,7 @@ struct ComputerEditor: View {
       } else if adding {
         Text(T("Laminar must be open on that computer."))
       } else if draft.paired {
-        Text(T("To change the address, forget this computer and pair again."))
+        Text(T("To change the address, remove this computer and pair again."))
       }
     }
     if draft.paired {
@@ -810,7 +810,7 @@ struct ComputerEditor: View {
         #else
         DisclosureGroup(T("Advanced"), isExpanded: $showAdvanced) { advanced }
         #endif
-      } footer: { if showAdvanced { Text(T("Leave Connect to empty to find the computer automatically.")) } }
+      } footer: { if showAdvanced { Text(T("Leave “Connect to” blank to find the computer automatically.")) } }
     }
   }
   var body: some View {
@@ -820,7 +820,7 @@ struct ComputerEditor: View {
       Form { fields }.formStyle(.grouped).scrollDisabled(true).scrollContentBackground(.hidden)
       HStack {
         if let forget {
-          Button(T("Forget \(draft.title)…"), role: .destructive, action: forget)
+          Button(T("Remove \(draft.title)…"), role: .destructive, action: forget)
         }
         Spacer()
         Button(T("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -838,7 +838,7 @@ struct ComputerEditor: View {
         }
         #endif
         if let forget {
-          Section { row { Button(T("Forget \(draft.title)"), role: .destructive, action: forget) } }
+          Section { row { Button(T("Remove \(draft.title)"), role: .destructive, action: forget) } }
         }
         #if os(tvOS)
         row { saveButton }
@@ -879,7 +879,7 @@ struct ComputerList: View {
   private func unavailable(_ computer: Computer) -> Bool {
     let link = connection(computer)
     if link.active || link.waking != nil { return false }
-    return link.desired || link.status == T("Forgetting…") || sessions.pairing?.id == computer.id
+    return link.desired || link.status == T("Removing…") || sessions.pairing?.id == computer.id
       || !computer.paired && (sessions.pairing != nil || Link.pairingBusy)
   }
   #else
@@ -928,7 +928,7 @@ struct ComputerList: View {
   /// File › Add computer… (⌘N) does what "By address…" does in the list.
   static let addComputer = Notification.Name("add computer")
   #endif
-  private func busy(_ link: Link) -> Bool { link.status == T("Connecting…") || link.status == T("Forgetting…") }
+  private func busy(_ link: Link) -> Bool { link.status == T("Connecting…") || link.status == T("Removing…") }
   private var busy: Bool { busy(link) }
   private var signInCheck: String {
     #if os(macOS)
@@ -1003,20 +1003,20 @@ struct ComputerList: View {
       #if os(macOS)
       let link = connection(computer)
       if connect {
-        Button(link.active ? T("Show stream") : link.waking != nil ? T("Stop") : computer.paired ? T("Connect") : T("Pair…")) {
+        Button(link.active ? T("Show session") : link.waking != nil ? T("Stop") : computer.paired ? T("Connect") : T("Pair…")) {
           choose(computer)
         }.disabled(unavailable(computer))
       }
       Group {
         Button(T("Edit…")) { editor = Editor(computer: saved, pair: false) }
         Divider()
-        Button(T("Forget…"), role: .destructive) { removal = saved }
+        Button(T("Remove…"), role: .destructive) { removal = saved }
       }.disabled(link.desired || link.active || unavailable(computer))
       #else
       if connect { Button(T("Connect")) { choose(saved) }.disabled(busy || link.active) }
       Button(T("Edit…")) { editor = Editor(computer: saved, pair: false) }
       Divider()
-      Button(T("Forget…"), role: .destructive) { removal = saved }
+      Button(T("Remove…"), role: .destructive) { removal = saved }
       #endif
     } else {
       Button(T("Pair…")) { choose(computer) }
@@ -1102,11 +1102,11 @@ struct ComputerList: View {
         if !busy { link.code = ""; link.status = "" }
       }
       #endif
-      .confirmationDialog(T("Forget \(removal?.title ?? "")?"),
+      .confirmationDialog(T("Remove \(removal?.title ?? "")?"),
         isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
         titleVisibility: .visible, presenting: removal
       ) { computer in
-        Button(T("Forget"), role: .destructive) {
+        Button(T("Remove"), role: .destructive) {
           #if os(macOS)
           let link = sessions.link(computer.id)
           guard !link.active, !link.desired else { return }
@@ -1193,7 +1193,7 @@ struct ComputerList: View {
     case "forget": removal = first
     case "busy": (link.selected, link.status) = (first, T("Connecting…"))
     case "failed": (link.selected, link.status) = (first, Link.unreached)
-    case "waking": (link.selected, link.status) = (first, T("Waking up \("Workshop"). This can take a minute."))
+    case "waking": (link.selected, link.status) = (first, T("Waking \("Workshop")… This may take a minute."))
     case "elsewhere": (link.selected, link.busyElsewhere) = (first, true)
     case "forgotten": (link.forgotten, link.selected) = (true, first)
     case "sessions", "session", "sessions-none":  // none: with a computer never used
@@ -1235,7 +1235,7 @@ struct ComputerList: View {
         Text(link.lostTitle)
         Text(link.lostNote)
       } else {
-        Text(T("\(link.hostName) is locked. Nobody is signed in there."))
+        Text(T("\(link.hostName) is locked. No one is signed in."))
       }
       Button(link.lostAction) { link.lostChosen() }
     } else if !link.status.isEmpty && !busy && editor == nil && !link.lost { Text(link.status) }
@@ -1257,10 +1257,10 @@ struct ComputerList: View {
       FlowMark(state: .ready, height: 44)
       Text(T("What would you like to do?")).font(.title2.bold())
       HStack(spacing: 12) {
-        choice(T("Use another computer"), T("See and use it here. Laminar must be open there too."), "display", add)
+        choice(T("Use another computer"), T("See and use it from here. Laminar must be open on that computer."), "display", add)
         choice(T("Share this Mac"), T("See and use it from your other devices."), "rectangle.inset.filled.and.person.filled") { selection = Self.thisMac }
       }.fixedSize(horizontal: false, vertical: true)
-      Text(T("Computers on this network that run Laminar appear on the left.")).font(.callout).foregroundStyle(.secondary)
+      Text(T("Computers running Laminar on this network appear on the left.")).font(.callout).foregroundStyle(.secondary)
       Button(T("Pair with your phone…")) { inviting = true }.buttonStyle(.link)
       messages.font(.callout).foregroundStyle(.secondary)
     }.frame(maxWidth: 480).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1287,7 +1287,7 @@ struct ComputerList: View {
     Button(T("Pair with your phone…")) { inviting = true }.controlSize(.large)
     Button(T("How do I set up a computer?")) { installHelp = true }.buttonStyle(.borderless)
       .popover(isPresented: $installHelp) {
-        Text(T("Install Laminar on the computer you want to use, open it and turn on sharing. Then pick the computer here and type the code this device shows there."))
+        Text(T("Install Laminar on the computer you want to use, open it, and turn on sharing. Then choose the computer here and type the code from this device in Laminar on that computer."))
           .frame(width: 260).padding()
       }
   }
@@ -1555,7 +1555,7 @@ struct ComputerList: View {
       computers.save(saved)
     }
   }
-  private var hint: String { T("Tap ⌘ twice for controls") }
+  private var hint: String { T("Press ⌘ twice for the menu") }
   /// The computer's page, with its sessions one level down.
   private func detailStack(_ computer: Computer) -> some View {
     NavigationStack(path: $history) {
@@ -1592,7 +1592,7 @@ struct ComputerList: View {
           Button {
             choose(computer)
           } label: {
-            Text(current ? T("Show stream") : link.waking != nil ? T("Stop") : busy ? T("Connecting…") : computer.paired ? T("Connect") : T("Pair…"))
+            Text(current ? T("Show session") : link.waking != nil ? T("Stop") : busy ? T("Connecting…") : computer.paired ? T("Connect") : T("Pair…"))
               .frame(minWidth: 120)
           }.buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
             #if os(macOS)
@@ -1637,7 +1637,7 @@ struct ComputerList: View {
           Menu {
             actions(computer, connect: false)
           } label: { Label(T("More"), systemImage: "ellipsis") }.menuIndicator(.hidden)
-            .help(T("Edit or forget \(computer.title)"))
+            .help(T("Edit or remove \(computer.title)"))
         }
       }
     }

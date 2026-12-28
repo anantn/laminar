@@ -1,4 +1,4 @@
-// Edit menu: the ring itself is what you edit, as in the apps. Drag a spot to move
+// Edit quick menu: the ring itself is what you edit, as in the apps. Drag a spot to move
 // it, or out of the ring to take it off; one below goes on with a click. A
 // shortcut's name, keys and icon are a page of their own.
 import { ICONS, PLUS } from './scicons.js';
@@ -80,13 +80,13 @@ export function editor({ menu, face, touch, steps, pc, closed }) {
         make('span', { textContent: f.title }), s && make('small', { textContent: own.spell(s.keys, pc()) }));
     };
     page.replaceChildren(
-      head(T`Edit menu`, [T`Reset`, () => change({ ...bar, menu: undefined, shown: undefined })], [T`Done`, self.close]),
-      example, make('small', { textContent: T`Drag to change the order. Drag a spot down to take it off.` }),
-      make('p', { textContent: full ? T`The menu is full. Take one off to add another.` : T`Add to the menu` }),
+      head(T`Edit quick menu`, [T`Reset`, () => change({ ...bar, menu: undefined, shown: undefined })], [T`Done`, self.close]),
+      example, make('small', { textContent: T`Drag to change the order. Drag a spot off the menu to remove it.` }),
+      make('p', { textContent: full ? T`The menu is full. Remove a spot to add another.` : T`Add to the menu` }),
       make('div', { className: 'tiles' }, ...own.tray(touch()).map(tile),
         make('button', { className: 'tile new', innerHTML: `<svg viewBox="0 0 20 20">${PLUS}</svg>`, onclick: () => edit({ id: crypto.randomUUID(), name: '', keys: [], icon: 'command' }) }, make('span', { textContent: T`New shortcut` }))),
-      bar.shortcuts.length > 0 && make('small', { textContent: T`Click a shortcut to change it.` }) || '',
-      touch() && make('button', { className: 'plain', textContent: T`Show the first steps again`, onclick: () => { self.close(); steps(); } }) || '');
+      bar.shortcuts.length > 0 && make('small', { textContent: T`Choose a shortcut on the menu to change it.` }) || '',
+      touch() && make('button', { className: 'plain', textContent: T`Show tutorial again`, onclick: () => { self.close(); steps(); } }) || '');
   }
 
   function edit(s) {
@@ -127,7 +127,7 @@ export function editor({ menu, face, touch, steps, pc, closed }) {
       row(...own.MODIFIERS.map(([u, onMac, onPC]) => cap(u, pc() ? onPC : onMac))),
       row(...NAMED.map((u) => cap(u, undefined, u === 44 ? 1.5 : 1.1))),
       ...LETTERS.map((all) => row(...[...all].map((c) => cap(4 + c.charCodeAt(0) - 65)))),
-      make('details', { open: s.more ?? OTHERS.includes(key), ontoggle: (e) => { s.more = e.target.open; } }, make('summary', { textContent: T`Numbers, F-keys and arrows` }),
+      make('details', { open: s.more ?? OTHERS.includes(key), ontoggle: (e) => { s.more = e.target.open; } }, make('summary', { textContent: T`Numbers, function keys, and arrows` }),
         ...[0, 10, 22].map((a, i) => row(...OTHERS.slice(a, [10, 22, 26][i]).map((u) => cap(u))))),
       make('p', { textContent: T`Icon` }),
       make('div', { className: 'icons' }, ...Object.keys(ICONS).map((icon) => make('button', { ariaLabel: icon, ariaPressed: s.icon === icon, innerHTML: own.icon({ ...s, icon }), data: { u: icon }, onclick: () => { s.icon = icon; put(mods, key); } }))),

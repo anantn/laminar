@@ -11,7 +11,7 @@ enum class PanelItem(val title: String, val then: String?, val on: Set<String>) 
     commandCtrl("Command as Ctrl", "Command as Windows key", setOf("mac", "iphone")),
     keyboard("Show keyboard", "Hide keyboard", setOf("iphone", "android")),
     keys("Show keys", "Hide keys", setOf("iphone", "android")),
-    fit("Fit", null, setOf("iphone", "android")),
+    fit("Fit to screen", null, setOf("iphone", "android")),
     bringHere("Bring active window here", null, setOf("iphone", "android")),
     bandwidth("Bandwidth", null, setOf("mac", "iphone", "android", "windows", "linux", "deck", "web")),
     screen("Screen", null, setOf("mac", "iphone", "android", "windows", "linux", "deck", "web")),
@@ -20,7 +20,7 @@ enum class PanelItem(val title: String, val then: String?, val on: Set<String>) 
     paste("Paste", null, setOf("iphone")),
     sendFiles("Send photos or files", null, setOf("iphone", "android", "web")),
     sendKey("Send key", null, setOf("mac", "web")),
-    editBar("Edit menu", null, setOf("mac", "iphone", "android", "windows", "linux", "deck", "web")),
+    editBar("Edit quick menu", null, setOf("mac", "iphone", "android", "windows", "linux", "deck", "web")),
     end("End session", null, setOf("mac", "iphone", "android", "windows", "linux", "deck", "web"));
 
     companion object {
@@ -53,6 +53,6 @@ enum class RingSpot(val id: String, val title: String, val then: String?, val ma
 /** How to type this device's code on a computer that nobody sits at (icons.json "ssh"). */
 object OverSSH {
     const val title = "Pair over SSH"
-    const val note = "Log in to that computer over SSH, then run:"
+    const val note = "Sign in to the computer over SSH and run:"
     fun commands(code: String) = listOf("Mac" to "/Applications/Laminar.app/Contents/MacOS/Laminar --pair $code", "Windows" to "AppData\\Local\\Programs\\Laminar\\Laminar.exe --pair $code", "Linux" to "laminar --pair $code")
 }

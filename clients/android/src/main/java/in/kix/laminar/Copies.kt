@@ -62,8 +62,8 @@ object Copies {
     fun send(context: Context, chosen: List<Uri>, to: String, photos: Boolean) {
         if (chosen.isNotEmpty()) Thread {
             runCatching { offer(context, chosen, to, photos) }
-                .onSuccess { pasted -> say(context, if (pasted) T("Sent, and ready to paste") else T("Not sent, as the session ended")) }
-                .onFailure { say(context, T("Couldn’t read the files")) }
+                .onSuccess { pasted -> say(context, if (pasted) T("Sent and ready to paste") else T("Couldn’t send. Try again.")) }
+                .onFailure { say(context, T("Couldn’t prepare the files. Try again.")) }
         }.start()
     }
     // Windows and Linux often can't open HEIC. The iPhone's picker does the same by itself.
@@ -124,7 +124,7 @@ object Copies {
             say(context, T("Saved in Downloads"))
         } catch (e: Exception) {
             for (to in made) resolver.delete(to, null, null)
-            if (e.message != "cancelled") say(context, F("Not saved: {error}", e.message ?: ""))
+            if (e.message != "cancelled") say(context, F("Couldn’t save: {error}", e.message ?: ""))
         }
         here.deleteRecursively()
     }.start()

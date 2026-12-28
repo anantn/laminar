@@ -77,12 +77,12 @@ fun Scan(computers: List<Given>, back: () -> Unit) {
             coroutineScope {
                 for (c in computers.filter { it.on }) launch {
                     val at = answers(c.routes)
-                    c.answer = if (at == null) T("Not reachable now.")
+                    c.answer = if (at == null) T("Can’t reach this computer.")
                         else ask("op" to "vouch", "dir" to context.filesDir.path, "address" to c.address, "at" to at, "name" to c.name).optString("error")
                 }
             }
             val took = ask("op" to "vouched").optBoolean("took")
-            if (!took && computers.any { it.answer == "" }) problem = F("{device} left too soon. Scan its code again.", device)
+            if (!took && computers.any { it.answer == "" }) problem = F("Couldn’t confirm pairing with {device}. Check it, or scan its code again.", device)
             stage = Stage.Done
         }
     }
@@ -149,11 +149,11 @@ private fun Camera(reaching: Boolean, problem: String, found: (String) -> Unit) 
             AndroidView({ PreviewView(it).apply { controller = camera; implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }, Modifier.fillMaxSize())
             if (reaching) CircularProgressIndicator()
         }
-        if (reaching) Text(T("Reaching the new device…"), color = haze)
+        if (reaching) Text(T("Connecting to the new device…"), color = haze)
         Text(problem, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
     } else if (refused) {
-        Text(T("Camera is off for Laminar"), style = MaterialTheme.typography.titleMedium)
-        Text(T("Turn it on in Settings to scan the code."), color = haze, textAlign = TextAlign.Center)
+        Text(T("Laminar can’t use the camera"), style = MaterialTheme.typography.titleMedium)
+        Text(T("Allow camera access in Settings to scan the code."), color = haze, textAlign = TextAlign.Center)
         Button({ context.startActivity(Intent(System.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) }) { Text(T("Open Settings")) }
     }
 }

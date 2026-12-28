@@ -85,7 +85,7 @@ const IDLE: f64 = 8.;
 /// A finger that rests at the edge this long is the picture's.
 const REST: f64 = 0.25;
 
-/// "Edit menu" is open in More's place.
+/// "Edit quick menu" is open in More's place.
 #[derive(Default)]
 struct Edit {
     focus: usize,
@@ -1015,7 +1015,7 @@ impl Hud {
                 return Action::Consumed;
             };
             if i >= on && on >= ring::MOST_WHOLE {
-                self.say(tr!("The menu is full. Take one off to add another.").into());
+                self.say(tr!("The menu is full. Remove a spot to add another.").into());
             } else {
                 self.bar.switch(id, &all[..on]);
                 self.kept();
@@ -1123,7 +1123,7 @@ impl Hud {
         // The editor's own shortcuts can go for good.
         let mut own = vec![];
         let (lines, focus) = if let Some(edit) = &self.edit {
-            back = Some(format!("‹  {}", tr!("Edit menu")));
+            back = Some(format!("‹  {}", tr!("Edit quick menu")));
             let (all, on) = self.editable();
             let mut lines: Vec<(String, String, Color)> = vec![];
             for (i, id) in all.iter().enumerate() {
@@ -1133,7 +1133,7 @@ impl Hud {
                 own.push(self.bar.shortcut(id).is_some());
             }
             if !super::deck() {
-                let words = if edit.recording.is_some() { tr!("Press the keys") } else { tr!("New shortcut") };
+                let words = if edit.recording.is_some() { tr!("Press shortcut keys") } else { tr!("New shortcut") };
                 lines.push((words.into(), String::new(), if edit.recording.is_some() { FLOW } else { MIST }));
             }
             (lines, edit.focus)
@@ -1465,7 +1465,7 @@ pub fn dim(c: &mut WindowCanvas, p: &Painter, w: f32, h: f32) -> Result<()> {
 
 pub fn chip(c: &mut WindowCanvas, p: &mut Painter, w: f32, h: f32, host: &str, secs: f64, cause: &str) -> Result<()> {
     let (text, more) = if cause == laminar_live::ASKING {
-        (tr!("{name} asks for permission", name = host), Some(tr!("Someone at {name} has to answer.", name = host)))
+        (tr!("{name} is asking for permission", name = host), Some(tr!("Someone needs to respond at {name}.", name = host)))
     } else {
         (tr!("Reconnecting to {host}… {seconds} s", host = host, seconds = secs.max(0.) as u64), None)
     };
@@ -1545,7 +1545,7 @@ pub fn lost(
     } else if in_use {
         tr!("{host} is in use", host = host)
     } else if cause == laminar_live::ASKING {
-        tr!("{name} asks for permission", name = host)
+        tr!("{name} is asking for permission", name = host)
     } else if streamed {
         tr!("Lost connection to {host}", host = host)
     } else {
@@ -1555,17 +1555,17 @@ pub fn lost(
     let (cause, more): (String, &str) = if mac {
         (tr!("Sign in from here to continue.").to_owned(), "")
     } else if away.is_some() {
-        (tr!("Nobody is signed in there. Sign in from here to go on.").to_owned(), "")
+        (tr!("No one is signed in. Sign in from here to continue.").to_owned(), "")
     } else if taken {
-        (tr!("Reconnect to take {host} back.", host = host), "")
+        (tr!("Reconnect to use {host} here again.", host = host), "")
     } else if disconnected {
-        (tr!("Someone pressed Disconnect there.").into(), "")
+        (tr!("Reconnect to start a new session.").into(), "")
     } else if removed {
         (tr!("Pair again to connect.").into(), "")
     } else if in_use {
-        (tr!("{host} is showing on another device. Take over to show it here.", host = host), "")
+        (tr!("Another device is using this computer. Take over to control it here.").into(), "")
     } else if cause == laminar_live::ASKING {
-        (tr!("Someone at {name} has to answer.", name = host), "")
+        (tr!("Someone needs to respond at {name}.", name = host), "")
     } else if streamed {
         (
             laminar_live::viewer::lost_text(host),
@@ -1573,9 +1573,9 @@ pub fn lost(
         )
     } else if laminar_live::viewer::unreachable(cause, address).is_some() {
         // The title already says it can't be reached, by the computer's name.
-        (laminar_live::viewer::advice(address).into(), tr!("Still trying in the background."))
+        (laminar_live::viewer::advice(address).into(), tr!("Retrying in the background…"))
     } else {
-        (laminar_live::texts::said(cause).chars().take(60).collect(), tr!("Still trying in the background."))
+        (laminar_live::texts::said(cause).chars().take(200).collect(), tr!("Retrying in the background…"))
     };
     // The card grows with its words, so the buttons always sit below them.
     let lines = wrap(p, &cause, Font::Ui(13), 460. - 48., 5)?;
@@ -1981,9 +1981,9 @@ mod busy_tests {
     #[test]
     fn no_answer_reads_in_plain_words() {
         let tail = laminar_live::viewer::unreachable("connection timed out", "100.64.0.23:49811").unwrap();
-        assert!(tail.starts_with("Can\u{2019}t reach 100.64.0.23. It\u{2019}s a Tailscale address"), "{tail}");
+        assert!(tail.starts_with("Can’t reach 100.64.0.23. Turn on Tailscale on this device"), "{tail}");
         let lan = laminar_live::viewer::unreachable("No connection could be made (os error 10061)", "192.168.1.24:49790").unwrap();
-        assert!(lan.contains("shares on this network"), "{lan}");
+        assert!(lan.contains("Laminar is sharing on this network"), "{lan}");
         assert!(laminar_live::viewer::unreachable(laminar_live::BUSY, "192.168.1.24:49790").is_none());
     }
 }

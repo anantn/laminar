@@ -71,7 +71,6 @@ pub fn cap_name(u: u16) -> String {
     match u {
         44 => "␣".into(),
         40 => "↩".into(),
-        41 => "esc".into(),
         43 => "⇥".into(),
         42 => "⌫".into(),
         _ => key_name(u),

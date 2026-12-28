@@ -37,17 +37,17 @@ impl Rough {
         match self.drops {
             0 => {}
             1 if self.away > 0 => {
-                all.push(tr!("Connection lost, {time} without it", time = length(self.away)));
+                all.push(tr!("Connection lost for {time}", time = length(self.away)));
             }
             1 => all.push(tr!("Connection lost").into()),
             2 => all.push(tr!("Connection lost twice").into()),
             n => all.push(count!(n, "Connection lost once", "Connection lost {n} times")),
         }
         if self.wait >= STOPPED {
-            all.push(tr!("Picture stopped for {seconds} s", seconds = seconds(self.wait)));
+            all.push(tr!("Video froze for {seconds} s", seconds = seconds(self.wait)));
         } else if self.stutters > 0 {
             all.push(match self.stutters {
-                1 => tr!("A stutter of {ms} ms", ms = self.wait),
+                1 => tr!("One stutter of {ms} ms", ms = self.wait),
                 _ => tr!("Stutters up to {ms} ms", ms = self.wait),
             });
         }
@@ -77,9 +77,9 @@ impl Verdict {
         if self.connected * 2 < self.length {
             (tr!("Mostly not connected").into(), 3)
         } else if !self.timed {
-            (tr!("No delay data in this log").into(), 3)
+            (tr!("Delay not recorded").into(), 3)
         } else if all.health == 0 {
-            (tr!("Picture stopped").into(), 0)
+            (tr!("Video froze").into(), 0)
         } else if self.behind() {
             (tr!("Slow throughout").into(), 1)
         } else if self.bad > 0 && share(self.bad, 10) {
@@ -97,7 +97,7 @@ impl Verdict {
         if all.drops > 0 && all.away > 0 {
             line.push(tr!("{time} without a connection.", time = length(all.away)));
         } else if all.drops > 0 {
-            line.push(tr!("It came back within a second.").into());
+            line.push(tr!("Reconnected within a second.").into());
         } else if self.connected * 2 < self.length {
             line.push(tr!(
                 "Connected for {time} of {whole}.",
@@ -106,24 +106,24 @@ impl Verdict {
             ));
         }
         if !self.timed {
-            line.push(tr!("Delay and stutter weren’t logged for all of it.").into());
+            line.push(tr!("Delay and stutter weren’t recorded for the whole session.").into());
         }
         if self.behind() {
             line.push(tr!(
-                "The picture ran {ms} ms behind, which feels slow.",
+                "Video ran {ms} ms behind, which feels slow.",
                 ms = number(self.typical, 0)
             ));
         }
         if all.wait >= STOPPED {
             line.push(tr!(
-                "The picture stopped for up to {seconds} s.",
+                "Video froze for up to {seconds} s.",
                 seconds = seconds(all.wait)
             ));
         } else if all.stutters > 0 {
             line.push(match all.stutters {
-                1 => tr!("One stutter, of {ms} ms.", ms = all.wait),
+                1 => tr!("One stutter of {ms} ms.", ms = all.wait),
                 n => tr!(
-                    "{time} with a stutter, the longest {ms} ms.",
+                    "{time} with stutters, up to {ms} ms each.",
                     time = length(n),
                     ms = all.wait
                 ),
@@ -137,10 +137,10 @@ impl Verdict {
             ));
         }
         if all.link > 0 {
-            line.push(tr!("A slow network for {time}.", time = length(all.link)));
+            line.push(tr!("Slow network for {time}.", time = length(all.link)));
         }
         if line.is_empty() {
-            line.push(tr!("No stutter, high delay or lost connection.").into());
+            line.push(tr!("No stutters, high delay, or lost connections.").into());
         }
         line.join(" ")
     }
@@ -150,7 +150,7 @@ impl Verdict {
         let some = |known: bool, text: String| if known { text } else { "–".into() };
         [
             (some(self.typical > 0., tr!("{ms} ms", ms = number(self.typical, 0))), tr!("typical delay")),
-            (some(self.pace > 0., tr!("{fps} fps", fps = number(self.pace, 0))), tr!("while moving")),
+            (some(self.pace > 0., tr!("{fps} fps", fps = number(self.pace, 0))), tr!("during motion")),
             (some(self.timed, length(self.sum().stutters)), tr!("stutter")),
         ]
     }
@@ -159,10 +159,10 @@ impl Why {
     /// What ended it, for a person.
     pub fn text(self) -> &'static str {
         match self {
-            Self::Unknown => tr!("Reason not logged"),
-            Self::Closed => tr!("Closed on this device"),
+            Self::Unknown => tr!("Reason not recorded"),
+            Self::Closed => tr!("Ended on this device"),
             Self::Ended => tr!("Ended by the other computer"),
-            Self::Resized => tr!("Reconnected for a new size"),
+            Self::Resized => tr!("Reconnected to change settings"),
             Self::Lost => tr!("Connection lost"),
             Self::Other => tr!("Ended with an error"),
         }

@@ -97,7 +97,7 @@ fn a_phone_lets_a_device_into_an_idle_host() {
         assert_eq!(vouch.name, "Sams TV");
         until("the TV sees the phone", || tv.poll() == (LOOKING, "Duo".into()));
         vouch.add(phone.credentials().unwrap(), &at, "studio").unwrap();
-        assert_eq!(vouch.add(phone.credentials().unwrap(), "8.8.8.8:1", "nix").unwrap_err().to_string(), "This computer can’t be reached.");
+        assert_eq!(vouch.add(phone.credentials().unwrap(), "8.8.8.8:1", "nix").unwrap_err().to_string(), "Can’t reach this computer.");
         assert!(vouch.finish());
         until("the TV has its pairings", || tv.poll().0 == DONE);
         let (all, mut s) = kept(&tv.poll().1);

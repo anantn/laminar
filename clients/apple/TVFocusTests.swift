@@ -47,7 +47,7 @@ final class TVFocusTests: XCTestCase {
     default: expected = 3 + name.split(separator: "-").compactMap { Int($0) }.reduce(0, +)
     }
     app.launchArguments = ["-AppleLanguages", "(en)", "--tv-preview", mode] + extra
-    let chart = "Delay, frame rate and bitrate from "
+    let chart = "Delay, frame rate, and data rate from "
     var controls = Set<String>(), bottom = Set<String>()
 
     // One snapshot keeps all the row comparisons in the same scroll position.

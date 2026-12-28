@@ -41,9 +41,9 @@ pub fn advice(address: &str) -> &'static str {
     let tailnet = (parts.len() == 4 && parts[0] == 100 && (64..=127).contains(&parts[1]))
         || host.ends_with(".ts.net");
     if tailnet {
-        crate::tr!("It’s a Tailscale address: this device needs Tailscale turned on, and the computer has to be online.")
+        crate::tr!("Turn on Tailscale on this device and make sure the computer is online.")
     } else {
-        crate::tr!("Check that it’s awake, that Laminar there shares on this network, and that the address is right. If it shares over Tailscale only, use its Tailscale address on a device with Tailscale.")
+        crate::tr!("Make sure the computer is awake, Laminar is sharing on this network, and the address is right. If it shares only over Tailscale, use its Tailscale address and turn on Tailscale here.")
     }
 }
 /// The port of a host that wasn't given one, on every kind of computer.
@@ -119,10 +119,7 @@ fn a_typed_name_finds_the_host_whatever_its_port() -> Result<()> {
 /// clients/apple/Client.swift and Android's Lost say the same.
 pub fn lost_text(host: &str) -> String {
     const { assert!(crate::REDIAL_FOR_MS == 60_000, "the words say a minute") };
-    crate::tr!(
-        "The network dropped and didn’t come back within a minute. Your session stays open on {host} for 5 minutes.",
-        host = host
-    )
+    crate::tr!("Couldn’t reconnect to {host} within a minute.", host = host)
 }
 /// Why pairing failed.
 pub fn unpaired(cause: &str, address: &str, name: &str) -> String {
@@ -132,7 +129,7 @@ pub fn unpaired(cause: &str, address: &str, name: &str) -> String {
         return crate::texts::said(plain);
     }
     if cause.contains("incompatible") {
-        return crate::tr!("{name} runs another version of Laminar. Update both, then pair again.", name = name);
+        return crate::tr!("{name} runs a different version of Laminar. Update both, then pair again.", name = name);
     }
     unreachable(cause, address)
         .unwrap_or_else(|| crate::tr!("Couldn’t pair with {name}. Try again.", name = name))

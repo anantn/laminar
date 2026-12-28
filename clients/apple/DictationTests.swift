@@ -403,7 +403,7 @@ func errors(_ got: String, _ want: String) -> Double {
     try await t.open([one])
     try await t.say(one)
     try await Task.sleep(for: .seconds(1))
-    t.check(!t.dictation.on && !t.audio.hush && t.host.text(0).isEmpty && t.notices == ["Dictation stopped: the connection dropped"],
+    t.check(!t.dictation.on && !t.audio.hush && t.host.text(0).isEmpty && t.notices == ["Dictation stopped: the connection ended"],
             "it stops, says so and stays off")
     try await t.close()
   }
@@ -417,7 +417,7 @@ func errors(_ got: String, _ want: String) -> Double {
     try await t.close()
     t.check(t.audio.hush && !next.continues(t.audio), "it doesn't go on in the next one")
     try await t.close()
-    t.check(!t.dictation.on && t.notices == ["Dictation stopped: the connection dropped"], "it stops and says so")
+    t.check(!t.dictation.on && t.notices == ["Dictation stopped: the connection ended"], "it stops and says so")
     try await next.close()
   }
   // The microphone prompt, or another app, covers the stream.
@@ -437,7 +437,7 @@ func errors(_ got: String, _ want: String) -> Double {
     t.check(!t.dictation.on && !t.audio.hush, "it stops when the stream is covered")
     try await Task.sleep(for: .seconds(1))
     t.dictation.start()
-    t.check(try await t.within(6) { !t.dictation.on } && t.notices == ["Dictation stopped: Laminar isn’t in front"], "it gives up after a while")
+    t.check(try await t.within(6) { !t.dictation.on } && t.notices == ["Dictation stopped: Laminar isn’t the active app"], "it gives up after a while")
     try await t.close()
   }
   // Sound the microphone already gave is still sent.

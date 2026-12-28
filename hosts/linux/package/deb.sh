@@ -68,7 +68,7 @@ if [ -z "$2" ]; then
   echo "Open Laminar or run laminar-viewer to use another computer."
   echo "To share this computer, run laminar in a terminal."
 fi
-echo "If this computer is shared, it changes to the new version by itself when no device is connected."
+echo "If sharing is on, Laminar usually switches to the new version automatically when no device is connected. To switch now, run laminar."
 T
 chmod 755 "$root/DEBIAN/postinst"
 dpkg-deb --root-owner-group -Zxz -b "$root" "out/linux/laminar-desktop_${version}_amd64.deb"

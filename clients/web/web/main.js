@@ -13,7 +13,7 @@ import { T, language, page } from './say.js';
 
 const $ = (id) => document.getElementById(id);
 const mac = /Mac|iP/.test(navigator.platform);
-const LOST = T`The connection was lost.`; // As worker.js says it too.
+const LOST = T`Connection lost.`; // As worker.js says it too.
 page();
 const note = (text, bad = false) => {
   $('note').textContent = text;
@@ -61,7 +61,7 @@ function turn(id) {
   others.set(id, window.open(to, `laminar ${name} ${id}`, 'popup,width=1280,height=800'));
   if (!others.get(id)) {
     others.delete(id);
-    controls.say(T`This browser blocked the window`);
+    controls.say(T`This browser blocked the new window. Allow pop-ups for this page.`);
   }
 }
 class Session {
@@ -75,7 +75,7 @@ class Session {
     this.worker.onerror = (e) => this.end({ why: e.message });
     this.start().catch((e) => this.end({ why: String(e.message ?? e) }));
     // Pairing waits for someone at the host. A return doesn't.
-    if (known) this.slow = setTimeout(() => this.end({ why: T`The computer didn’t answer.` }), 12000);
+    if (known) this.slow = setTimeout(() => this.end({ why: T`Couldn’t connect to the computer.` }), 12000);
   }
 
   async start() {
@@ -142,7 +142,7 @@ class Session {
     $('digits').textContent = code;
     remote(!$('remote').hidden); // its commands carry the code
     $('digits').ariaLabel = T`Code ${[...code].join(' ')}`;
-    $('told').textContent = again ? T`That code didn’t match. Type this new one.`
+    $('told').textContent = again ? T`That code didn’t match. Type this new code.`
       : T`Type this code in Laminar on ${this.name}.`;
     $('told').className = again ? 'bad' : '';
     // Counted down as on every viewer; a new code starts again.
@@ -173,7 +173,7 @@ class Session {
     try {
       await saved('readwrite', (s) => s.put(this.known, this.name));
     } catch {
-      note(T`This browser can’t keep the pairing. You’ll have to pair again next time.`, true);
+      note(T`This browser can’t save the pairing. You’ll have to pair again next time.`, true);
     }
   }
   // The clipboard and files: docs/clipboard.md.
@@ -189,7 +189,7 @@ class Session {
   }
   unsaved({ why }) {
     if (why === 'cancelled') return;
-    this.failed = T`Not saved: ${why}`;
+    this.failed = T`Couldn’t save: ${why}`;
     clearTimeout(this.said);
     this.said = setTimeout(() => { this.failed = ''; copies(); }, 5000);
     copies();
@@ -226,20 +226,20 @@ class Session {
     else if (this.adminTimer === undefined) {
       this.adminTimer = setTimeout(() => {
         if (session !== this) return;
-        const title = T`A window at ${this.name} runs as administrator`;
-        const more = touch() ? T`Laminar can’t control it. Tap another window or the taskbar to go on.`
-          : T`Laminar can’t control it. Click another window or the taskbar to go on.`;
+        const title = T`A window on ${this.name} is running as administrator`;
+        const more = touch() ? T`Laminar can’t control it. Tap another window or the taskbar.`
+          : T`Laminar can’t control it. Click another window or the taskbar.`;
         this.dismissAdmin = controls.say([title, more].join('\n'));
       }, 1000);
     }
-    if (status.asking && !this.state?.asking) controls.say(T`End the session to answer at ${this.name}.`);
+    if (status.asking && !this.state?.asking) controls.say(T`End the session to answer the prompt on ${this.name}.`);
     this.state = status;
     const s = status;
     // Something copied there, that this clipboard can't hold, is still the newest.
     if (s.waiting && s.waiting[0] !== this.offered) [this.offered, this.newest, this.theirs] = [s.waiting[0], true, undefined];
     copies();
     if (beside) document.title = `${s.screens[s.monitors.indexOf(beside) + s.screens.length - s.monitors.length]?.[0] ?? this.name} · Laminar`;
-    $('name').textContent = [this.name, s.asking ? T`asks for permission` : s.locked ? T`locked` : s.controlling ? '' : T`view only`].filter(Boolean).join(' · ');
+    $('name').textContent = [this.name, s.asking ? T`Asking for permission` : s.locked ? T`Locked` : s.controlling ? '' : T`View only`].filter(Boolean).join(' · ');
     $('state').textContent = numbers(s.rtt, s.fps, s.mbps);
     menu.draw();
     if (!s.mic && speak.mic) speak.set('mic', false);
@@ -274,7 +274,7 @@ class Session {
     this.choose();
     if (used && speak.mic && !this.explained) {
       this.explained = true;
-      controls.say(`An app on ${this.name} is using your microphone`);
+      controls.say(T`${this.name} is using your microphone.`);
     }
     speaking();
   }
@@ -341,7 +341,7 @@ class Session {
 }
 
 function permissionNotice(name) {
-  return [T`${name} asks for permission`, T`Someone at ${name} has to answer.`];
+  return [T`${name} is asking for permission`, T`Someone needs to respond at ${name}.`];
 }
 
 // After a drop: keep the last picture, try again at growing intervals, and
@@ -369,7 +369,7 @@ function waiting() {
     return;
   }
   $('trying').textContent = lost ? T`Lost connection to ${away.name}` : T`Reconnecting to ${away.name}…`;
-  $('why').textContent = lost ? `${away.why === LOST ? '' : `${away.why} `}${T`Still trying.`}` : '';
+  $('why').textContent = lost ? `${away.why === LOST ? '' : `${away.why} `}${T`Trying to reconnect…`}` : '';
 }
 function settle() {
   clearTimeout(away?.timer);
@@ -1062,7 +1062,7 @@ function rows() {
         session?.worker.postMessage({ do: 'listen', on });
       },
     },
-    { id: 'editBar', title: T`Edit menu`, act: () => edit.show() },
+    { id: 'editBar', title: T`Edit quick menu`, act: () => edit.show() },
     { id: 'end', title: T`End session`, key: 'Q', act: quit },
   ].filter(Boolean);
 }
@@ -1077,8 +1077,8 @@ const speak = voice({
 });
 async function flip(what) {
   const { state = {}, name } = session ?? {}, on = !(what === 'mic' ? speak.mic : speak.dictating);
-  if (!state[what]) return controls.say(what === 'mic' ? T`${name} has no microphone for its apps` : T`${name} has no dictation`);
-  if (on && what === 'dictation' && (state.locked || !state.controlling)) return controls.say(T`${name} can’t take typing right now`);
+  if (!state[what]) return controls.say(what === 'mic' ? T`Virtual microphone isn’t available on ${name}` : T`Dictation isn’t available on ${name}.`);
+  if (on && what === 'dictation' && (state.locked || !state.controlling)) return controls.say(T`Can’t dictate to ${name} right now.`);
   const done = speak.set(what, on);
   speaking();
   await done;
@@ -1156,8 +1156,8 @@ addEventListener('pointerdown', () => { tapping = tapped = -1; }, true);
 const names = (await (await fetch('/hosts')).text()).split('\n');
 note(''); // It runs, so what the page says without this script is wrong.
 const missing = ['RTCRtpScriptTransform', 'VideoDecoder', 'OffscreenCanvas'].filter((k) => !(k in globalThis));
-const unable = !isSecureContext ? T`Open this page over https. Browsers decode video only there.`
-  : missing.length && T`This browser can’t show another computer’s screen. Update it, or use a current Chrome, Edge, Safari or Firefox. (It has no ${missing.join(', ')}.)`;
+const unable = !isSecureContext ? T`Open this page over HTTPS to see the computer’s screen.`
+  : missing.length && T`This browser can’t play video from Laminar. Update your browser, or use the latest Chrome, Edge, Safari, or Firefox.`;
 async function connect(index, person = true) {
   note(''); // Whatever ended the last session is old news.
   past.close();
@@ -1262,7 +1262,7 @@ async function list(current) {
       }));
       row.append(Object.assign(document.createElement('button'), { textContent: T`Sessions`, onclick: () => past.open(name) }));
       row.append(Object.assign(document.createElement('button'), {
-        textContent: T`Forget`,
+        textContent: T`Remove`,
         onclick: async () => {
           await saved('readwrite', (s) => s.delete(name));
           localStorage.removeItem(`computer ${name}`);
@@ -1275,7 +1275,7 @@ async function list(current) {
     }
     return row;
   }));
-  if (!known.length && !$('note').textContent) note(T`The first time, you’ll type a code on that computer.`);
+  if (!known.length && !$('note').textContent) note(T`The first time you connect, you’ll type a code on the computer.`);
 }
 if (unable) note(unable, true);
 else list().then(() => $('hosts').inert || linked()); // A click can come first.

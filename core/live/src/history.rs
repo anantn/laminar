@@ -502,18 +502,18 @@ impl<'a> Fields<'a> {
             (a, b) => a.or(b),
         };
         let all = if self.kind == "codec" {
-            // The same words both sides, on every viewer: "HEVC, in hardware".
+            // The same words both sides, on every viewer: "HEVC (hardware)".
             // The engine's name (VideoToolbox, NVENC…) stays in the log.
             // A viewer's line names no codec: the host's does.
             let codec = self.format().or_else(|| codec.map(str::to_owned));
             let how = match (codec, self.hardware()) {
-                (Some(c), Some(true)) => Some(tr!("{codec}, in hardware", codec = c)),
-                (Some(c), Some(false)) => Some(tr!("{codec}, in software", codec = c)),
-                (None, Some(true)) => Some(tr!("In hardware").into()),
-                (None, Some(false)) => Some(tr!("In software").into()),
+                (Some(c), Some(true)) => Some(tr!("{codec} (hardware)", codec = c)),
+                (Some(c), Some(false)) => Some(tr!("{codec} (software)", codec = c)),
+                (None, Some(true)) => Some(tr!("Hardware").into()),
+                (None, Some(false)) => Some(tr!("Software").into()),
                 (codec, None) => codec,
             };
-            vec![(if self.host() { tr!("Encoded") } else { tr!("Decoded") }, how)]
+            vec![(if self.host() { tr!("Encoding") } else { tr!("Decoding") }, how)]
         } else {
             let cores = self.get("cores").and_then(|n| n.parse::<u32>().ok());
             let cores = cores.map(|n| count!(n, "1 core", "{n} cores"));
@@ -610,7 +610,7 @@ impl Session {
         // start, and the oldest nobody. So in a longer session it was an older one.
         if host && rows.is_empty() {
             let older = self.end.saturating_sub(self.start) >= 10;
-            let why = if older { tr!("Not recorded. It ran an older version of Laminar.") } else { tr!("Not recorded for this session") };
+            let why = if older { tr!("Not recorded. The computer ran an older version of Laminar.") } else { tr!("Not recorded for this session") };
             rows.push((tr!("Computer"), why.into()));
         }
         rows
@@ -630,15 +630,15 @@ impl Session {
             let new = f.format().or_else(|| format.clone());
             let old = std::mem::replace(&mut format, new);
             if old.is_some() && old != format {
-                out.push((*at, tr!("Now {format}", format = format.as_deref().unwrap_or_default())));
+                out.push((*at, tr!("Now using {format}", format = format.as_deref().unwrap_or_default())));
             } else if let (Some(was), Some(now)) = (was, place)
                 && was != now
             {
                 let now = match (f.host(), now) {
-                    (true, true) => tr!("Now encoded in hardware"),
-                    (true, false) => tr!("Now encoded in software"),
-                    (false, true) => tr!("Now decoded in hardware"),
-                    (false, false) => tr!("Now decoded in software"),
+                    (true, true) => tr!("Now encoding in hardware"),
+                    (true, false) => tr!("Now encoding in software"),
+                    (false, true) => tr!("Now decoding in hardware"),
+                    (false, false) => tr!("Now decoding in software"),
                 };
                 out.push((*at, now.into()));
             }
@@ -1575,14 +1575,14 @@ mod tests {
         let viewer = "hardware,T,display=3456x2168,side=viewer,os=macos,cores=18,model=Mac17_6,product=MacBook_Pro_(16-inch;_M5_Max),cpu=Apple_M5_Max";
         let decoder = "codec,T,side=viewer,decoder=videotoolbox,hardware=1,av1=1";
         let (here, there) = page(&[viewer, decoder]);
-        assert_eq!(here, ["Computer: MacBook Pro (16-inch, M5 Max)", "System: macOS", "Processor: Apple M5 Max, 18 cores", "Display: 3456x2168", "Decoded: In hardware"]);
+        assert_eq!(here, ["Computer: MacBook Pro (16-inch, M5 Max)", "System: macOS", "Processor: Apple M5 Max, 18 cores", "Display: 3456x2168", "Decoding: Hardware"]);
         assert_eq!(there, ["Computer: Not recorded for this session"]);
         // A newer host would have said so by now.
-        assert_eq!(long(&[viewer, decoder], 60).1, ["Computer: Not recorded. It ran an older version of Laminar."]);
+        assert_eq!(long(&[viewer, decoder], 60).1, ["Computer: Not recorded. The computer ran an older version of Laminar."]);
         let host = "hardware,T,side=host,os=macos,cores=16,model=Mac16_9,cpu=Apple_M3_Ultra";
         let (here, there) = page(&[viewer, decoder, host, "codec,T,side=host,name=hevc,encoder=VideoToolbox"]);
-        assert_eq!(here.last().unwrap(), "Decoded: HEVC, in hardware");
-        assert_eq!(there, ["Computer: Mac16,9", "System: macOS", "Processor: Apple M3 Ultra, 16 cores", "Encoded: HEVC, in hardware"]);
+        assert_eq!(here.last().unwrap(), "Decoding: HEVC (hardware)");
+        assert_eq!(there, ["Computer: Mac16,9", "System: macOS", "Processor: Apple M3 Ultra, 16 cores", "Encoding: HEVC (hardware)"]);
     }
 
     #[test]
@@ -1614,7 +1614,7 @@ mod tests {
                 "System: macOS 27.3",
                 "Processor: Apple M4 Max, 16 cores",
                 "Memory: 64 GB",
-                "Decoded: HEVC 4:4:4, in software",
+                "Decoding: HEVC 4:4:4 (software)",
             ]
         );
         assert_eq!(
@@ -1622,13 +1622,13 @@ mod tests {
             [
                 "System: Windows 11",
                 "Graphics: GeForce RTX 5090, driver 591.2",
-                "Encoded: HEVC 4:4:4, in hardware",
+                "Encoding: HEVC 4:4:4 (hardware)",
             ]
         );
         let changes: Vec<_> = s.changes().into_iter().map(|(t, n)| (t - T, n)).collect();
         assert_eq!(
             changes,
-            [(9, "Now HEVC 4:4:4".to_owned()), (12, "Now decoded in software".to_owned())]
+            [(9, "Now using HEVC 4:4:4".to_owned()), (12, "Now decoding in software".to_owned())]
         );
         assert_eq!(s.about()["host"][0], serde_json::json!(["System", "Windows 11"]));
     }
@@ -1756,24 +1756,24 @@ mod tests {
         assert_eq!(all.word(), ("Dropped twice".into(), 0));
         assert_eq!(
             all.rough.iter().map(Rough::why).collect::<Vec<_>>(),
-            ["Stutters up to 400 ms", "Connection lost twice. A stutter of 260 ms",]
+            ["Stutters up to 400 ms", "Connection lost twice. One stutter of 260 ms",]
         );
         assert_eq!(
             all.line(),
-            "10 s without a connection. 3 s with a stutter, the longest 400 ms."
+            "10 s without a connection. 3 s with stutters, up to 400 ms each."
         );
         assert_eq!(all.ranks(), [1, 0]);
         // A part has its own.
         let part = h.verdict(s.id, (T + 20).into(), (T + 120).into()).unwrap();
         assert_eq!((part.rough.len(), part.sum().health), (0, 2));
         assert_eq!((part.word(), part.connected), (("Smooth".into(), 2), 90));
-        assert_eq!(part.line(), "No stutter, high delay or lost connection.");
+        assert_eq!(part.line(), "No stutters, high delay, or lost connections.");
     }
     #[test]
     fn a_drop_is_never_called_nothing() {
         let rough = vec![Rough { drops: 1, ..Rough::default() }];
         let v = Verdict { timed: true, length: 60, connected: 60, rough, ..Verdict::default() };
-        assert_eq!((v.word().0, v.line()), ("Dropped once".into(), "It came back within a second.".into()));
+        assert_eq!((v.word().0, v.line()), ("Dropped once".into(), "Reconnected within a second.".into()));
     }
     #[test]
     fn a_number_stays_with_its_unit() {
@@ -1802,7 +1802,7 @@ mod tests {
         assert_eq!(night.word(), ("Mostly smooth".into(), 2));
         assert_eq!(
             noon.line(),
-            "The picture ran 64 ms behind, which feels slow. 2 s with a stutter, the longest 300 ms."
+            "Video ran 64 ms behind, which feels slow. 2 s with stutters, up to 300 ms each."
         );
         assert_eq!(noon.figures().map(|f| f.0), ["64 ms", "25 fps", "2 s"]);
         assert_eq!(night.figures().map(|f| f.0), ["36 ms", "37 fps", "6 s"]);
@@ -1822,9 +1822,9 @@ mod tests {
             ("Mostly smooth", word(10_000, 10, 10, 1, true)),
             ("Mostly smooth", word(10_000, 0, 999, 1, true)),
             ("Rough", word(10_000, 400, 1_000, 1, true)),
-            ("Picture stopped", word(10_000, 1, 1, 0, true)),
+            ("Video froze", word(10_000, 1, 1, 0, true)),
             // Without a delay, nobody knows.
-            ("No delay data in this log", word(10_000, 0, 0, 2, false)),
+            ("Delay not recorded", word(10_000, 0, 0, 2, false)),
             ("Mostly not connected", word(4_999, 0, 0, 2, true)),
         ] {
             assert_eq!(want, got);

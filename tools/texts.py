@@ -230,7 +230,7 @@ def sentence(text):
         return False
     if " " not in t:
         return bool(re.fullmatch(r"[A-Z][a-z’]{1,}(…|\.|\?|:)?|OK", t))
-    if re.fullmatch(r"[A-Z][a-z’]{2,} \{\}[….?]?", text):  # "Forget {}?"
+    if re.fullmatch(r"[A-Z][a-z’]{2,} \{\}[….?]?", text):  # "Remove {}?"
         return True
     words = re.findall(r"[A-Za-z’]+", t)
     return len(words) > 1 and bool(re.match(r"[A-Z0-9“‘–]", t)) and sum(w.islower() or w in ("I",) for w in words) * 2 >= len(words) - 1 or bool(re.search(r"[a-z]{2}[.?] [A-Z]", t))

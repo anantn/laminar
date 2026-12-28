@@ -123,7 +123,7 @@ A message that makes no sense turns the clipboard off for that session. The sess
 - Loss alone doesn't slow it, unless a tenth is lost. A packet counts as lost once one sent more than a quarter of a round trip later has arrived, so a link whose delay varies loses nothing.
 - Disks are read and written on other threads.
 
-Files and images that take longer than a second show on the viewer's screen: "Copying from desk: 10%, 3 min left, the picture goes first", with a × that stops them on both sides (`Clip::copying` and `Clip::cancel`, `live_copying` and `live_copying_stop` for Apple's viewers). The hosts' own screens don't show it yet.
+Files and images that take longer than a second show on the viewer's screen: "Copying from desk: 10%, 3 min left, slower to keep the video smooth", with a × that stops them on both sides (`Clip::copying` and `Clip::cancel`, `live_copying` and `live_copying_stop` for Apple's viewers). The hosts' own screens don't show it yet.
 
 Simulated link, pictures 60 times a second beside a file that never ends (`cargo run --locked --release -p laminar-live --example pipe -- tests/profiles/lan.toml 30`: the link and the pictures' Mb/s, and somebody types unless `KEYS=calm` is set). Milliseconds from sending to the last packet's arrival, as p50, p95, p99. Keys are the first of the ordered message and its copies. Control is an ordered message without copies, in the file's direction.
 

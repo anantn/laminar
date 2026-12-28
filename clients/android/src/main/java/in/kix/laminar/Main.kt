@@ -316,7 +316,7 @@ class Main : ComponentActivity() {
                         Mark(1)
                         val host = state.getString("text")
                         if (state.optString("why") == "asking") {
-                            Text(F("{name} asks for permission", host) + "\n" + F("Someone at {name} has to answer.", host))
+                            Text(F("{name} is asking for permission", host) + "\n" + F("Someone needs to respond at {name}.", host))
                         } else Text(F("Reconnecting to {name}…", host))
                     }
                 }
@@ -366,15 +366,15 @@ class Main : ComponentActivity() {
         }
         val (title, text) = if (away) {
             if (mac) F("No one is signed in to {name}", host) to T("Sign in from here to continue.")
-            else F("{name} is locked", host) to T("Nobody is signed in there. Sign in from here to go on.")
+            else F("{name} is locked", host) to T("No one is signed in. Sign in from here to continue.")
         } else when (state.getString("why")) {
-            "asking" -> F("{name} asks for permission", host) to F("Someone at {name} has to answer.", host)
-            "taken" -> T("Another device took over") to F("Reconnect to take {name} back.", host)
-            "ended" -> F("{name} ended the session", host) to T("Someone pressed Disconnect there.")
+            "asking" -> F("{name} is asking for permission", host) to F("Someone needs to respond at {name}.", host)
+            "taken" -> T("Another device took over") to F("Reconnect to use {name} here again.", host)
+            "ended" -> F("{name} ended the session", host) to T("Reconnect to start a new session.")
             "removed" -> F("Removed from {name}", host) to T("Pair again to connect.")
-            "busy" -> F("{name} is in use", host) to F("{name} is showing on another device. Take over to show it here.", host)
-            "unreachable" -> F("Can’t reach {name}", host) to T("Check that Laminar is open there, and that both devices are on the same network or on Tailscale.")
-            else -> F("Lost connection to {name}", host) to F("The network dropped and didn’t come back within a minute. Your session stays open on {name} for 5 minutes.", host)
+            "busy" -> F("{name} is in use", host) to T("Another device is using this computer. Take over to control it here.")
+            "unreachable" -> F("Can’t reach {name}", host) to T("Make sure Laminar is open on that computer and that both devices are on the same network or Tailscale.")
+            else -> F("Lost connection to {name}", host) to F("Couldn’t reconnect to {name} within a minute.", host)
         }
         BackHandler { back() }
         Mark(0, 36f)
@@ -413,7 +413,7 @@ class Main : ComponentActivity() {
             val first = remember { code }
             Text(F("Pair with {name}", name), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
             Text(
-                if (code == first) F("Type this code in Laminar on {name}.", name) else T("That code didn’t match. Type this new one."),
+                if (code == first) F("Type this code in Laminar on {name}.", name) else T("That code didn’t match. Type this new code."),
                 color = if (code == first) haze else MaterialTheme.colorScheme.error, textAlign = TextAlign.Center,
             )
             Text(code, style = MaterialTheme.typography.displayLarge, fontFamily = FontFamily.Monospace, letterSpacing = 12.sp)
@@ -427,8 +427,8 @@ class Main : ComponentActivity() {
             TextButton(stop) { Text(T("Cancel")) }
             KeepOn()
         } else if (state.optString("phase") == "waking") {
-            Text(F("Waking up {name}", state.getString("text")), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-            Text(T("This can take a minute."), color = haze)
+            Text(F("Waking {name}…", state.getString("text")), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+            Text(T("This may take a minute."), color = haze)
             TextButton(stop) { Text(T("Stop")) }
         } else {
             Text(F("Connecting to {name}…", name), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)

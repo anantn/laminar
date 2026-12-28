@@ -2,7 +2,7 @@
 # Take over a busy host from the iPhone viewer in the simulator, the way a
 # person meets it: the app leaves for the background, another device takes
 # the computer, the app comes back. A busy answer must end in Take Over
-# within 5 s (never core's "showing on another device" text), and Take Over must work. Then
+# within 5 s (never core's "The computer is in use" text), and Take Over must work. Then
 # a fresh launch with an address (a person's own connect, like a tap in the
 # list) must take the computer without an offer.
 # Needs the iPhone Duo simulator; SKIP_BUILD=1 reuses the fixtures.
@@ -72,7 +72,7 @@ wait_for 'takeover-test offered .* Take Over' "$log" 5
 echo "offered after $((SECONDS - back)) s: $(grep 'takeover-test offered' "$log" | tail -1)"
 wait_for 'took over' "$dir/other.log" 10
 wait_count 'takeover-test streaming' "$log" 2 10
-! grep -q 'showing on another device' "$log"
+! grep -q 'The computer is in use' "$log"
 wait "$hold" || true; hold=
 
 # 4. The other device takes it back; a person's own connect (a launch with

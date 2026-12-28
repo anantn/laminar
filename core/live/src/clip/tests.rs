@@ -1549,7 +1549,7 @@ fn a_copy_says_how_far_it_is() {
     let says = |done, ms, here| Progress { done, total: 10_000_000, ms, here }.says("desk");
     assert_eq!(says(0, 1500, false), "Copying to desk: 0%");
     assert_eq!(says(5_000_000, 4000, false), "Copying to desk: 50%, 4 s left");
-    assert_eq!(says(1_000_000, 20_000, true), "Copying from desk: 10%, 3 min left, the picture goes first");
+    assert_eq!(says(1_000_000, 20_000, true), "Copying from desk: 10%, 3 min left, slower to keep the video smooth");
     assert_eq!(says(10_000_000, 9000, true), "Copying from desk: 100%, 0 s left");
 }
 

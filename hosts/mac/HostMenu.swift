@@ -226,7 +226,7 @@ struct PairedDevice: Identifiable {
         // The core counts it as news right after this returns.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
           self.refresh()
-          if let one = self.news.last { self.toast.show(T("\(one.by) let \(one.name) use this Mac")) }
+          if let one = self.news.last { self.toast.show(T("\(one.by) paired \(one.name) with this Mac")) }
         }
       }
       return answer
@@ -324,7 +324,7 @@ struct HostPopover: View {
         Spacer()
         Button(T("Disconnect"), role: .destructive, action: menu.end).buttonStyle(.bordered).controlSize(.small)
       }
-    } else if menu.state == .unreachable { Text(T("Not reachable. Trying again…")) }
+    } else if menu.state == .unreachable { Text(T("Unreachable. Trying again…")) }
   }
   @ViewBuilder private var devices: some View {
     Button { removal = nil; menu.devices = false } label: {
@@ -341,13 +341,13 @@ struct HostPopover: View {
           VStack(alignment: .leading, spacing: 6) {
             Text(T("Remove \(device.name)?"))
             if !device.added.isEmpty {
-              Text(T("It let in \(device.added.formatted(.list(type: .and)))."))
+              Text(T("Remove all also removes devices paired using it: \(device.added.formatted(.list(type: .and)))."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
               Button(T("Cancel")) { removal = nil }.buttonStyle(.bordered)
               if !device.added.isEmpty {
-                Button(T("Only this one")) { menu.remove(device.id, true); removal = nil }.buttonStyle(.bordered)
+                Button(T("Only this device")) { menu.remove(device.id, true); removal = nil }.buttonStyle(.bordered)
               }
               Button(device.added.isEmpty ? T("Remove") : T("Remove all"), role: .destructive) { menu.remove(device.id, false); removal = nil }
                 .buttonStyle(.bordered)
@@ -357,7 +357,7 @@ struct HostPopover: View {
           VStack(alignment: .leading, spacing: 2) {
             Text(device.name).lineLimit(1)
             let date = UserDefaults.standard.object(forKey: device.id) as? Date
-            Text(menu.watching?.id == device.id ? T("Streaming now") : date.map(\.lastConnected) ?? T("Paired"))
+            Text(menu.watching?.id == device.id ? T("Connected") : date.map(\.lastConnected) ?? T("Paired"))
               .font(.callout).foregroundStyle(.secondary)
           }
           Spacer()

@@ -61,7 +61,7 @@ struct TVSessions: View {
         if sessions?.isEmpty == true {
           VStack(alignment: .leading, spacing: 10) {
             Text(T("No sessions yet")).font(.system(size: 38, weight: .semibold))
-            Text(T("Connect to \(title) and it shows up here.")).foregroundStyle(.secondary)
+            Text(T("Connect to \(title) to see your sessions here.")).foregroundStyle(.secondary)
           }.padding(.top, 40)
         }
         ForEach(sessions ?? []) { s in
@@ -111,7 +111,7 @@ struct TVSessions: View {
     .alert(N(failed, "Couldn’t delete that session", "Couldn’t delete \(failed) sessions"),
       isPresented: Binding(get: { failed > 0 }, set: { if !$0 { failed = 0 } })) {
       Button(T("OK")) {}
-    } message: { Text(failed == 1 ? T("It’s still here. Try again later.") : T("They’re still here. Try again later.")) }
+    } message: { Text(T("Try again later.")) }
     .task {
       while !Task.isCancelled {
         let new = await reader.sessions()
@@ -224,7 +224,7 @@ private struct TVSession: View {
         if view == nil, let dropped = HistoryText.dropped(session) { Text(dropped).font(HistorySize.small).foregroundStyle(.secondary) }
       }.monospacedDigit()
       Spacer(minLength: 0)
-      if view != nil { Button(T("Show all of it")) { whole() }.buttonStyle(TVKeyStyle(width: 300, height: 76)) }
+      if view != nil { Button(T("Reset zoom")) { whole() }.buttonStyle(TVKeyStyle(width: 300, height: 76)) }
     }.focusSection()
   }
   private var card: some View {
@@ -248,7 +248,7 @@ private struct TVSession: View {
   private var ribbon: some View {
     VStack(spacing: 8) {
       HistoryRibbon(marks: data.marks).frame(height: HistorySize.ribbon + 6)
-        .accessibilityElement().accessibilityLabel(T("How it went: \(said.word)"))
+        .accessibilityElement().accessibilityLabel(T("Quality: \(said.word)"))
       HistoryTimes(shown: shown)
     }
   }
@@ -290,7 +290,7 @@ private struct TVSession: View {
     if !session.viewer.isEmpty || !session.host.isEmpty {
       Button { hardware.toggle() } label: {
         HStack {
-          Text(T("Computers and codec")).fontWeight(.medium)
+          Text(T("Devices and video")).fontWeight(.medium)
           Spacer()
           Image(systemName: hardware ? "chevron.up" : "chevron.down").font(.system(size: 22, weight: .semibold)).foregroundStyle(.tertiary)
         }.frame(minHeight: HistorySize.row)
@@ -300,7 +300,7 @@ private struct TVSession: View {
           ForEach(HistoryText.sides(session, title, total), id: \.0) { name, facts in
             VStack(alignment: .leading, spacing: 10) {
               Text(name).fontWeight(.medium)
-              if facts.isEmpty { Text(T("Not in this log")).foregroundStyle(.secondary) }
+              if facts.isEmpty { Text(T("Not recorded for this session")).foregroundStyle(.secondary) }
               Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 28, verticalSpacing: 8) {
                 ForEach(facts.filter { $0.count == 2 }, id: \.[0]) { f in
                   GridRow {

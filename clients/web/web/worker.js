@@ -6,7 +6,7 @@ const post = (m, move = []) => postMessage(m, move);
 const end = (e) => post({
   do: 'end', why: e.message, final: e.final, away: e.away,
   // web_step returns the translated text of laminar_live::ASKING.
-  asking: e.message === T`Windows is asking for permission on the computer. Someone there needs to answer it.`,
+  asking: e.message === T`The computer may be asking for permission. Someone there needs to respond.`,
 });
 
 let wasm, w;
@@ -42,7 +42,7 @@ async function connect({ surface, sdp, code, vault, person, size, screen, monito
   input(new TextEncoder().encode(monitor));
   check(wasm.web_monitor(w));
   gl = surface.getContext('webgl2', { alpha: false, antialias: false, depth: false, desynchronized: true });
-  if (!gl) throw new Error(T`This browser can’t draw the picture. Turn on hardware acceleration (WebGL) in its settings.`);
+  if (!gl) throw new Error(T`This browser can’t play the video. Turn on hardware acceleration in its settings, or try another browser.`);
   // A busy host first frees its session, or stores a new pairing, and then
   // asks for another dial.
   const until = performance.now() + 3000;
@@ -70,13 +70,13 @@ async function connect({ surface, sdp, code, vault, person, size, screen, monito
         return await reach();
       } catch (e) {
         if (!e.wrong) throw e;
-        if (n === 3) throw Object.assign(new Error(T`The codes didn’t match. If they were typed right, something on this network may be in between.`), { final: true });
+        if (n === 3) throw Object.assign(new Error(T`The codes didn’t match. If you typed them correctly, someone may be intercepting the connection.`), { final: true });
       }
     }
   };
   const first = code === 'new' ? showing : reach;
   for (let tries = 0; !await (tries ? reach : first)(); tries++) {
-    if (tries === 3) throw new Error(T`That computer is still busy with the last session. Try again.`);
+    if (tries === 3) throw new Error(T`Couldn’t start the session. Try again in a moment.`);
     vault = output().slice();
     if (code) post({ do: 'save', vault });
     code = undefined;
@@ -100,7 +100,7 @@ async function line(url, hint = '') {
   ws.onclose = () => { closed = true; wake?.(); };
   const read = async (n) => {
     while (have.length < n) {
-      if (closed) throw Object.assign(new Error(`${T`The computer didn’t answer.`}${hint}`), { unheard: !heard });
+      if (closed) throw Object.assign(new Error(`${T`Couldn’t connect to the computer.`}${hint}`), { unheard: !heard });
       await new Promise((done) => { wake = done; });
     }
     const out = have.slice(0, n);
@@ -121,7 +121,7 @@ async function line(url, hint = '') {
 // One sealed record. The connection has nothing more to say then.
 async function sealed(head, read) {
   const length = new DataView(head.buffer).getUint32(0);
-  if (length > 65536) throw new Error(T`The host sent an invalid answer.`);
+  if (length > 65536) throw new Error(T`The computer sent an unexpected response. Try again.`);
   input(await read(length));
   ws.onclose = null;
   ws.close();
@@ -138,7 +138,7 @@ async function further(url, vault) {
   return check(wasm.web_port(w));
 }
 async function dial({ sdp, code, vault, person, url }) {
-  const { read, first } = await line(url, code ? ` ${T`Check that Laminar is open there.`}` : '');
+  const { read, first } = await line(url, code ? ` ${T`Make sure Laminar is open on the computer.`}` : '');
   const encode = (s) => new TextEncoder().encode(s);
   vault ??= new Uint8Array();
   code ??= '';
@@ -147,15 +147,15 @@ async function dial({ sdp, code, vault, person, url }) {
   const shown = code.length === 4;
   if (shown) {
     // One from before this just closes.
-    const said = await read(1).catch(() => { throw Object.assign(new Error(T`This computer needs a newer Laminar for that.`), { final: true }); });
+    const said = await read(1).catch(() => { throw Object.assign(new Error(T`Couldn’t pair. Laminar on the computer may need an update.`), { final: true }); });
     check(wasm.web_asked(w, said[0]));
     const answer = await first(185000);
-    if (answer === undefined) throw Object.assign(new Error(T`Nobody typed the code on the computer in time.`), { final: true });
-    if (answer === 45) throw Object.assign(new Error(T`Someone at the computer said no.`), { final: true });
+    if (answer === undefined) throw Object.assign(new Error(T`No one typed the code on the computer in time. Try again.`), { final: true });
+    if (answer === 45) throw Object.assign(new Error(T`Someone at the computer declined.`), { final: true });
   }
   input(await read(33), encode(sdp));
   // From here this code has met its one answer.
-  const wrong = () => { throw Object.assign(new Error(T`The code didn’t match.`), { wrong: true }); };
+  const wrong = () => { throw Object.assign(new Error(T`That code didn’t match.`), { wrong: true }); };
   if (wasm.web_offer(w) < 0) shown ? wrong() : check(-1);
   ws.send(output().slice());
   const head = shown ? await read(4).catch(wrong) : await read(4);
@@ -195,7 +195,7 @@ function pump() {
     const at = performance.now();
     if (arrived.length || !heard) heard = at;
     else if (at - pumped > 1000) heard = Math.max(heard, at - SILENCE + 2000);
-    else if (at - heard > SILENCE) return stop(new Error(T`The connection was lost.`), LOST);
+    else if (at - heard > SILENCE) return stop(new Error(T`Connection lost.`), LOST);
     pumped = at;
     for (const [reliable, sequence, data] of arrived.splice(0)) {
       timed('receive', () => { input(data); check(wasm.web_receive(w, reliable, sequence)); });
@@ -380,9 +380,9 @@ function name(tag, c) {
     `${c[1] & 32 ? 'H' : 'L'}${c[12]}`, ...limits.map((n) => n.toString(16).toUpperCase())].join('.');
 }
 const refused = (e) => tagged === 2 && !counts.decoded
-  ? `${T`This browser can’t decode the video this computer sends (HEVC).`} ${/Firefox/.test(navigator.userAgent)
-    ? T`Turn on dom.media.webcodecs.h265.enabled in about:config, or use Chrome, Edge or Safari.` : T`Try another browser, or another device.`}`
-  : `${T`The decoder stopped.`} ${e.message}`;
+  ? `${T`This browser can’t play the video from this computer.`} ${/Firefox/.test(navigator.userAgent)
+    ? T`Try Chrome, Edge, or Safari instead.` : T`Try another browser or device.`}`
+  : `${T`Couldn’t play the video.`} ${e.message}`;
 let decoder, tagged, config = '';
 const spent = { receive: 0, step: 0, submit: 0, layers: 0, draw: 0, movie: 0 };
 const timed = (k, f) => { const t = performance.now(); try { return f(); } finally { spent[k] += performance.now() - t; } };
@@ -416,7 +416,7 @@ function submit(b) {
       });
     }
   }
-  if (!decoder) throw new Error(T`A picture came before its decoder settings.`);
+  if (!decoder) throw new Error(T`Couldn’t start the video.`);
   decoding.push(picture);
   decoder.decode(new EncodedVideoChunk({
     type: tag ? 'key' : 'delta', timestamp: counts.decoded + decoding.length, data: unit.subarray(head + n),
@@ -451,7 +451,7 @@ function program(fragment) {
     gl.attachShader(p, s);
   }
   gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(T`This browser rejected the display shaders.`);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(T`This browser can’t play video from Laminar. Try another browser or device.`);
   return p;
 }
 function texture(filter, sized = true) {
@@ -558,7 +558,7 @@ onmessage = ({ data: m }) => {
       // The host's reason may still be waiting in `arrived`.
       pump();
       recorded(THERE);
-      return end(new Error(T`The host ended the session.`));
+      return end(new Error(T`The connection closed.`));
     case 'buffered': buffered = m.n; return wake();
     case 'input':
       if (!open) return;

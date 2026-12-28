@@ -66,7 +66,7 @@ pub struct Settings {
     /// The viewer's monitor and window, beside the full screen choice above.
     #[serde(default)]
     pub places: std::collections::BTreeMap<String, super::placement::Place>,
-    /// The quick menu as arranged here (Edit menu), its spots and the person's
+    /// The quick menu as arranged here (Edit quick menu), its spots and the person's
     /// shortcuts, by `bar_of`'s name for the computer.
     #[serde(default)]
     pub bars: std::collections::BTreeMap<String, laminar_live::shortcut::Bar>,
@@ -304,7 +304,7 @@ struct Picker {
     options: Vec<(String, Hit)>,
     current: usize,
     /// Group headings, each before the option at that index (Start in:
-    /// Launchers, then Programs).
+    /// Game launchers, then Programs).
     heads: Vec<(usize, String)>,
     /// How far a list taller than the screen is scrolled; None until drawn,
     /// which brings the current choice into view.
@@ -320,9 +320,9 @@ pub fn start_in_heads(set: &Settings, address: &str) -> Vec<(usize, &'static str
     let Some(first_app) = all.iter().position(|l| l.0.starts_with("app:")) else { return vec![] };
     let mut heads = vec![];
     if first_app > 0 {
-        heads.push((1, tr!("Launchers")));
+        heads.push((1, tr!("Game launchers")));
     }
-    heads.push((first_app + 1, tr!("Programs")));
+    heads.push((first_app + 1, tr!("Apps")));
     heads
 }
 
@@ -345,7 +345,7 @@ enum Screen {
     /// A QR code for a phone that is already paired.
     Invite(Box<Invited>),
     Settings,
-    /// The Computers view asking to confirm Forget.
+    /// The Computers view asking to confirm Remove.
     Forget,
     /// The selected computer's past and running sessions.
     Sessions(Box<Sessions>),
@@ -370,7 +370,7 @@ impl Invited {
             Ok(((side, dark), invite)) => (all.side, all.dark, all.invite) = (side, dark, Some(invite)),
             Err(e) => {
                 eprintln!("QR code: {e:#}");
-                all.said = Some((tr!("This device isn’t on a network, so a phone can’t reach it.").into(), vec![]));
+                all.said = Some((tr!("Couldn’t create a pairing code. Check this device’s network and try again.").into(), vec![]));
             }
         }
         all
@@ -388,7 +388,7 @@ impl Invited {
             }
             _ => {
                 self.invite = None;
-                self.said = Some((tr!("That code is used up or out of time.").into(), vec![]));
+                self.said = Some((tr!("That code has expired.").into(), vec![]));
             }
         }
         None
@@ -407,7 +407,7 @@ fn admit(all: laminar_live::viewer::Granted, hosts: &mut Vec<Computer>, path: &P
         names.push(c.name);
     }
     let head = match &names[..] {
-        [] => tr!("No computer was added").into(),
+        [] => tr!("No computers were added").into(),
         [one] => tr!("{one} is ready", one = one),
         all => count!(all.len(), "1 computer is ready", "{n} computers are ready"),
     };
@@ -623,11 +623,11 @@ pub fn run(
         Some("forget") => Screen::Forget,
         Some("unpaired") => Screen::Unpaired {
             address: "workshop:49761".into(),
-            error: tr!("Nobody typed the code on the computer in time.").into(),
+            error: tr!("No one typed the code on the computer in time. Try again.").into(),
         },
         Some("invite") => Screen::Invite(Box::new(Invited::new())),
         Some("invited") => Screen::Invite(Box::new(Invited {
-            said: Some(("2 computers are ready".into(), vec!["Sam’s iPhone added Workshop, Office PC.".into(), "Living room: Not reachable now.".into()])), // English
+            said: Some(("2 computers are ready".into(), vec!["Sam’s iPhone added Workshop, Office PC.".into(), "Living room: Can’t reach this computer.".into()])), // English
             invite: None,
             ..Invited::new()
         })),
@@ -1555,7 +1555,7 @@ fn draw(
             }
             y += 60.;
             // One grouped list, the same rows and words as every viewer, then
-            // Sessions and Forget.
+            // Sessions and Remove.
             let short = trim(&name, 16);
             let mut rows: Vec<(String, String, Hit)> = rows(set, &host.address, lacking(&a.sdl))
                 .into_iter()
@@ -1597,21 +1597,21 @@ fn draw(
             p.rrect(c, FRect::new(list.x + 16., yy, list.w - 32., 1.), 0., LINE)?;
             let mid = yy + (ROW - 18.) / 2.;
             if confirm {
-                p.text(c, &tr!("Forget {name}?", name = trim(&name, 30)), list.x + 16., mid, Font::Ui(14), MIST)?;
-                let (fw, _) = p.measure(tr!("Forget"), Font::Semi(14))?;
+                p.text(c, &tr!("Remove {name}?", name = trim(&name, 30)), list.x + 16., mid, Font::Ui(14), MIST)?;
+                let (fw, _) = p.measure(tr!("Remove"), Font::Semi(14))?;
                 let f = FRect::new(list.x + list.w - 16. - fw - 16., yy + 4., fw + 16., ROW - 8.);
-                p.text(c, tr!("Forget"), f.x + 8., mid, Font::Semi(14), CORAL)?;
+                p.text(c, tr!("Remove"), f.x + 8., mid, Font::Semi(14), CORAL)?;
                 hits.push((f, Hit::Forget));
                 let (kw, _) = p.measure(tr!("Cancel"), Font::Ui(14))?;
                 let k = FRect::new(f.x - kw - 24., yy + 4., kw + 16., ROW - 8.);
                 p.text(c, tr!("Cancel"), k.x + 8., mid, Font::Ui(14), HAZE)?;
                 hits.push((k, Hit::Select(selected)));
             } else {
-                p.text(c, &tr!("Forget {name}…", name = trim(&name, 30)), list.x + 16., mid, Font::Ui(14), CORAL)?;
+                p.text(c, &tr!("Remove {name}…", name = trim(&name, 30)), list.x + 16., mid, Font::Ui(14), CORAL)?;
                 hits.push((FRect::new(list.x + 2., yy + 2., list.w - 4., ROW - 4.), Hit::ForgetAsk));
             }
             if pad.is_none() {
-                p.text(c, tr!("Tap Ctrl twice for controls"), cx, list.y + list.h + 20., Font::Ui(12), HAZE)?;
+                p.text(c, tr!("Press Ctrl twice for the menu"), cx, list.y + list.h + 20., Font::Ui(12), HAZE)?;
             }
         }
         Screen::Sessions(s) => {
@@ -1762,7 +1762,7 @@ fn draw(
                 }
             }
             if set.no_logs {
-                p.text(c, tr!("Off from the next session."), cx, r.y + r.h + 10., Font::Ui(12), HAZE)?;
+                p.text(c, tr!("No logs will be kept for new sessions."), cx, r.y + r.h + 10., Font::Ui(12), HAZE)?;
             }
         }
     }
@@ -1801,7 +1801,7 @@ fn draw(
             }
             let mut x = pane_x + 24.;
             let menu = "Menu"; // English
-            for (b, l) in [("Left/Right", tr!("Choose")), ("A", tr!("Type")), ("X", tr!("Erase")), (menu, tr!("Continue")), ("B", tr!("Back"))] {
+            for (b, l) in [("Left/Right", tr!("Choose")), ("A", tr!("Type")), ("X", tr!("Delete")), (menu, tr!("Continue")), ("B", tr!("Back"))] {
                 x = hint(p, c, x, base, b, l)?;
             }
         } else if let Screen::Sessions(sess) = screen {

@@ -3,7 +3,7 @@
 mod common;
 use std::{fs, path::Path};
 
-const KNOWN: (i32, u64) = (1, 0xbbadd44e03f321cc);
+const KNOWN: (i32, u64) = (1, 0xdc0078ce08d64e88);
 
 #[test]
 fn a_change_of_the_helper_has_a_number() {

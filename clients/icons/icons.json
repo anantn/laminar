@@ -104,7 +104,7 @@
    {"id": "ctrlCommand", "title": "Ctrl as Command", "then": "Ctrl as Control", "key": "M", "on": ["windows", "linux", "web"], "when": "the computer is a Mac", "why": "A Mac has its own Command key; phones pick keys in their key row; the Deck has no Ctrl."},
    {"id": "commandCtrl", "title": "Command as Ctrl", "then": "Command as Windows key", "key": "M", "on": ["mac", "iphone"], "when": "the computer has Windows or Linux (on an iPhone or iPad: and a keyboard is attached)", "why": "Command with another key is Ctrl there, unless this was changed for that computer. Command by itself is always the Windows key. The browser has it in its Ctrl as Command row."},
    {"id": "keyboard", "title": "Show keyboard", "then": "Hide keyboard", "on": ["iphone", "android"], "why": "Computers have one; on the Deck, Steam + X opens Steam's."}, {"id": "keys", "title": "Show keys", "then": "Hide keys", "on": ["iphone", "android"], "why": "Computers have a keyboard; on the Deck, Steam + X opens Steam's."},
-   {"id": "fit", "title": "Fit", "on": ["iphone", "android"], "when": "zoomed in", "why": "Only phones zoom into the picture."},
+   {"id": "fit", "title": "Fit to screen", "on": ["iphone", "android"], "when": "zoomed in", "why": "Only phones zoom into the picture."},
    {"id": "bringHere", "title": "Bring active window here", "on": ["iphone", "android"], "when": "the computer made a screen for this phone", "why": "Others show the computer's own screens."},
    {"id": "bandwidth", "title": "Bandwidth", "on": ["mac", "iphone", "android", "windows", "linux", "deck", "web"]},
    {"id": "screen", "title": "Screen", "on": ["mac", "iphone", "android", "windows", "linux", "deck", "web"], "when": "the computer offers more than one"},
@@ -113,7 +113,7 @@
    {"id": "paste", "title": "Paste", "on": ["iphone"], "when": "this device controls the computer and has a newer copy than it, as More opens", "note": "Text or an image copied on this device, pasted where the computer last typed or clicked. It is the system's own button, the only one on the screen that iOS gives what was copied without asking. The paste keys do the same.", "why": "Elsewhere the computer has what was copied here before anybody pastes, or gets it with the paste keys; the Deck and the Apple TV have nothing to copy."},
    {"id": "sendFiles", "title": "Send photos or files", "on": ["iphone", "android", "web"], "when": "this device controls the computer", "note": "On a phone a choice of Photos and Files, as the system has a picker for each. They are pasted where the computer last typed or clicked, and stay on its clipboard.", "why": "Computers copy files or drop them on the picture; the Deck has no files to choose."},
    {"id": "sendKey", "title": "Send key", "on": ["mac", "web"], "why": "On a Mac, Send key offers Escape, Command or the Windows key, and F-keys. In a window macOS keeps Command-Tab and Command-Space. In full screen Laminar sends them to the other computer. Browsers keep their own shortcuts. Windows and Linux send keys straight on. Phones have their key row."},
-   {"id": "editBar", "title": "Edit menu", "on": ["mac", "iphone", "android", "windows", "linux", "deck", "web"], "why": "Which spots the quick menu has and in what order, with shortcuts of the person's own such as Command Space. The Apple TV shows its own."},
+   {"id": "editBar", "title": "Edit quick menu", "on": ["mac", "iphone", "android", "windows", "linux", "deck", "web"], "why": "Which spots the quick menu has and in what order, with shortcuts of the person's own such as Command Space. The Apple TV shows its own."},
    {"id": "end", "title": "End session", "key": "Q", "on": ["mac", "iphone", "android", "windows", "linux", "deck", "web"]}
   ],
   "bandwidth": {
@@ -121,10 +121,10 @@
    "labels": "Automatic, then Up to N Mb/s"
   },
   "screen": {
-   "exclusive": ["Exclusive display", "Exclusive", "Turns off {name}’s monitors while you’re connected"],
-   "extended": ["Extended display", "Extended", "Adds a display. {name}’s monitors stay on"],
-   "resized": ["Exclusive display", "Exclusive", "Resizes {name}’s screen"],
-   "own": ["{name}’s screen", "{name}’s screen", "Shows what’s on that monitor"],
+   "exclusive": ["Exclusive display", "Exclusive", "Turns off {name}’s monitors while you’re connected."],
+   "extended": ["Extended display", "Extended", "Adds a display. {name}’s monitors stay on."],
+   "resized": ["Exclusive display", "Exclusive", "Fits {name}’s screen to this device."],
+   "own": ["{name}’s screen", "{name}’s screen", "Shows what’s on the monitor."],
    "also": "Also show in another window",
    "_": "The same words and order on every start page and in More (core/live/src/monitors.rs reads them): the name, the short name for More's row, the small line that says what it does. A Linux computer has no display to add and has only resized: exclusive's name, with a line that says what differs. Several monitors are listed by their own names in place of {name}’s screen, with its line once above them. In a session on a Mac, Windows or Linux computer, in a browser there too, the list ends with the monitors that this window doesn't show, under also: each is switched on and off, with a tick, in a window of its own, and More's row then ends with how many (+1). Phones, the Apple TV and the Deck show one picture."
   },
@@ -143,7 +143,7 @@
  "ssh": {
   "_": "The pairing screen of every viewer: how to type its code on a computer that nobody sits at. {code} is the 4 digits. The paths are where an install puts the program, from the home folder, where an SSH login starts; the Windows one works in its command prompt and in PowerShell.",
   "title": "Pair over SSH",
-  "note": "Log in to that computer over SSH, then run:",
+  "note": "Sign in to the computer over SSH and run:",
   "commands": [
    ["Mac", "/Applications/Laminar.app/Contents/MacOS/Laminar --pair {code}"],
    ["Windows", "AppData\\Local\\Programs\\Laminar\\Laminar.exe --pair {code}"],
