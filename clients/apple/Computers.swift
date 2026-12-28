@@ -628,6 +628,55 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
   }
 }
 
+/// A row to pick one of several from. A group with a title is a section of its own,
+/// one without follows a line.
+private struct ChoicePicker<V: Hashable>: View {
+  typealias Group = (title: String?, rows: [(name: String, value: V)])
+  let title: String
+  @Binding var selection: V
+  let groups: [Group]
+  #if os(tvOS)
+  // Not a Picker: on tvOS 27.0 the page that a form's picker opens is empty, in any app.
+  var body: some View {
+    NavigationLink { Page(selection: $selection, groups: groups) } label: {
+      LabeledContent(title, value: groups.flatMap(\.rows).first { $0.value == selection }?.name ?? "")
+    }
+  }
+  private struct Page: View {
+    @Binding var selection: V
+    let groups: [Group]
+    @FocusState private var focus: V?
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+      Form {
+        ForEach(groups.indices, id: \.self) { i in
+          Section { ForEach(groups[i].rows, id: \.value) { row($0.name, $0.value) } } header: { groups[i].title.map { Text($0) } }
+        }
+      }.defaultFocus($focus, selection)
+    }
+    private func row(_ name: String, _ value: V) -> some View {
+      Button { selection = value; dismiss() } label: {
+        HStack { Text(name); Spacer(); if value == selection { Image(systemName: "checkmark") } }
+          // tvOS 27 writes it in white on white.
+          .foregroundStyle(focus == value ? Color.black : .primary)
+      }.focused($focus, equals: value).accessibilityAddTraits(value == selection ? .isSelected : [])
+    }
+  }
+  #else
+  var body: some View {
+    Picker(title, selection: $selection) {
+      ForEach(groups.indices, id: \.self) { i in
+        let rows = ForEach(groups[i].rows, id: \.value) { Text($0.name).tag($0.value) }
+        if let title = groups[i].title { Section(title) { rows } } else {
+          if i > 0 { Divider() }
+          rows
+        }
+      }
+    }
+  }
+  #endif
+}
+
 // The per-computer options, shown under the computer and kept with it.
 struct ConnectionOptions: View {
   let computer: Computer
@@ -657,24 +706,17 @@ struct ConnectionOptions: View {
     // Only the choices the computer offers; no row when one is left.
     let screens = computer.screenChoices(computer.title)
     if screens.count > 1 {
-      Picker(T("Screen"), selection: $choice.shown) {
-        ForEach(screens, id: \.shown) { Text($0.name).tag($0.shown) }
-      }
+      ChoicePicker(title: T("Screen"), selection: $choice.shown, groups: [(nil, screens.map { ($0.name, $0.shown) })])
     }
     if let launchers = computer.launchers, !launchers.isEmpty {
       // Desktop, then the launchers, then the programs open there (ids
       // "app:…"), headed only when there are programs: the same groups on
       // every viewer.
-      let apps = launchers.filter { $0[0].hasPrefix("app:") }, own = launchers.filter { !$0[0].hasPrefix("app:") }
-      Picker(T("Start in"), selection: $choice.startIn) {
-        Text(T("Desktop")).tag("")
-        if apps.isEmpty {
-          ForEach(own, id: \.self) { Text($0[1]).tag($0[0]) }
-        } else {
-          if !own.isEmpty { Section(T("Game launchers")) { ForEach(own, id: \.self) { Text($0[1]).tag($0[0]) } } }
-          Section(T("Apps")) { ForEach(apps, id: \.self) { Text($0[1]).tag($0[0]) } }
-        }
-      }
+      let all = launchers.map { (name: $0[1], value: $0[0]) }
+      let apps = all.filter { $0.value.hasPrefix("app:") }, own = all.filter { !$0.value.hasPrefix("app:") }
+      let desktop = (name: T("Desktop"), value: "")
+      ChoicePicker(title: T("Start in"), selection: $choice.startIn, groups: apps.isEmpty ? [(nil, [desktop] + own)]
+        : [(nil, [desktop])] + (own.isEmpty ? [] : [(T("Game launchers"), own)]) + [(T("Apps"), apps)])
     }
     #if os(macOS)
     if resolution {
@@ -695,11 +737,8 @@ struct ConnectionOptions: View {
     // text asks for a smaller desktop so everything on it is bigger.
     Toggle(T("Larger text"), isOn: $largerText)
     #endif
-    Picker(T("Bandwidth"), selection: $choice.limit) {
-      Text(Bandwidth.label(0)).tag(0)
-      Divider()
-      ForEach(Bandwidth.limits, id: \.self) { Text(Bandwidth.label($0)).tag($0) }
-    }
+    ChoicePicker(title: T("Bandwidth"), selection: $choice.limit,
+                 groups: [(nil, [(Bandwidth.label(0), 0)]), (nil, Bandwidth.limits.map { (Bandwidth.label($0), $0) })])
   }
 }
 

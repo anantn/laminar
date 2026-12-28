@@ -12,6 +12,67 @@ final class TVFocusTests: XCTestCase {
     }
   }
 
+  /// Every row of a computer's page that opens choices shows them, and keeps the one picked.
+  private func choices() throws {
+    func focused() throws -> String {
+      var found: [String] = []
+      func all(_ e: XCUIElementSnapshot) { found += [e.label, e.value as? String ?? ""].filter { !$0.isEmpty }; e.children.forEach(all) }
+      func visit(_ e: XCUIElementSnapshot) { if e.hasFocus { all(e) } else { e.children.forEach(visit) } }
+      visit(try app.snapshot())
+      return found.joined(separator: "|")
+    }
+    func down(to label: String) throws {
+      for _ in 0..<12 {
+        if try focused().contains(label) { return }
+        XCUIRemote.shared.press(.down)
+        Thread.sleep(forTimeInterval: 0.6)
+      }
+      XCTFail("choices: no way down to \(label), at \(try focused())")
+    }
+    func picture(_ name: String) {
+      let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+      (shot.name, shot.lifetime) = (name, .keepAlways)
+      add(shot)
+    }
+    func press(_ button: XCUIRemote.Button, for time: TimeInterval = 0.1) {
+      XCUIRemote.shared.press(button, forDuration: time)
+      Thread.sleep(forTimeInterval: 1.5)
+    }
+    func check(_ want: String..., at step: String) throws {
+      let now = try focused()
+      XCTAssertTrue(want.allSatisfy(now.contains), "choices: \(step) is at \(now), not \(want)")
+    }
+    for (row, first, choice) in [("Screen", "Exclusive display", "Workshop’s screen"), ("Bandwidth", "Automatic", "Up to 20 Mb/s")] {
+      app.launchArguments = ["-AppleLanguages", "(en)", "--tv-preview", "edit"]
+      app.launch()
+      defer { app.terminate() }
+      Thread.sleep(forTimeInterval: 2)
+      try down(to: row)
+      press(.select)
+      try check(first, at: "\(row), open")
+      picture("choices-\(row)")
+      try down(to: choice)
+      press(.menu)
+      try check(row, first, at: "\(row), after Back")
+      press(.select)
+      try down(to: choice)
+      press(.select)
+      try check(row, choice, at: "\(row), chosen")
+      picture("choices-\(row)-chosen")
+      press(.select)
+      try check(choice, at: "\(row), open again")
+      picture("choices-\(row)-again")
+      press(.menu)
+      try down(to: "Save")
+      press(.select)
+      press(.select, for: 1.5)
+      try down(to: "Edit Workshop")
+      press(.select)
+      try down(to: row)
+      try check(row, choice, at: "\(row), saved")
+    }
+  }
+
   private func walk(_ name: String) throws {
     if name == "steam-home" || name == "steam-more" {
       let home = name == "steam-home"
@@ -28,6 +89,7 @@ final class TVFocusTests: XCTestCase {
     }
     if name == "typing" { return try typing() }
     if name == "more" { return try more() }
+    if name == "choices" { return try choices() }
     let home = name.hasPrefix("home-") || ["busy", "forgotten", "not-asked", "denied"].contains(name)
     let expected: Int
     var mode = name, extra: [String] = []
