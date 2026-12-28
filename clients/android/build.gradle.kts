@@ -41,11 +41,17 @@ android {
     sourceSets["main"].assets.directories += out.resolve("notices").path
 }
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.03.00"))
+    // The last one for compileSdk 36. The next ones ask for 37.
+    implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation("androidx.activity:activity-compose:1.13.1")
     // Reads the QR code on a new device (Scan.kt).
-    implementation("androidx.camera:camera-camera2:1.6.2")
-    implementation("androidx.camera:camera-view:1.6.2")
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
     implementation("com.google.zxing:core:3.6.0")
+    // The camera's preview asks for their first versions, from 2019, which Google Play reports as outdated.
+    constraints {
+        implementation("androidx.appcompat:appcompat:1.8.0")
+        implementation("androidx.fragment:fragment:1.9.2")
+    }
 }
