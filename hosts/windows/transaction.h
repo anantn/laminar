@@ -86,14 +86,15 @@ class Transaction {
   bool refused = false;
 
   DWORD only;
-  void attached(const Config &active, bool corrected = false, bool first = false) {
+  void attached(const Config &active, bool placed = true, bool corrected = false, bool first = false) {
     Desktop desk;
     journal.load(&desk);
     // Two changes of the layout in a row can leave a window on the monitor beside its own.
-    if (corrected && !isolated)
+    if (placed && corrected && !isolated)
       desk.keep(original, active, first);
+    // A viewer that came back must not make the place a person chose the one to start from.
     for (auto &w : desk.windows)
-      if (w.alive())
+      if ((placed || !w.attached.relative.length) && w.alive())
         w.attached = Desktop::locate(w.hwnd, original, active);
     journal.save(original, desk, true);
   }
@@ -314,7 +315,7 @@ public:
           auto result = current->resolvePrimary(w, h, hz);
           auto resolved = live_clock();
           // A viewer that comes back at the same size finds the windows where their owner put them.
-          attached(c, placed && (projection.requests || current->requested()), !handover);
+          attached(c, placed, projection.requests || current->requested(), !handover);
           // Where the time to capture goes (a frozen picture on 22 Dec 2026
           // came with a short one).
           fprintf(stderr, "Primary resolved in %llu ms, windows noted in %llu ms\n",
