@@ -53,10 +53,10 @@ See more at [laminardesktop.org](https://laminardesktop.org).
 
 | Platform | Host | Viewer | Get it |
 |---|:---:|:---:|---|
-| Mac with Apple silicon, macOS 26 or later | ✓ | ✓ | [Download for Mac](https://github.com/anantn/laminar/releases/download/v0.14/Laminar-0.14.dmg) |
-| Windows 11 | ✓ | ✓ | [Download for Windows](https://github.com/anantn/laminar/releases/download/v0.14/Laminar-0.14-Setup.exe) |
-| Linux with X11 or Wayland | ✓ | ✓ | [Host and viewer (.deb)](https://github.com/anantn/laminar/releases/download/v0.14/laminar-desktop_0.14_amd64.deb) or [viewer only (Flatpak)](https://laminardesktop.org/flatpak/Laminar.flatpakref) |
-| Arch and Omarchy | ✓ | ✓ | [Host and viewer](https://github.com/anantn/laminar/releases/download/v0.14/laminar-desktop-0.14-1-x86_64.pkg.tar.zst) |
+| Mac with Apple silicon, macOS 26 or later | ✓ | ✓ | [Download for Mac](https://github.com/anantn/laminar/releases/download/v0.15/Laminar-0.15.dmg) |
+| Windows 11 | ✓ | ✓ | [Download for Windows](https://github.com/anantn/laminar/releases/download/v0.15/Laminar-0.15-Setup.exe) |
+| Linux with X11 or Wayland | ✓ | ✓ | [Host and viewer (.deb)](https://github.com/anantn/laminar/releases/download/v0.15/laminar-desktop_0.15_amd64.deb) or [viewer only (Flatpak)](https://laminardesktop.org/flatpak/Laminar.flatpakref) |
+| Arch and Omarchy | ✓ | ✓ | [Host and viewer](https://github.com/anantn/laminar/releases/download/v0.15/laminar-desktop-0.15-1-x86_64.pkg.tar.zst) |
 | Steam Deck | | ✓ | [Flatpak](https://laminardesktop.org/flatpak/Laminar.flatpakref), installed in Desktop Mode |
 | Android 11 or later | | ✓ | Open beta, anyone can join:<br>1. [Join the testers' group](https://groups.google.com/g/laminar-testers/about)<br>2. [Get the app from Google Play](https://play.google.com/apps/testing/com.dreambard.laminar) with the same Google account |
 | iPhone, iPad, Apple TV with iOS, iPadOS, or tvOS 27 | | ✓ | Open beta, anyone can join: [get it on TestFlight](https://testflight.apple.com/join/gZu9yyCe). For Apple TV, join on your iPhone or iPad first. Or [build it yourself](docs/build.md) |
