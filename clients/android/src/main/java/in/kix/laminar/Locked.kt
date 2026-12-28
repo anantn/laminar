@@ -74,6 +74,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.InetSocketAddress
@@ -107,6 +109,7 @@ object LockedCore {
     external fun make(): Long
     external fun finish(run: Long)
     external fun stop(run: Long)
+    external fun login(run: Long, dir: ByteArray, address: ByteArray, host: ByteArray?, by: Hears?): Int
     external fun open(run: Long, kept: ByteArray, host: ByteArray, by: Hears): Int
     /** What to keep goes into `kept`. */
     external fun join(run: Long, host: ByteArray, name: ByteArray, key: ByteArray, by: Hears, kept: ByteArray): Int
@@ -118,7 +121,22 @@ object LockedCore {
 }
 
 /** `LockedEnd` in Live.h. */
-private enum class End { Stopped, Unreachable, Refused, Lost, Disagreed, Busy, Joined, WrongCode, Slow }
+private enum class End { Stopped, Unreachable, Refused, Lost, Disagreed, Busy, Joined, WrongCode, Slow, Changed }
+
+enum class Login { Off, Paired, Code, Changed }
+
+fun loginChanged(name: String) = F("{name} looks like a different Mac. Remove it here and pair again to sign in remotely.", name)
+private fun loginOff(name: String) = F("Turn on “Sign in remotely” in Laminar on {name}.", name)
+
+fun login(context: Context, computer: String, mac: Boolean): Login {
+    val status = if (mac) LockedCore.login(0, context.filesDir.path.utf8, computer.utf8, null, null) else 0
+    return when (status) {
+        1 -> Login.Paired
+        -1 -> Login.Changed
+        0 -> if (Access.of(context, computer) != null) Login.Code else Login.Off
+        else -> Login.Off
+    }
+}
 
 /**
  * What this phone keeps for one PC: a key that never leaves its security chip and
@@ -171,10 +189,19 @@ class Access(val key: String, val pc: String) {
         }
     }
 
-    /** The login window can answer before the host starts. No face or finger needed. */
-    suspend fun answers(hosts: List<String>) = withContext(Dispatchers.IO) {
-        val port = runCatching { JSONObject(pc).getJSONObject("pc").getInt("port") }.getOrNull()
+}
+
+// A socket can still be opening when the Lost page takes over from reconnecting.
+private val looking = Mutex()
+suspend fun loginAnswers(context: Context, computer: String, route: Login, hosts: List<String>) = looking.withLock {
+    withContext(Dispatchers.IO) {
+        // The port is fixed for paired Macs. Older entries carry their own.
+        val code = if (route == Login.Code) Access.of(context, computer) else null
+        val port = if (route == Login.Paired) 8795 else runCatching {
+            JSONObject(code!!.pc).getJSONObject("pc").getInt("port")
+        }.getOrNull()
         port != null && hosts.map(::bare).distinct().any { host -> runCatching { Socket().use { it.connect(InetSocketAddress(host, port), 2000) } }.isSuccess }
+            && (code == null || code.key == Access.of(context, computer)?.key)
     }
 }
 
@@ -216,12 +243,22 @@ private class Run(private val context: Context, private val reason: String) : He
     }.start()
 
     /** Tries the addresses in turn until one answers. */
-    fun open(access: Access, hosts: List<String>, over: (End) -> Unit) = start(over) {
-        key = access.key
+    fun open(computer: String, mac: Boolean, hosts: List<String>, over: (End) -> Unit) = start(over) {
+        val route = login(context, computer, mac)
+        if (route == Login.Changed) return@start End.Changed.ordinal
+        val access = if (route == Login.Code) Access.of(context, computer) else null
+        if (route != Login.Paired && access == null) return@start End.Refused.ordinal
         var end = End.Unreachable.ordinal
         for (host in hosts) {
             if (end != End.Unreachable.ordinal || stopped) break
-            end = LockedCore.open(core, access.pc.utf8, host.utf8, this)
+            if (access != null) {
+                key = access.key
+                val kept = access.pc.utf8
+                end = try { LockedCore.open(core, kept, host.utf8, this) } finally { kept.fill(0) }
+            } else {
+                end = LockedCore.login(core, context.filesDir.path.utf8, computer.utf8, host.utf8, this)
+                if (end == -1) return@start End.Changed.ordinal
+            }
         }
         end
     }
@@ -260,7 +297,7 @@ private class Run(private val context: Context, private val reason: String) : He
         fun say(it: () -> Unit) = main.post { if (!stopped) it() }
         when (what) {
             0 -> String(bytes!!).let { say { code(it) } }
-            1 -> return sign(bytes!!)
+            1 -> return if (key.isEmpty()) null else sign(bytes!!)
             2 -> say { ready() }
             3 -> {
                 kind = about[0]
@@ -384,7 +421,6 @@ class LockedLink(private val context: Context) {
         done = then
         this.session = session
         if (run != null) return soon()
-        val access = Access.of(context, computer) ?: return end(End.Refused)
         run = Run(context, if (mac) T("Sign in") else F("Unlock {name} or answer its prompts", title)).also {
             it.ready = {
                 seated = true
@@ -422,7 +458,7 @@ class LockedLink(private val context: Context) {
                 if (why == 2) says = F("{name} didn’t accept that", name)
                 if (why == 1 && kind == 1) says = T("Nothing was pressed")
             }
-            it.open(access, hosts.map(::bare).distinct(), ::end)
+            it.open(computer, mac, hosts.map(::bare).distinct(), ::end)
         }
     }
     /** Nobody has a session, and there is no screen to sign in on either. */
@@ -472,7 +508,8 @@ class LockedLink(private val context: Context) {
         seated = false
         if (shown) when (end) {
             End.Unreachable -> over(F("Can’t reach {name}", name) + "\n" + T("It may be off or on another network."))
-            End.Refused -> over(T("This phone is no longer allowed") + "\n" + T("Set it up again here."))
+            End.Changed -> over(loginChanged(name))
+            End.Refused -> over(T("This phone is no longer allowed") + "\n" + if (mac) loginOff(name) else T("Set it up again here."))
             End.Busy -> over(T("Another device is using this screen"))
             // The login window can disappear with its connection.
             End.Lost -> if (signingIn) done() else over(F("Lost connection to {name}", name))
@@ -801,10 +838,30 @@ private fun LockedPicture(link: LockedLink, picture: Bitmap, clearance: Int? = n
 @Composable
 fun LockedRow(computer: String, title: String, addresses: List<String>, mac: Boolean, end: @Composable (String) -> Unit) {
     val context = LocalContext.current
-    var allowed by remember { mutableStateOf(Access.of(context, computer) != null) }
+    if (mac) {
+        var route by remember(computer) { mutableStateOf(login(context, computer, true)) }
+        var menu by remember { mutableStateOf(false) }
+        val note = when (route) {
+            Login.Off -> loginOff(title)
+            Login.Changed -> loginChanged(title)
+            else -> null
+        }
+        Row(if (route == Login.Code) ({ menu = true }) else null, T("Sign in remotely"), note) {
+            end(if (note == null) T("On") else T("Off"))
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text(T("Turn off"), color = coral) }, {
+                    menu = false
+                    Access.forget(context, computer)
+                    route = login(context, computer, true)
+                })
+            }
+        }
+        return
+    }
+    var allowed by remember(computer) { mutableStateOf(Access.of(context, computer) != null) }
     var setting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    val reach = if (mac) F("Sign in to {name} remotely", title) else F("Use {name} when it’s locked", title)
+    val reach = F("Use {name} when it’s locked", title)
     Row({ if (allowed) menu = true else setting = true }, reach) {
         end(if (allowed) T("On") else T("Set up"))
         DropdownMenu(menu, { menu = false }) {
@@ -812,12 +869,12 @@ fun LockedRow(computer: String, title: String, addresses: List<String>, mac: Boo
             DropdownMenuItem({ Text(T("Turn off"), color = coral) }, { menu = false; Access.forget(context, computer); allowed = false })
         }
     }
-    if (setting) LockedSetup(computer, title, addresses, mac, reach) { setting = false; allowed = Access.of(context, computer) != null }
+    if (setting) LockedSetup(computer, title, addresses, reach) { setting = false; allowed = Access.of(context, computer) != null }
 }
 
 /** Letting this phone in, once for each PC: the digits here, typed there. */
 @Composable
-private fun LockedSetup(computer: String, pc: String, addresses: List<String>, mac: Boolean, reach: String, close: () -> Unit) {
+private fun LockedSetup(computer: String, pc: String, addresses: List<String>, reach: String, close: () -> Unit) {
     val context = LocalContext.current
     var code by remember { mutableStateOf("") }
     var end by remember { mutableStateOf<End?>(null) }
@@ -840,7 +897,6 @@ private fun LockedSetup(computer: String, pc: String, addresses: List<String>, m
     }
     val (title, text) = when {
         !lock -> T("Set a screen lock first") to F("This phone must confirm it’s you before it can open {name}’s lock screen.", pc)
-        mac && end == End.Joined -> F("{name} is ready", pc) to F("You can now sign in to {name} from this phone.", pc)
         end == null -> F("Type this code on {name}", pc) to F("At {name} itself, open Laminar, click Allow a device, and type this code.", pc)
         end == End.Joined -> F("{name} is ready", pc) to F("You can now unlock {name}, sign in, and answer permission prompts from this phone.", pc)
         end == End.WrongCode -> T("That code didn’t match") to F("Get a new code and type it in Laminar on {name}.", pc)

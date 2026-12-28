@@ -102,12 +102,16 @@
                     <ColumnDefinition Width="Auto" />
                   </Grid.ColumnDefinitions>
                   <FontIcon Glyph="&#xE72E;" FontSize="20" VerticalAlignment="Center" />
-                  <TextBlock x:Name="LockedTitle" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock x:Name="LockedTitle" TextWrapping="Wrap" />
+                    <TextBlock x:Name="LockedNote" Style="{StaticResource CardNote}" TextWrapping="Wrap" Visibility="Collapsed" />
+                  </StackPanel>
+                  <TextBlock x:Name="LockedValue" Grid.Column="2" VerticalAlignment="Center" Visibility="Collapsed" />
                   <Button x:Name="LockedSetUp" Grid.Column="2" Content="{local:Tr Text='Set up'}" VerticalAlignment="Center" Click="OnLockedSetUp" />
                   <DropDownButton x:Name="LockedOn" Grid.Column="2" Content="{local:Tr Text='On'}" VerticalAlignment="Center">
                     <DropDownButton.Flyout>
                       <MenuFlyout>
-                        <MenuFlyoutItem Text="{local:Tr Text='Set up again'}" Click="OnLockedSetUp" />
+                        <MenuFlyoutItem x:Name="LockedAgain" Text="{local:Tr Text='Set up again'}" Click="OnLockedSetUp" />
                         <MenuFlyoutItem Text="{local:Tr Text='Turn off'}" Click="OnLockedOff" />
                       </MenuFlyout>
                     </DropDownButton.Flyout>

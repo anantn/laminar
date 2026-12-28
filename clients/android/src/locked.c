@@ -68,6 +68,24 @@ static void stop(JNIEnv *e, jobject o, jlong l) {
     (void)e, (void)o;
     live_locked_stop((struct Locked *)l);
 }
+extern int32_t android_login(const char *, const char *, char *, size_t);
+
+// With no host this just asks which entry to use. Zero alone allows an old code.
+static jint login(JNIEnv *e, jobject o, jlong l, jbyteArray dir, jbyteArray address, jbyteArray host, jobject by) {
+    (void)o;
+    char kept[1024] = "";
+    char *folder = text(e, dir), *id = text(e, address);
+    jint result = folder && id ? android_login(folder, id, kept, sizeof kept) : -2;
+    free(folder), free(id);
+    if (host && result == 1) {
+        struct heard h = hears(e, by);
+        char *at = text(e, host);
+        result = at && h.it ? live_locked_open((struct Locked *)l, kept, at, call, &h) : LockedEnd_Stopped;
+        free(at);
+    }
+    wipe(kept, sizeof kept);
+    return result;
+}
 static jint start(JNIEnv *e, jobject o, jlong l, jbyteArray kept, jbyteArray host, jobject by) {
     (void)o;
     struct heard h = hears(e, by);
@@ -122,6 +140,7 @@ bool locked_load(JNIEnv *e) {
         {"make", "()J", (void *)make},
         {"finish", "(J)V", (void *)finish},
         {"stop", "(J)V", (void *)stop},
+        {"login", "(J[B[B[BLin/kix/laminar/Hears;)I", (void *)login},
         {"open", "(J[B[BLin/kix/laminar/Hears;)I", (void *)start},
         {"join", "(J[B[B[BLin/kix/laminar/Hears;[B)I", (void *)join},
         {"shown", "(JI)V", (void *)shown},

@@ -3,6 +3,14 @@
 //!     newcomer code HOST:PORT FILE   shows a code, and keeps the pairing in FILE
 //!     newcomer qr FILE               the QR code's text, then what a phone gave it
 //!     newcomer again HOST:PORT FILE  connects with the pairing in FILE
+//!     newcomer login-row FILE        prints on, off or changed for Mac sign-in
+//!     newcomer login-key FILE KIND OUT  copies FILE with a new Mac pin (other-mac)
+//!                                    or device key pair (other-mine)
+//!     newcomer login HOST FILE S STEP...  watches the Mac login window for S seconds
+//!                                    HOST needs no port. Steps: wait SECONDS, click X Y
+//!                                    (picture pixels), letters TEXT, enter, tab, escape,
+//!                                    backspace (also keys tab,enter), keep FILE (whole PPM on Mac).
+//!                                    Needs a picture to succeed, or refused-ok to accept refusal
 //!     newcomer resizes HOST:PORT FILE MS TIMES HOW  the same, and MS after each connect its window
 //!                                    has another size: it hangs up and dials again, TIMES times.
 //!                                    HOW: resize says so to the host, leave only leaves
@@ -33,16 +41,20 @@
 //!                                    (the same, and pastes it there, as a phone does).
 //!                                    With LAMINAR_TRIAL=1 LAMINAR_CLIPBOARD=none, so that
 //!                                    this computer's own clipboard stays as it is
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use base64ct::{Base64, Encoding};
 use laminar_live::{
     Action, NEW_CODE, Sample,
     clip::Copied,
+    locked::{self, Locked, LockedEnd, LockedShow, LockedWhat, mac_login},
     viewer::{Controllers, Dialed, Feel, Pad, Viewer, call_me, clipboard, granted},
     vouch::{DONE, Invite, OVER},
 };
+use laminar_locked::{line::Key, say::Key as Press};
 use std::{
-    ffi::{CStr, c_char},
+    ffi::{CStr, CString, c_char},
     fs,
+    sync::Mutex,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -75,6 +87,204 @@ fn dial(host: &str, code: &str, saved: &mut Vec<u8>) -> Result<Dialed> {
     let viewer = Viewer::dial(host, code, saved, None, 1, false, 0, None, true, "", "", show, false)?;
     println!("connected to {host}");
     Ok(viewer)
+}
+fn reconnect(file: &str, connect: impl FnOnce(&mut Vec<u8>) -> Result<Dialed>) -> Result<Dialed> {
+    let before = fs::read(file)?;
+    let mut saved = before.clone();
+    let dialed = connect(&mut saved);
+    // The pairing can change even if the stream never starts.
+    if saved != before {
+        fs::write(file, saved)?;
+    }
+    dialed
+}
+fn again(host: &str, file: &str) -> Result<Dialed> {
+    reconnect(file, |saved| dial(host, "", saved))
+}
+fn login_key(file: &str, kind: &str, out: &str) -> Result<()> {
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(file)?)?;
+    let (field, key) = match kind {
+        "other-mac" => ("/login/mac/key", Base64::encode_string(&Key::new().public)),
+        "other-mine" => ("/login/mine", Base64::encode_string(&Key::new().save()[..])),
+        _ => bail!("expected other-mac or other-mine"),
+    };
+    *saved.pointer_mut(field).context("no such login key in this pairing")? = key.into();
+    fs::write(out, serde_json::to_vec(&saved)?)?;
+    Ok(())
+}
+
+enum LoginStep<'a> {
+    Wait(Duration),
+    Keep(&'a str),
+    Click(u16, u16),
+    Letters(CString),
+    Key(Press),
+}
+impl LoginStep<'_> {
+    // None until the picture or the input is ready.
+    fn run(&self, link: &Locked, whole: &Mutex<Option<Vec<u8>>>) -> Result<Option<Duration>> {
+        let sent = match self {
+            Self::Wait(delay) => return Ok(Some(*delay)),
+            Self::Keep(file) => {
+                let picture = whole.lock().unwrap();
+                let Some(ppm) = picture.as_ref() else { return Ok(None) };
+                fs::write(file, ppm)?;
+                return Ok(Some(Duration::ZERO));
+            }
+            _ if locked::live_locked_ready(link) == 0 => return Ok(None),
+            Self::Click(x, y) => locked::live_locked_click(link, *x, *y, 0, 0) == 1,
+            Self::Letters(text) => unsafe { locked::live_locked_type(link, text.as_ptr(), 0) == 1 },
+            Self::Key(key) => link.press(*key),
+        };
+        ensure!(sent, "login input not sent");
+        Ok(Some(Duration::from_millis(60)))
+    }
+}
+fn login_steps<'a>(words: &[&'a str]) -> Result<(Vec<LoginStep<'a>>, bool)> {
+    let (mut steps, mut refused_ok) = (vec![], false);
+    let mut words = words.iter().copied();
+    while let Some(step) = words.next() {
+        let mut word = || words.next().context("missing login step argument");
+        match step {
+            "refused-ok" => refused_ok = true,
+            "wait" => steps.push(LoginStep::Wait(Duration::try_from_secs_f64(word()?.parse()?)?)),
+            "keep" => steps.push(LoginStep::Keep(word()?)),
+            "click" => steps.push(LoginStep::Click(word()?.parse()?, word()?.parse()?)),
+            "letters" => {
+                let text = word()?;
+                ensure!(laminar_locked::say::typable(text), "invalid login text");
+                steps.push(LoginStep::Letters(CString::new(text)?));
+            }
+            _ => {
+                let names = if step == "keys" { word()? } else { step };
+                for name in names.split(',') {
+                    steps.push(LoginStep::Key(match name {
+                        "enter" => Press::Enter,
+                        "tab" => Press::Tab,
+                        "escape" => Press::Escape,
+                        "backspace" => Press::Backspace,
+                        _ => bail!("unknown login step or key"),
+                    }));
+                }
+            }
+        }
+    }
+    Ok((steps, refused_ok))
+}
+
+#[cfg(target_os = "macos")]
+fn login_part(show: &LockedShow, width: usize, rgb: &mut [u8]) -> Result<()> {
+    use objc2_app_kit::NSBitmapImageRep;
+    use objc2_foundation::NSData;
+    objc2::rc::autoreleasepool(|_| {
+        let image = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(show.bytes())).context("login JPEG")?;
+        let (w, h) = (image.pixelsWide() as usize, image.pixelsHigh() as usize);
+        let (x, y) = (show.x as usize, show.y as usize);
+        ensure!(x + w <= width && y + h <= rgb.len() / (3 * width), "login JPEG outside picture");
+        let colors = image.samplesPerPixel() - isize::from(image.hasAlpha());
+        ensure!(image.bitsPerSample() == 8 && colors == 3, "expected RGB JPEG");
+        for row in 0..h {
+            let at = ((y + row) * width + x) * 3;
+            let to = &mut rgb[at..at + w * 3];
+            for (col, pixel) in to.chunks_exact_mut(3).enumerate() {
+                let mut samples = [0usize; 4];
+                // Room for RGB and an optional alpha sample.
+                let out = std::ptr::NonNull::from(&mut samples).cast();
+                unsafe { image.getPixel_atX_y(out, col as isize, row as isize) };
+                pixel.copy_from_slice(&samples.map(|v| v as u8)[..3]);
+            }
+        }
+        Ok(())
+    })
+}
+#[cfg(not(target_os = "macos"))]
+fn login_part(_: &LockedShow, _: usize, _: &mut [u8]) -> Result<()> {
+    bail!("keeping a login picture needs a Mac")
+}
+
+fn login(host: &str, file: &str, seconds: u64, words: &[&str]) -> Result<()> {
+    let kept = mac_login(&fs::read(file)?)?.context("Mac login is off")?;
+    let (steps, refused_ok) = login_steps(words)?;
+    let keep = steps.iter().any(|step| matches!(step, LoginStep::Keep(_)));
+    let host = match host.split_once(':') {
+        Some((name, port)) if !port.contains(':') => name,
+        _ => host,
+    };
+    let host = host.strip_prefix('[').and_then(|s| s.split_once(']')).map_or(host, |(ip, _)| ip);
+    let (link, start, whole) = (Locked::default(), Instant::now(), Mutex::new(None));
+    let ms = || start.elapsed().as_millis();
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            let (mut seen, mut error) = (false, None);
+            let (mut width, mut header, mut ppm) = (0, 0, vec![]);
+            let end = link.open(&kept, host, &mut |show, _| {
+                match show.what {
+                    LockedWhat::Begin => {
+                        let (w, h) = (show.width as usize, show.height as usize);
+                        println!("{} ms: Begin {w}x{h} kind {}", ms(), show.kind);
+                        *whole.lock().unwrap() = None;
+                        if keep {
+                            width = w;
+                            ppm = format!("P6 {w} {h} 255\n").into_bytes();
+                            header = ppm.len();
+                            ppm.resize(header + w * h * 3, 0);
+                        }
+                    }
+                    LockedWhat::Part => {
+                        if keep && let Err(e) = login_part(show, width, &mut ppm[header..]) {
+                            error = Some(e);
+                            locked::live_locked_stop(&link);
+                            return 0;
+                        }
+                        if show.last != 0 {
+                            // Later pictures replace only the parts that changed.
+                            if keep {
+                                *whole.lock().unwrap() = Some(ppm.clone());
+                            }
+                            seen = true;
+                            println!("{} ms: whole picture {}", ms(), show.picture);
+                            locked::live_locked_shown(&link, show.picture);
+                        }
+                    }
+                    LockedWhat::Gone => {
+                        *whole.lock().unwrap() = None;
+                        println!("{} ms: Gone", ms());
+                    }
+                    LockedWhat::Nothing => println!("{} ms: Nothing kind {}", ms(), show.kind),
+                    what => println!("{} ms: {what:?}", ms()),
+                }
+                0
+            });
+            if end == LockedEnd::Refused {
+                println!("{} ms: refused", ms());
+            }
+            println!("{} ms: ended {end:?}", ms());
+            if let Some(e) = error {
+                return Err(e);
+            }
+            ensure!(seen || refused_ok && end == LockedEnd::Refused, "no login picture");
+            Ok(())
+        });
+        let (mut remaining, mut next) = (steps.as_slice(), Duration::ZERO);
+        let result = loop {
+            if watch.is_finished() || start.elapsed() >= Duration::from_secs(seconds) {
+                break Ok(());
+            }
+            if start.elapsed() >= next && let Some((step, rest)) = remaining.split_first() {
+                match step.run(&link, &whole) {
+                    Ok(Some(delay)) => {
+                        remaining = rest;
+                        next = start.elapsed().saturating_add(delay);
+                    }
+                    Ok(None) => {}
+                    Err(e) => break Err(e),
+                }
+            }
+            sleep(Duration::from_millis(5));
+        };
+        locked::live_locked_stop(&link);
+        result.and(watch.join().unwrap())
+    })
 }
 fn blind(viewer: Dialed) -> Viewer {
     #[cfg(not(target_vendor = "apple"))]
@@ -285,7 +495,17 @@ fn main() -> Result<()> {
             fs::write(file, saved)?;
             drop(dialed?);
         }
-        ["again", host, file] => drop(dial(host, "", &mut fs::read(file)?)?),
+        ["again", host, file] => drop(again(host, file)?),
+        ["login-row", file] => {
+            let row = match mac_login(&fs::read(file)?) {
+                Ok(Some(_)) => "on",
+                Ok(None) => "off",
+                Err(_) => "changed",
+            };
+            println!("{row}");
+        }
+        ["login-key", file, kind, out] => login_key(file, kind, out)?,
+        ["login", host, file, seconds, ref steps @ ..] => login(host, file, seconds.parse()?, steps)?,
         ["resizes", host, file, ms, times, how] => {
             let (mut saved, times) = (fs::read(file)?, times.parse::<usize>()?);
             for i in 0..=times {
@@ -317,20 +537,27 @@ fn main() -> Result<()> {
             hear(dial(host, "", &mut fs::read(file)?)?, seconds.parse()?)?
         }
         ["screen", host, code, file, choice, w, h, scale, monitor, seconds, ref steps @ ..] => {
-            let (code, mut saved) = if code == "-" { ("", fs::read(file)?) } else { (code, vec![]) };
-            let (at, monitor) = match monitor.strip_prefix('+') {
-                Some(id) => (Viewer::beside(host, &saved, id)?.to_string(), id),
-                None => (host.to_owned(), if monitor == "-" { "" } else { monitor }),
-            };
             let size = [w.parse()?, h.parse()?, scale.parse()?];
             let (app, steps) = match steps {
                 ["start", id, rest @ ..] => (*id, rest),
                 _ => ("", steps),
             };
-            let v = Viewer::dial(&at, code, &mut saved, Some(size), choice.parse()?, false, 0, None, true, app, monitor, show, false)?;
-            if !code.is_empty() {
+            let connect = |saved: &mut Vec<u8>| {
+                let (at, monitor) = match monitor.strip_prefix('+') {
+                    Some(id) => (Viewer::beside(host, saved, id)?.to_string(), id),
+                    None => (host.to_owned(), if monitor == "-" { "" } else { monitor }),
+                };
+                let code = if code == "-" { "" } else { code };
+                Viewer::dial(&at, code, saved, Some(size), choice.parse()?, false, 0, None, true, app, monitor, show, false)
+            };
+            let v = if code == "-" {
+                reconnect(file, connect)?
+            } else {
+                let mut saved = vec![];
+                let v = connect(&mut saved)?;
                 fs::write(file, saved)?;
-            }
+                v
+            };
             if steps == ["talk"] {
                 talk(v, seconds.parse()?)?
             } else {
@@ -338,11 +565,11 @@ fn main() -> Result<()> {
             }
         }
         ["see", host, code, seconds, ref steps @ ..] => {
-            let (code, mut saved) = match code.strip_prefix('@') {
-                Some(file) => ("", fs::read(file)?),
-                None => (code, vec![]),
+            let v = match code.strip_prefix('@') {
+                Some(file) => again(host, file)?,
+                None => dial(host, code, &mut vec![])?,
             };
-            see(dial(host, code, &mut saved)?, seconds.parse()?, steps)?
+            see(v, seconds.parse()?, steps)?
         }
         ["talk", host, file, seconds] => {
             talk(dial(host, "", &mut fs::read(file)?)?, seconds.parse()?)?

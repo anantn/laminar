@@ -458,14 +458,26 @@ public sealed partial class MainWindow : Window
         var known = choices.TryGetValue(c.Address, out var now);
         var reach = Argument("locked") switch
         {
-            "mac" => 1,
+            "mac" or "mac-off" => 3,
+            "mac-on" => 4,
+            "mac-changed" => 5,
+            "mac-code" => 2,
             string value when int.TryParse(value, out var shown) => shown,
             _ => known ? now.GetProperty("locked").GetInt32() : 0,
         };
-        LockedTitle.Text = ReachTitle(NameOf(c), IsMac(c.Address));
+        var mac = IsMac(c.Address);
+        var name = NameOf(c);
+        LockedTitle.Text = ReachTitle(name, mac);
         LockedCard.Visibility = Shown(reach > 0);
-        LockedSetUp.Visibility = Shown(reach == 1);
+        LockedSetUp.Visibility = Shown(!mac && reach == 1);
         LockedOn.Visibility = Shown(reach == 2);
+        LockedAgain.Visibility = Shown(!mac);
+        LockedValue.Visibility = Shown(mac && reach != 2);
+        LockedValue.Text = reach == 4 ? T("On") : T("Off");
+        LockedNote.Visibility = Shown(mac && reach is 1 or 3 or 5);
+        LockedNote.Text = reach == 5
+            ? F($"{name} looks like a different Mac. Remove it here and pair again to sign in remotely.")
+            : F($"Turn on “Sign in remotely” in Laminar on {name}.");
         // An open menu keeps the list it was opened with.
         if (ends.Values.OfType<ComboBox>().Any(b => b.IsDropDownOpen)) return;
         JsonElement[] rows = known ? [.. now.GetProperty("rows").EnumerateArray()] : [];
@@ -514,11 +526,11 @@ public sealed partial class MainWindow : Window
 
     // ---- A Mac’s login window or a Windows PC’s locked screens
 
-    bool IsMac(string address) => Argument("locked") == "mac" ||
+    bool IsMac(string address) => Argument("locked") is "mac" or "mac-off" or "mac-on" or "mac-changed" or "mac-code" ||
         (choices.TryGetValue(address, out var now) && now.TryGetProperty("mac", out var mac) && mac.GetBoolean());
 
     static string ReachTitle(string name, bool mac) =>
-        mac ? F($"Sign in to {name} remotely") : F($"Use {name} when it’s locked");
+        mac ? T("Sign in remotely") : F($"Use {name} when it’s locked");
 
     /// Hears the digits and the end while this PC is being let in.
     Action<JsonElement>? joined;
@@ -528,8 +540,8 @@ public sealed partial class MainWindow : Window
     async void OnLockedSetUp(object sender, RoutedEventArgs e)
     {
         if (computers.FirstOrDefault(x => x.Address == selected) is not { } c) return;
+        if (IsMac(c.Address)) return;
         var name = NameOf(c);
-        var mac = IsMac(c.Address);
         var code = new TextBlock
         {
             FontSize = 48,
@@ -546,7 +558,7 @@ public sealed partial class MainWindow : Window
         {
             dialog.PrimaryButtonText = "";
             dialog.CloseButtonText = T("Cancel");
-            dialog.Title = ReachTitle(name, mac);
+            dialog.Title = ReachTitle(name, false);
             code.Visibility = Visibility.Collapsed;
             note.Text = T("Windows Hello will ask to confirm it’s you.");
             bridge.MayComeForward();
@@ -570,7 +582,6 @@ public sealed partial class MainWindow : Window
             if (end == "stopped") return;
             (dialog.Title, note.Text) = end switch
             {
-                "joined" when mac => (F($"{name} is ready"), F($"You can now sign in to {name} from this PC.")),
                 "joined" => (F($"{name} is ready"), F($"You can now unlock {name}, sign in, and answer permission prompts from this PC.")),
                 "wrong" => (T("That code didn’t match"), F($"Get a new code and type it in Laminar on {name}.")),
                 "unreachable" => (F($"Can’t reach {name}"), T("It may be off or on another network.")),

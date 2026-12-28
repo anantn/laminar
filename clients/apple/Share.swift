@@ -52,6 +52,8 @@ struct ShareStatus: Codable, Equatable {
   var state = "off", name = ""
   var viewer: String?
   var controlling = false
+  var login_possible = false
+  var login_pending: [String] = []
   var stats = ""
   var allow_pairing = true, audio = true
   var devices: [ShareDevice] = []
@@ -71,6 +73,7 @@ struct ShareStatus: Codable, Equatable {
     func v<T: Decodable>(_ k: CodingKeys, _ d: T) -> T { (try? c.decodeIfPresent(T.self, forKey: k)) ?? d }
     state = v(.state, ""); name = v(.name, ""); viewer = v(.viewer, nil)
     controlling = v(.controlling, false); stats = v(.stats, "")
+    login_possible = v(.login_possible, false); login_pending = v(.login_pending, [])
     allow_pairing = v(.allow_pairing, true); audio = v(.audio, true)
     devices = v(.devices, []); steps = v(.steps, [])
     addresses = v(.addresses, []); waiting = v(.waiting, "")
@@ -173,12 +176,24 @@ struct LoginFiles: Sendable {
   var installed: URL { folder.appendingPathComponent(helper) }
   var available: Bool { FileManager.default.isExecutableFile(atPath: program.path) }
 
-  // Only a missing folder means nobody. The private list may still be there.
+  var on: Bool {
+    var info = stat()
+    let path = folder.appendingPathComponent("Paired/\(getuid())", isDirectory: false)
+    return lstat(path.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+  }
+
   func read() -> [Device]? {
     var info = stat()
     guard lstat(folder.path, &info) == 0 else { return errno == ENOENT ? [] : nil }
-    guard info.st_mode & S_IFMT == S_IFDIR,
-          let data = try? Data(contentsOf: folder.appendingPathComponent("devices.json")),
+    guard info.st_mode & S_IFMT == S_IFDIR else { return nil }
+    let list = folder.appendingPathComponent("devices.json")
+    // Turning off the last account leaves the key but neither list.
+    if lstat(list.path, &info) != 0 {
+      guard errno == ENOENT, lstat(folder.appendingPathComponent("allowed.json").path, &info) != 0,
+            errno == ENOENT else { return nil }
+      return []
+    }
+    guard info.st_mode & S_IFMT == S_IFREG, let data = try? Data(contentsOf: list),
           let devices = try? JSONDecoder().decode([Device].self, from: data),
           Set(devices.map(\.id)).count == devices.count,
           devices.allSatisfy({ !$0.name.isEmpty }) else { return nil }
@@ -212,68 +227,97 @@ struct LoginFiles: Sendable {
   }
 
   // Only the helper asks for an administrator.
-  static func run(_ program: URL, _ arguments: [String]) -> String? {
+  static func run(_ program: URL, _ arguments: [String]) -> (code: Int32, output: String) {
     let task = Process(), output = Pipe()
     task.executableURL = program
     task.arguments = arguments
     task.standardOutput = output
-    guard (try? task.run()) != nil else { return nil }
+    guard (try? task.run()) != nil else { return (-1, "") }
     let bytes = output.fileHandleForReading.readDataToEndOfFile()
     task.waitUntilExit()
-    guard task.terminationReason == .exit, task.terminationStatus == 0 else { return nil }
-    return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard task.terminationReason == .exit else { return (-1, "") }
+    return (task.terminationStatus, String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
   }
 
-  func old() -> Bool {
-    func version(_ url: URL) -> Int { Int(Self.run(url, ["allow", "version"]) ?? "") ?? 0 }
+  func old() -> Bool? {
+    guard Self.trusted(program), Self.trusted(installed) else { return nil }
+    func version(_ url: URL) -> Int {
+      let result = Self.run(url, ["allow", "version"])
+      return result.code == 0 ? Int(result.output) ?? 0 : 0
+    }
     return version(installed) < version(program)
   }
 
-  enum Action: Sendable { case add, update, remove(UInt32), removeAll }
+  enum Action: Sendable { case set(Bool), update, remove(UInt32) }
 
   func command(_ action: Action) -> (URL, [String]) {
     switch action {
-    case .add: return (program, ["allow", "let"])
+    case .set(true): return (program, ["allow", "on"])
+    case .set(false): return (available ? program : installed, ["allow", "off"])
     case .update: return (program, ["allow", "install"])
-    case .remove, .removeAll:
-      // Another administrator may have changed the list since we drew the row.
-      let tool = available ? program : installed
-      if case .remove(let id) = action, read()?.map(\.id) != [id] {
-        return (tool, ["allow", "off", String(id)])
-      }
-      return (tool, ["allow", "remove"])
+    case .remove(let id):
+      // Even for the last device, "remove" would turn off every account.
+      return (available ? program : installed, ["allow", "drop", String(id)])
     }
   }
 }
 
 @MainActor final class LoginAccess: ObservableObject {
   @Published private(set) var devices: [LoginFiles.Device]? = []
+  @Published private(set) var on = false
   @Published private(set) var available = false
   @Published private(set) var old = false
   @Published private(set) var fileVault = false
-  @Published private(set) var busy = false
-  @Published private(set) var changed = false
+  @Published private var action: LoginFiles.Action?
+  var busy: Bool { action != nil }
+  var shown: Bool {
+    if case .set(let enabled) = action { return enabled }
+    return on
+  }
+  @Published private(set) var error = ""
   @Published var still = false
   private let files: LoginFiles?
   private var checking: Task<Void, Never>?
   private var ask = false
+  private static let changed = T("Laminar’s files on this Mac were changed, so nothing was done. Install Laminar again.")
+
+  // Missing on older installations. Keep an unanswered question across launches.
+  private static let stepKey = "offerRemoteSignIn"
+  @Published private(set) var offer: Bool? {
+    didSet { if files != nil { UserDefaults.standard.set(offer, forKey: Self.stepKey) } }
+  }
 
   init(engine: URL) {
-    let args = CommandLine.arguments
     #if !UI_TEST
-    if !args.contains(where: { $0 == "--ui" || $0.hasPrefix("--ui-") }) {
+    if !CommandLine.arguments.contains(where: { $0 == "--ui" || $0.hasPrefix("--ui-") }) {
       files = LoginFiles(engine: engine)
+      offer = UserDefaults.standard.object(forKey: Self.stepKey) as? Bool
       return
     }
     #endif
     files = nil
     available = true
-    example(letIn: args.contains("--ui-let-in"), fileVault: args.contains("--ui-filevault"))
   }
 
-  func example(letIn: Bool, fileVault: Bool) {
-    devices = letIn ? [LoginFiles.Device(id: 1, name: "Sam’s iPhone")] : [] // English
-    self.fileVault = fileVault
+  #if UI_TEST
+  func example(_ flag: String) {
+    devices = flag == "--ui-login-old" ? [LoginFiles.Device(id: 1, name: "Sam’s iPhone")] : []
+    fileVault = flag == "--ui-filevault"
+    on = flag == "--ui-login-on" || flag == "--ui-off-login"
+    if flag == "--ui-login-step" { sharingStarted(everShared: false) }
+  }
+  #endif
+
+  func sharingStarted(everShared: Bool) {
+    if !everShared && offer == nil { offer = true }
+  }
+
+  func dismiss() { offer = false }
+
+  static func failure(_ action: LoginFiles.Action, code: Int32?) -> String {
+    guard let code else { return changed }
+    guard code != 0 && code != 2, case .set(let wanted) = action else { return "" }
+    return wanted ? T("Couldn’t turn on remote sign-in. Try again.") : T("Couldn’t turn off remote sign-in. Try again.")
   }
 
   func appear() {
@@ -281,7 +325,7 @@ struct LoginFiles: Sendable {
     refresh()
     Task {
       fileVault = await Task.detached {
-        LoginFiles.run(URL(fileURLWithPath: "/usr/bin/fdesetup"), ["isactive"]) != nil
+        LoginFiles.run(URL(fileURLWithPath: "/usr/bin/fdesetup"), ["isactive"]).code == 0
       }.value
     }
   }
@@ -291,36 +335,39 @@ struct LoginFiles: Sendable {
     guard let files, !busy else { return }
     checking?.cancel()
     checking = Task {
-      let (list, here) = await Task.detached { (files.read(), files.available) }.value
+      let (list, here, enabled) = await Task.detached { (files.read(), files.available, files.on) }.value
       guard !Task.isCancelled else { return }
       devices = list
+      on = enabled
       available = here
       if ask {
         ask = false
-        still = list?.isEmpty != true
+        still = list?.isEmpty == false
       }
-      // The names never wait for the two programs.
-      guard !changed, here, list?.isEmpty == false else { old = false; return }
+      guard here, enabled else { old = false; return }
       let update = await Task.detached { files.old() }.value
-      if !Task.isCancelled { old = update }
+      guard !Task.isCancelled else { return }
+      old = update == true
+      if update == nil { error = Self.changed }
     }
   }
 
-  func run(_ action: LoginFiles.Action, askAgain: Bool = false) {
+  func run(_ action: LoginFiles.Action) {
     guard let files, !busy else { return }
     checking?.cancel()
-    busy = true
+    self.action = action
+    error = ""
+    if case .set = action { dismiss() }
     Task {
-      changed = await Task.detached {
+      let (code, enabled) = await Task.detached { () -> (Int32?, Bool) in
         let (tool, words) = files.command(action)
-        // The file can still change between this check and the run.
-        guard LoginFiles.trusted(tool) else { return true }
-        _ = LoginFiles.run(tool, words)
-        return false
+        guard LoginFiles.trusted(tool) else { return (nil, files.on) }
+        return (LoginFiles.run(tool, words).code, files.on)
       }.value
-      busy = false
-      guard !changed else { return }
-      refresh(afterUnpairing: askAgain)
+      on = enabled
+      error = Self.failure(action, code: code)
+      self.action = nil
+      refresh()
     }
   }
 }
@@ -360,7 +407,7 @@ struct LoginFiles: Sendable {
 
   init(files: ShareFiles = ShareFiles(), preview: ShareStatus? = nil, quiet: Quiet? = nil) {
     self.files = files
-    login = LoginAccess(engine: files.engine)
+    login = LoginAccess(engine: files.embedded)
     guide = PermissionGuide(app: files.engine)
     defer { guide.ask = { [weak self] in self?.ask($0) } }
     if preview?.state == "setup" { setup = preview } else { status = preview }
@@ -488,9 +535,15 @@ struct LoginFiles: Sendable {
     _ = live_share_send(client, text)
   }
 
+  var showLoginStep: Bool {
+    login.offer == true && login.available && !login.on && status?.login_possible == true && missing.isEmpty
+  }
+
   /// Share on, once macOS allows what it needs.
   func turnOn() {
     guard needed.isEmpty else { return }
+    // Starting writes the settings that everShared looks for.
+    login.sharingStarted(everShared: everShared)
     start()
     fresh = true
   }
@@ -723,6 +776,7 @@ struct SharePage: View {
   var body: some View {
     Form {
       Section { header }
+      if share.showLoginStep { loginStep }
       if let status = share.shown {
         Group {
           now(status)
@@ -733,15 +787,20 @@ struct SharePage: View {
       } else {
         off
       }
-      beforeSignIn
       if let status = share.shown {
         Section(T("This Mac")) {
           Toggle(T("Share sound"), isOn: Binding(get: { status.audio }) { share.send(["cmd": "audio", "on": $0]) })
+          if !share.showLoginStep { loginSwitch(status) }  // one question at a time
           ForEach(status.steps.filter { !$0.done && !share.missing.contains($0) }) { row($0) }
           dictation(status.dictation)
           ready(status.steps.filter(\.done))
         }.disabled(!share.sharing)
+      } else if login.on || login.shown {
+        Section(T("This Mac")) { loginSwitch(nil) }
+      } else if !login.error.isEmpty {
+        Text(login.error).foregroundStyle(Color.lostText)
       }
+      allowedWithCode
     }
     .formStyle(.grouped)
     .onAppear { login.appear() }
@@ -764,15 +823,11 @@ struct SharePage: View {
       Text(added.isEmpty ? T("This device will have to pair again to connect.")
         : T("Remove all also removes devices paired using \(device.name): \(added.formatted(.list(type: .and)))."))
     }
-    .alert(login.devices == nil ? T("Can’t read the list of allowed devices") : T("Still allowed to sign in to this Mac"),
-           isPresented: $login.still) {
-      Button(T("Remove all"), role: .destructive) { login.run(.removeAll, askAgain: true) }
-      Button(login.devices == nil ? T("Cancel") : T("Keep"), role: .cancel) {}
+    .alert(T("Still allowed to sign in to this Mac"), isPresented: $login.still) {
+      Button(T("OK")) {}
     } message: {
       if let devices = login.devices {
         Text(T("This list is separate from paired devices. The device you removed may be listed below under another name.") + "\n\n" + devices.map(\.name).joined(separator: "\n"))
-      } else {
-        Text(T("The device you removed may still be allowed to sign in to this Mac."))
       }
     }
   }
@@ -919,29 +974,55 @@ struct SharePage: View {
     }
   }
 
-  @ViewBuilder private var beforeSignIn: some View {
-    let add = share.shown != nil && login.available
-    if add || login.devices?.isEmpty != true || login.changed {
-      Section(T("Sign in to this Mac remotely")) {
-        if login.changed {
-          Text(T("Laminar’s files on this Mac were changed, so nothing was done. Install Laminar again.")).foregroundStyle(Color.lostText)
+  private var loginNote: String {
+    var note = T("Paired devices can see account names and restart this Mac; accounts with a password still need it.")
+    if login.fileVault { note += " " + T("With FileVault on, sign in at this Mac once after a restart.") }
+    return note
+  }
+
+  private var loginStep: some View {
+    Section(T("Sign in remotely?")) {
+      VStack(alignment: .leading, spacing: 10) {
+        Text(T("Connect to this Mac from your paired devices even when no one is signed in. They can see account names and restart it; accounts with a password still need it."))
+          .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 14) {
+          Button(T("Not now")) { login.dismiss() }.buttonStyle(.borderless)
+          Button(T("Turn on…")) { login.run(.set(true)) }
+        }.frame(maxWidth: .infinity, alignment: .trailing)
+      }.padding(.vertical, 4)
+    }.disabled(login.busy)
+  }
+
+  @ViewBuilder private func loginSwitch(_ status: ShareStatus?) -> some View {
+    Toggle(isOn: Binding(get: { login.shown }, set: { login.run(.set($0)) })) {
+      Text(T("Sign in remotely"))
+      if let status {
+        Text(status.login_possible ? loginNote : T("Other devices can only watch. Let them control this Mac first."))
+          .fixedSize(horizontal: false, vertical: true)
+        if login.shown, !status.login_pending.isEmpty {
+          let names = status.login_pending.formatted(.list(type: .and))
+          Text(status.login_pending.count == 1
+            ? T("Connect once from \(names) so it can sign in remotely.")
+            : T("Connect once from each of these so they can sign in remotely: \(names)."))
+            .fixedSize(horizontal: false, vertical: true)
         }
-        if add {
-          LabeledContent {
-            Button(T("Allow a device…")) { login.run(.add) }
-          } label: {
-            Text(T("Allowed devices"))
-            Text(login.fileVault
-              ? T("You need this only when no one is signed in. With FileVault on, someone must first type the password at this Mac after a restart.")
-              : T("You need this only when no one is signed in, such as after a restart. You must be at this Mac to allow a device."))
-          }
-        }
-        if login.old {
-          LabeledContent(T("An update is ready")) {
-            Button(T("Update")) { login.run(.update) }
-          }
-        }
+      } else {
+        Text(T("Sharing is off, but paired devices can still reach this Mac’s login window."))
+      }
+    }.disabled(login.busy || (!login.on && (status?.login_possible == false || !login.available)))  // off always works
+    if !login.error.isEmpty { Text(login.error).foregroundStyle(Color.lostText) }
+    if login.on && login.old {
+      LabeledContent(T("An update is ready")) {
+        Button(T("Update")) { login.run(.update) }
+      }.disabled(login.busy)
+    }
+  }
+
+  @ViewBuilder private var allowedWithCode: some View {
+    if login.devices?.isEmpty != true {
+      Section(T("Allowed with a code")) {
         if let devices = login.devices {
+          Text(T("Turning on Sign in remotely replaces this list.")).foregroundStyle(.secondary)
           ForEach(devices) { device in
             LabeledContent {
               Button(T("Remove"), role: .destructive) { login.run(.remove(device.id)) }
@@ -949,9 +1030,7 @@ struct SharePage: View {
             } label: { Text(device.name) }
           }
         } else {
-          LabeledContent(T("Can’t read the list of allowed devices")) {
-            Button(T("Remove all"), role: .destructive) { login.run(.removeAll) }
-          }
+          Text(T("Can’t read the list of allowed devices")).foregroundStyle(Color.lostText)
         }
       }.disabled(login.busy)
     }

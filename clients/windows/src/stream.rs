@@ -43,6 +43,7 @@ impl App {
         &mut self,
         viewer: &mut Viewer,
         streamed: &mut bool,
+        host: &super::Computer,
         // The GPU movie plane; None (Linux `--cpu-video`) uses the BGRA texture path.
         #[cfg(not(target_vendor = "apple"))] gpu: Option<&super::gpu::Decoder>,
         #[cfg(windows)] requested: [u32; 3],
@@ -113,6 +114,8 @@ impl App {
         }
         let mut painter =
             super::ui::Painter::new(&creator, super::ui_scale(self.canvas.window()));
+        let mut looked = 0.;
+
         let (mut animated, mut lively) = (0., false);
         #[cfg(windows)]
         let mut next_tears = 0.;
@@ -824,6 +827,7 @@ impl App {
                 self.switch = Some(result);
                 return Ok(true);
             }
+            self.login_window(host, hud.stalled(now), now, &mut looked)?;
             viewer.mic_switch(self.voice && self.parent.front);
             // An app there began or stopped listening: open or close at once.
             let listening = Self::listening(viewer, input.focused);

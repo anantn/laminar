@@ -29,7 +29,7 @@ func console() -> Int64 {
 }
 
 // Who is signed in on the screen, or -1. The administrator's question starts the
-// window outside every session, where CGSession has no answer.
+// helper outside every session, where CGSession has no answer.
 @_cdecl("login_person")
 func person() -> Int64 {
     autoreleasepool {
@@ -86,7 +86,11 @@ private func authorize(_ args: [String]) throws -> Int32 {
             repeat with arg in rest of argv
                 set cmd to cmd & " " & quoted form of (contents of arg)
             end repeat
-            do shell script cmd with prompt "Laminar needs permission to manage which devices are allowed to sign in to this Mac." with administrator privileges
+            try
+                return do shell script cmd with prompt "Laminar wants to change remote sign-in on this Mac." with administrator privileges
+            on error number -128
+                return "cancelled"
+            end try
         end run
         """, exe.path] + args
     let output = Pipe()
@@ -94,10 +98,12 @@ private func authorize(_ args: [String]) throws -> Int32 {
     try task.run()
     let bytes = output.fileHandleForReading.readDataToEndOfFile()
     task.waitUntilExit()
-    if task.terminationStatus == 0 && args == ["allow", "list"] {
+    guard task.terminationStatus == 0 else { return 1 }
+    if String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .newlines) == "cancelled" { return 2 }
+    if args == ["allow", "list"] {
         for line in String(decoding: bytes, as: UTF8.self).split(whereSeparator: { $0.isNewline }) { print(line) }
     }
-    return task.terminationStatus
+    return 0
 }
 
 @main
@@ -105,22 +111,20 @@ struct Login {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         if geteuid() != 0, args.first == "allow", args.count >= 2 {
-            let setup = args.count == 2 && ["install", "let", "list", "remove"].contains(args[1])
-            let off = args.count == 3 && args[1] == "off" && UInt32(args[2]) != nil
-            if setup || off {
+            let setup = args.count == 2 && ["install", "on", "off", "list", "remove"].contains(args[1])
+            let drop = args.count == 3 && args[1] == "drop" && UInt32(args[2]) != nil
+            if setup || drop {
                 do { exit(try authorize(args)) }
                 catch { fputs("Couldn't ask for an administrator\n", stderr); exit(1) }
             }
         }
-        let window = args == ["allow", "let"]
-        guard window || args == ["hand"] else { exit(login_run()) }
+        guard args == ["hand"] else { exit(login_run()) }
         guard geteuid() == 0 else { fputs("An administrator is needed\n", stderr); exit(1) }
         signal(SIGPIPE, SIG_IGN)
         let app = NSApplication.shared
-        app.setActivationPolicy(window ? .accessory : .prohibited)
+        app.setActivationPolicy(.prohibited)
         DispatchQueue.global(qos: .userInitiated).async {
-            let status = login_run()
-            if !window { exit(status) }
+            exit(login_run())
         }
         app.run()
     }

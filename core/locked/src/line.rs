@@ -15,6 +15,15 @@ const TAG: usize = 16;
 pub const MOST: usize = 65535;
 
 pub type Public = [u8; 32];
+/// Reject low-order points before storing an X25519 public key.
+pub fn sound(public: &Public) -> bool {
+    use snow::{params::DHChoice, resolvers::{CryptoResolver, DefaultResolver}};
+    let Some(mut dh) = DefaultResolver.resolve_dh(&DHChoice::Curve25519) else { return false };
+    let mut out = [0; 32];
+    dh.set(&[1; 32]);
+    dh.dh(public, &mut out).is_ok() && out != [0; 32]
+}
+
 /// A key pair for this and nothing else.
 #[derive(Clone)]
 pub struct Key {

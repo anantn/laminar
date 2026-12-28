@@ -9,7 +9,7 @@ crate-type = ["staticlib"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 laminar-keeper = { path = "../../windows/locked" }
-laminar-locked = { path = "../../../core/locked" }
+laminar-locked = { path = "../../../core/locked", features = ["mac-login"] }
 libc = "0.2"
 zeroize = "1"
 

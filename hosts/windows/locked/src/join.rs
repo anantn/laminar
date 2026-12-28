@@ -67,12 +67,6 @@ pub fn add(list: &mut List, joined: &Joined, owner: &str) -> Done {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn another_device(peer: IpAddr, mut ours: impl Iterator<Item = IpAddr>) -> bool {
-    let peer = peer.to_canonical();
-    !peer.is_loopback() && !ours.any(|ip| ip.to_canonical() == peer)
-}
-
 /// Waits for a device, asks for its code, and writes it down.
 /// `save` writes the entry and returns this computer's name.
 pub fn wait(key: &Key, words: &Receiver<String>, tell: impl Fn(Now), save: impl Fn(&Joined) -> Done<String>) -> Done {
@@ -84,11 +78,6 @@ pub fn wait(key: &Key, words: &Receiver<String>, tell: impl Fn(Now), save: impl 
     tell(Now::Waits);
     loop {
         let (mut stream, from) = listener.accept()?;
-        // Addresses can change while the window is open.
-        #[cfg(target_os = "macos")]
-        if !if_addrs::get_if_addrs().is_ok_and(|all| another_device(from.ip(), all.iter().map(|i| i.ip()))) {
-            continue;
-        }
         if !near(from.ip()) {
             continue;
         }
@@ -98,11 +87,6 @@ pub fn wait(key: &Key, words: &Receiver<String>, tell: impl Fn(Now), save: impl 
                 drop(listener);
                 tell(Now::In(kind));
                 return Ok(());
-            }
-            // Windows checks the list again when its window closes. On Mac
-            // never leave it looking as if nobody was let in.
-            Ok((kind, Err(_))) if cfg!(target_os = "macos") => {
-                return Err(format!("{kind} is on the list of allowed devices, but Laminar couldn’t let it know. Set it up again.").into());
             }
             Ok((_, Err(e))) => e.into(),
             Err(e) => e,
@@ -160,10 +144,9 @@ impl Page {
         (what, more, from)
     }
 
-    /// `mac`: only its login window. A PC's other locked screens can be used too.
-    pub fn show(what: &str, more: &str, from: &str, pc: &str, mac: bool) -> Done<Page> {
-        let to = if mac { "sign in to this Mac" } else { "use this PC when it’s locked" };
-        let row = if mac { format!("Sign in to {pc} remotely") } else { format!("Use {pc} when it’s locked") };
+    pub fn show(what: &str, more: &str, from: &str, pc: &str) -> Done<Page> {
+        let to = "use this PC when it’s locked";
+        let row = format!("Use {pc} when it’s locked");
         Ok(match what {
             "waits" | "again" => Page {
                 head: if more.is_empty() { "Waiting for the other device" } else { more }.into(),
@@ -199,25 +182,13 @@ mod tests {
     };
     use std::{cell::RefCell, net::TcpListener, sync::mpsc, thread};
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn this_mac_cannot_join_itself() {
-        let ours = ["192.168.1.4", "::ffff:100.64.1.2", "fe80::1"].map(|ip| ip.parse().unwrap());
-        let allowed = |ip: &str| another_device(ip.parse().unwrap(), ours.into_iter());
-        for ip in ["127.0.0.2", "::1", "::ffff:127.0.0.1", "192.168.1.4", "::ffff:192.168.1.4", "100.64.1.2", "fe80::1"] {
-            assert!(!allowed(ip), "{ip}");
-        }
-        assert!(allowed("192.168.1.5"));
-        assert!(allowed("::ffff:100.64.1.3"));
-    }
-
     #[test]
     fn the_window_never_shows_the_devices_own_words() {
         let from = "127.0.0.1".parse().unwrap();
         let line = Now::Asks("An iPhone", from).line("This PC");
         assert_eq!(line, "asks\tAn iPhone\t127.0.0.1 · This PC");
         let (what, more, source) = Page::read(&line);
-        let page = Page::show(what, more, source, "Desk", false).unwrap();
+        let page = Page::show(what, more, source, "Desk").unwrap();
         assert_eq!(page.head, "An iPhone wants to use this PC when it’s locked");
         assert_eq!((page.digits, page.no, page.yes), (true, "Decline", "Allow"));
         assert_eq!(Now::Again(DECLINED).line("This PC"), "waits");

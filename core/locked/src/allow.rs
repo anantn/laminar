@@ -285,6 +285,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_device_allowed_by_code_cannot_take_the_mac_shortcut() {
+        use crate::{hand::{Do, Hand, PERSON}, view::View};
+        let (pc, key) = (Key::new(), Key::new());
+        let (joined, _) = join("0482", "0482", &key, &Chip::new(1)).unwrap();
+        let mut list = List::default();
+        list.add(&joined, "S-1").unwrap();
+        let (mut view, first) = View::login(&key, &pc.public, 0).unwrap();
+        let mut hand = Hand::new(pc, list.here(Some("S-1")));
+        #[cfg(all(target_os = "macos", feature = "mac-login"))]
+        hand.allow_login(list.here(None), vec![crate::hand::LoginDevice { id: 7, key: key.public }]);
+        hand.opened(1, 0);
+        let out = hand.came(1, &first, 0);
+        let [Do::Send(1, answer)] = &out[..] else { panic!() };
+        let (here, _) = view.hear(answer, 0).unwrap();
+        assert!(hand.came(1, &here.unwrap(), 0).is_empty());
+        assert_eq!(hand.tick(PERSON), [Do::Close { conn: 1, blame: false }]);
+    }
+
+    #[test]
+    fn every_entry_needs_a_person_who_can_sign() {
+        let mut file = serde_json::to_value(list()).unwrap();
+        file["devices"][0]["person"]["public"] = serde_json::json!([]);
+        assert!(List::read(&serde_json::to_vec(&file).unwrap()).is_err());
+        file["devices"][0].as_object_mut().unwrap().remove("person");
+        assert!(List::read(&serde_json::to_vec(&file).unwrap()).is_err());
+    }
+
+    #[test]
     fn the_list_is_kept_and_a_spoiled_one_lets_nobody_in() {
         let mut list = list();
         assert_eq!(List::read(&list.write()), Ok(list.clone()));
@@ -320,5 +348,48 @@ pub(crate) mod tests {
         for (like, is) in [("Sam's Duo", "Sam's Duo"), ("Zoë’s Mac", "Zoë’s Mac"), ("a\u{202E}b\u{200B}c\u{2066}", "abc"), ("\u{200B}\u{3164} ", "A device"), ("书房", "书房")] {
             assert_eq!(shown(like), is);
         }
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "mac-login"))]
+pub mod login {
+    use super::*;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct File {
+        devices: Vec<Device>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Device {
+        name: String,
+        key: String,
+    }
+
+    pub fn read(bytes: &[u8]) -> Result<Vec<(Public, String)>> {
+        let file: File = serde_json::from_slice(bytes).map_err(|_| Bad)?;
+        sure(file.devices.len() <= 16)?;
+        file.devices.into_iter().map(|d| {
+            sure(named(&d.name) && shown(&d.name) == d.name)?;
+            let key = decode(&d.key)?;
+            sure(crate::line::sound(&key))?;
+            Ok((key, d.name))
+        }).collect()
+    }
+
+    pub fn encode(key: &Public) -> String {
+        let mut buf = [0; 44];
+        let mut encoder = rsa::pkcs8::der::pem::Base64Encoder::new(&mut buf).unwrap();
+        encoder.encode(key).unwrap();
+        encoder.finish().unwrap().into()
+    }
+
+    fn decode(text: &str) -> Result<Public> {
+        let mut key = [0; 32];
+        let mut decoder = rsa::pkcs8::der::pem::Base64Decoder::new(text.as_bytes()).map_err(|_| Bad)?;
+        decoder.decode(&mut key).map_err(|_| Bad)?;
+        sure(decoder.is_finished() && encode(&key) == text)?;
+        Ok(key)
     }
 }

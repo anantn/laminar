@@ -199,7 +199,7 @@ pub(super) extern "C" fn live_pairing(l: &mut Live, prompt: gate::Prompt, automa
 pub(super) extern "C" fn live_new_pairing(l: &Live) -> bool {
     // Or a device paired during the last session, added to these Settings
     // by this open: the host saves them now as after any pairing.
-    l.link.as_ref().is_some_and(|link| link.pairing) || l.adopted
+    l.link.as_ref().is_some_and(|link| link.pairing || link.login_changed) || l.adopted
 }
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", windows))]
 fn set_clipboard(l: &mut Live, clip: Option<clip::Clip>) -> i32 {

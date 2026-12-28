@@ -4,9 +4,9 @@
 mod door;
 mod files;
 mod hand;
-mod window;
+mod paired;
 
-use laminar_keeper::join::Done;
+type Done<T = ()> = Result<T, Box<dyn std::error::Error>>;
 use std::ffi::{CString, c_char, c_void};
 
 unsafe extern "C" {
@@ -15,14 +15,6 @@ unsafe extern "C" {
     fn login_person() -> i64;
     fn login_session() -> u32;
     fn login_version(app: *const c_char, verify: bool) -> i32;
-    fn login_page(
-        head: *const c_char,
-        note: *const c_char,
-        from: *const c_char,
-        no: *const c_char,
-        yes: *const c_char,
-        digits: bool,
-    );
     fn login_watch(on: bool);
     fn login_screen(picture: *mut c_void) -> u64;
     fn login_input(
@@ -50,16 +42,17 @@ fn run(args: &[&str]) -> Done {
         ["allow", "version"] => println!("{}", files::VERSION),
         _ if unsafe { libc::geteuid() } != 0 => return Err("An administrator is needed".into()),
         ["hand"] => hand::run()?,
-        ["allow", "install"] => files::install(false)?,
-        ["allow", "let"] => window::open()?,
+        ["allow", "install"] => files::install(None)?,
+        ["allow", "on"] => files::install(Some(files::person()?))?,
+        ["allow", "off"] => files::off(files::person()?)?,
         ["allow", "list"] => {
             for d in files::list()?.devices() {
                 println!("{}\t{}", d.id, d.name);
             }
         }
-        ["allow", "off", id] => files::off(id.parse()?)?,
+        ["allow", "drop", id] => files::drop_device(id.parse()?)?,
         ["allow", "remove"] => files::remove()?,
-        _ => return Err("laminar-login hand | allow install | let | list | off ID | remove | version".into()),
+        _ => return Err("laminar-login hand | allow install | on | off | list | drop ID | remove | version".into()),
     }
     Ok(())
 }
@@ -70,9 +63,6 @@ pub extern "C" fn login_run() -> i32 {
     if let Err(e) = run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
         note(&e.to_string());
         eprintln!("{e}");
-        if args == ["allow", "let"] {
-            window::error(e.to_string());
-        }
         return 1;
     }
     0

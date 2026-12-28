@@ -117,6 +117,9 @@ final class Session {
     return String(cString: bytes)
   }
   var path: String { String(cString: live_path(handle)) }
+  #if VIEWER && !os(tvOS)
+  static let savedPairing = Notification.Name("Laminar.savedPairing")
+  #endif
   func connect(_ address: String, code: String, stun: String, rendezvous: String = "") -> Bool {
     // A typed code pairs anew, even where a pairing is saved (the computer
     // forgot this device): the saved one stays until the new one succeeds.
@@ -130,7 +133,14 @@ final class Session {
     #if FIXTURE
       if argument("--trial-pipe") != nil { return true }
     #endif
-    if live_new_pairing(handle) { saveCredentials(update: existing) }
+    if live_new_pairing(handle) {
+      // Paired before: only its key for the login window is new.
+      saveCredentials(update: existing, required: !existing || !code.isEmpty)
+      #if VIEWER && !os(tvOS)
+      // The computer's page can stay open behind another window.
+      NotificationCenter.default.post(name: Self.savedPairing, object: nil)
+      #endif
+    }
     return true
   }
   private var credentials: Data {
@@ -145,7 +155,8 @@ final class Session {
     settings = before
     return false
   }
-  func saveCredentials(update: Bool) {
+  /// Without `required` a refusal costs nothing: the next connect tries again.
+  func saveCredentials(update: Bool, required: Bool = true) {
     let data = credentials
     let rc: OSStatus
     if update {
@@ -156,7 +167,10 @@ final class Session {
       item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
       rc = SecItemAdd(item as CFDictionary, nil)
     }
-    guard rc == 0 else { fatalError("Keychain save failed (\(rc))") }
+    guard rc == 0 else {
+      if required { fatalError("Keychain save failed (\(rc))") }
+      return NSLog("The key for signing in remotely wasn't saved (%d)", rc)
+    }
   }
 }
 

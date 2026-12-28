@@ -4,8 +4,8 @@
 //! A connection goes through three steps. A stranger has a few seconds to show
 //! the first message of a device on the list. Then it has as long again to prove
 //! that it is that device and no repetition ([Ask::Here]). Then its person has a
-//! minute to agree ([Ask::Agreed]). Only then does it take the one place, see
-//! anything, or do anything.
+//! minute to agree ([Ask::Agreed]). Only the Mac login window can admit a
+//! paired device at the second step.
 use crate::{
     line::{self, Key, Line, Mark, Public},
     person::{self, Person},
@@ -31,12 +31,43 @@ pub const AWAY: u64 = 5 * 60_000;
 pub const RECORD: usize = UP + 16;
 
 /// A device that may use this session's protected desktop.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Device {
     /// Its number on the list, for the event log.
     pub id: u32,
     pub key: Public,
     pub person: Person,
+}
+
+/// Only the login window can use an ordinary pairing.
+#[cfg(all(target_os = "macos", feature = "mac-login"))]
+#[derive(Clone, PartialEq)]
+pub struct LoginDevice {
+    pub id: u32,
+    pub key: Public,
+}
+
+#[derive(Clone, PartialEq)]
+enum Entry {
+    Signed(Device),
+    #[cfg(all(target_os = "macos", feature = "mac-login"))]
+    Login(LoginDevice),
+}
+impl Entry {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Signed(d) => d.id,
+            #[cfg(all(target_os = "macos", feature = "mac-login"))]
+            Self::Login(d) => d.id,
+        }
+    }
+    fn key(&self) -> Public {
+        match self {
+            Self::Signed(d) => d.key,
+            #[cfg(all(target_os = "macos", feature = "mac-login"))]
+            Self::Login(d) => d.key,
+        }
+    }
 }
 
 pub type Conn = u32;
@@ -64,14 +95,14 @@ enum Step {
 }
 struct One {
     step: Step,
-    device: Option<Device>,
+    device: Option<Entry>,
     /// When the step has to be over. The last one goes on with every word.
     until: u64,
 }
 
 pub struct Hand {
     key: Key,
-    devices: Vec<Device>,
+    devices: Vec<Entry>,
     open: BTreeMap<Conn, One>,
     stage: Stage,
     there: Option<(Kind, u64)>,
@@ -81,13 +112,14 @@ pub struct Hand {
 }
 impl Hand {
     pub fn new(key: Key, devices: Vec<Device>) -> Hand {
+        let devices = devices.into_iter().map(Entry::Signed).collect();
         Hand { key, devices, open: BTreeMap::new(), stage: Stage::default(), there: None, size: (1, 1), idle: 0 }
     }
     fn seat(&self) -> Option<(Conn, u32)> {
         self.open
             .iter()
             .find(|(_, one)| matches!(one.step, Step::Seated(_)))
-            .and_then(|(conn, one)| Some((*conn, one.device.as_ref()?.id)))
+            .and_then(|(conn, one)| Some((*conn, one.device.as_ref()?.id())))
     }
 
     pub fn opened(&mut self, conn: Conn, now: u64) -> Vec<Do> {
@@ -105,7 +137,7 @@ impl Hand {
     fn close(&mut self, conn: Conn, blame: bool) -> Vec<Do> {
         let mut out = vec![Do::Close { conn, blame }];
         if let Some(One { step: Step::Seated(_), device: Some(device), .. }) = self.open.remove(&conn) {
-            out.push(Do::Left(device.id));
+            out.push(Do::Left(device.id()));
         }
         out
     }
@@ -125,9 +157,19 @@ impl Hand {
     }
     /// The list has changed. Whoever isn't on it any more is gone at once.
     pub fn allow(&mut self, devices: Vec<Device>) -> Vec<Do> {
-        let stays = |one: &One| {
-            one.device.as_ref().is_none_or(|d| devices.iter().any(|n| (n.id, n.key, &n.person) == (d.id, d.key, &d.person)))
-        };
+        self.replace(devices.into_iter().map(Entry::Signed).collect())
+    }
+    #[cfg(all(target_os = "macos", feature = "mac-login"))]
+    pub fn allow_login(&mut self, signed: Vec<Device>, paired: Vec<LoginDevice>) -> Vec<Do> {
+        // If a key appears twice, always ask for the signature.
+        let mut devices: Vec<_> = paired.into_iter()
+            .filter(|p| !signed.iter().any(|d| d.key == p.key))
+            .map(Entry::Login).collect();
+        devices.extend(signed.into_iter().map(Entry::Signed));
+        self.replace(devices)
+    }
+    fn replace(&mut self, devices: Vec<Entry>) -> Vec<Do> {
+        let stays = |one: &One| one.device.as_ref().is_none_or(|d| devices.contains(d));
         let gone: Vec<_> = self.open.iter().filter(|(_, one)| !stays(one)).map(|(conn, _)| *conn).collect();
         self.devices = devices;
         gone.into_iter().flat_map(|conn| self.close(conn, false)).collect()
@@ -145,7 +187,7 @@ impl Hand {
         }
         match one.step {
             Step::Stranger => {
-                let keys: Vec<_> = self.devices.iter().map(|d| d.key).collect();
+                let keys: Vec<_> = self.devices.iter().map(Entry::key).collect();
                 let Ok((i, back, line, mark)) = line::answer(record, &self.key, &keys) else { return blame };
                 let device = Some(self.devices[i].clone());
                 self.open.insert(conn, One { step: Step::Known(line, mark), device, until: now + SOON });
@@ -153,12 +195,16 @@ impl Hand {
             }
             Step::Known(mut line, mark) => {
                 let Ok(Ask::Here) = hear(&mut line, record) else { return blame };
+                #[cfg(all(target_os = "macos", feature = "mac-login"))]
+                if let Some(device @ Entry::Login(_)) = one.device {
+                    return self.admit(conn, device, line, now);
+                }
                 // It is that device, so an older try of its own is over.
-                let id = one.device.as_ref().map(|d| d.id);
+                let id = one.device.as_ref().map(Entry::id);
                 let older: Vec<_> = self
                     .open
                     .iter()
-                    .filter(|(_, o)| matches!(o.step, Step::Asking(..)) && o.device.as_ref().map(|d| d.id) == id)
+                    .filter(|(_, o)| matches!(o.step, Step::Asking(..)) && o.device.as_ref().map(Entry::id) == id)
                     .map(|(conn, _)| *conn)
                     .collect();
                 self.open.insert(conn, One { step: Step::Asking(line, mark), device: one.device, until: now + PERSON });
@@ -166,34 +212,15 @@ impl Hand {
             }
             Step::Asking(mut line, mark) => {
                 let Ok(Ask::Agreed(signature)) = hear(&mut line, record) else { return blame };
-                let Some(device) = one.device else { return blame };
+                let Some(Entry::Signed(device)) = one.device else { return blame };
                 if device.person.agreed(&person::connecting(&mark), &signature).is_err() {
                     return blame;
                 }
-                let mut out = vec![];
-                match self.seat() {
-                    // Its own old connection, which may not know yet that it is dead.
-                    Some((old, id)) if id == device.id => out = self.close(old, false),
-                    Some(_) => {
-                        let sealed = Tell::Busy.write().and_then(|said| line.seal(&said));
-                        out.extend(sealed.map(|sealed| Do::Send(conn, sealed)));
-                        out.push(Do::Close { conn, blame: false });
-                        return out;
-                    }
-                    None => {}
-                }
-                out.push(Do::Seated(device.id));
-                self.open.insert(conn, One { step: Step::Seated(line), device: Some(device), until: now + SILENT });
-                self.idle = now;
-                out.extend(self.tell(&Tell::Ready));
-                // Whatever is there begins anew for this one, at the next look.
-                self.there = None;
-                self.stage.look(None, true);
-                out
+                self.admit(conn, Entry::Signed(device), line, now)
             }
             Step::Seated(mut line) => {
                 let heard = hear(&mut line, record);
-                let id = one.device.as_ref().map(|d| d.id);
+                let id = one.device.as_ref().map(Entry::id);
                 let ask = match heard {
                     Ok(Ask::Here | Ask::Agreed(_)) | Err(_) => {
                         let mut out = blame;
@@ -216,6 +243,29 @@ impl Hand {
                 }
             }
         }
+    }
+
+    fn admit(&mut self, conn: Conn, device: Entry, mut line: Line, now: u64) -> Vec<Do> {
+        let mut out = vec![];
+        match self.seat() {
+            // Its own old connection, which may not know yet that it is dead.
+            Some((old, id)) if id == device.id() => out = self.close(old, false),
+            Some(_) => {
+                let sealed = Tell::Busy.write().and_then(|said| line.seal(&said));
+                out.extend(sealed.map(|sealed| Do::Send(conn, sealed)));
+                out.push(Do::Close { conn, blame: false });
+                return out;
+            }
+            None => {}
+        }
+        out.push(Do::Seated(device.id()));
+        self.open.insert(conn, One { step: Step::Seated(line), device: Some(device), until: now + SILENT });
+        self.idle = now;
+        out.extend(self.tell(&Tell::Ready));
+        // Whatever is there begins anew for this one, at the next look.
+        self.there = None;
+        self.stage.look(None, true);
+        out
     }
 
     /// What Windows shows now, looked at again: at every switch, and before

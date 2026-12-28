@@ -68,6 +68,7 @@ struct BesideWindow: Codable, Hashable {
 
   private struct Row: Equatable {
     let active, waking, busy, forgotten, mustPair, away: Bool
+    let loginWarning: String
     let state: LinkState
     let status: String
     let ms: Int?
@@ -78,6 +79,7 @@ struct BesideWindow: Codable, Hashable {
       forgotten = link.forgotten
       mustPair = link.mustPair
       away = link.away
+      loginWarning = link.loginWarning
       state = link.linkState
       status = link.status
       ms = state == .streaming && link.stats.rtt > 0 ? Int(link.stats.rtt.rounded()) : nil

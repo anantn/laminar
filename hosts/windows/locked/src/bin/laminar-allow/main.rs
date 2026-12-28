@@ -180,7 +180,7 @@ mod setup {
                     if what == "in" {
                         break Ok(());
                     }
-                    let page = match Page::show(what, more, from, &pc, false) {
+                    let page = match Page::show(what, more, from, &pc) {
                         Ok(page) => page,
                         Err(e) => break Err(e),
                     };
@@ -213,7 +213,7 @@ mod setup {
         // Also when somebody pressed Cancel at that moment: nobody gets in unseen.
         if ids().iter().any(|id| !before.contains(id)) {
             while did.try_recv().is_ok() {}
-            window.show(Page::show("in", &kind, "", &pc, false)?);
+            window.show(Page::show("in", &kind, "", &pc)?);
             let _ = did.recv();
             return Ok(());
         }

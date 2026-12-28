@@ -75,10 +75,9 @@ impl std::fmt::Debug for Text {
 /// The viewer to the hand.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Ask {
-    /// It is really this device, and it asks its person now. Always first: the
-    /// handshake alone could be an old one that somebody repeats.
+    /// Always first. The handshake alone could be an old one repeated.
     Here,
-    /// The person agreed to this connection. Always second, and only once.
+    /// For every device allowed by code, the signature must come second.
     Agreed(Vec<u8>),
     /// Nothing new, but still there: every [crate::hand::ALIVE] while nothing
     /// else is said.
@@ -120,7 +119,7 @@ pub enum Why {
 /// The hand to the viewer.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Tell {
-    /// The signature is right: this device has the place now.
+    /// This device has the place now.
     Ready,
     /// Another allowed device has it.
     Busy,

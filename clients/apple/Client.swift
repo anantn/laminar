@@ -644,6 +644,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   let lockedScreens = LockedLink()
   /// The host is gone, but the sign-in screen answers.
   @Published var signedOut = false
+  @Published var loginWarning = ""
   private func leaveLocked(unless computer: Computer?) {
     guard Thread.isMainThread else { return DispatchQueue.main.async { self.leaveLocked(unless: self.selected) } }
     MainActor.assumeIsolated { lockedScreens.leave(unless: computer) }
@@ -700,12 +701,20 @@ final class Link: ObservableObject, @unchecked Sendable {
     #if UI_TEST
     if signedOut { return }  // The sheet already has its answer.
     #endif
+    if signedOut && lost { return }  // Seen while reconnecting.
     signedOut = false
+    loginWarning = ""
     guard !active || lost, !takenOver, endedWhy == 0, !busyElsewhere, !mustPair, !forgotten,
-      let computer = selected, let access = LockedAccess.of(computer) else { return }
+      let computer = selected, computer.canSignIn else { return }
     var pause = 3.0
     while !Task.isCancelled {
-      if await access.answers(computer.bares(answered)) {
+      let route = LockedAccess.route(computer)
+      guard route != .off else { return }
+      if route == .changed {
+        if selected?.id == computer.id { loginWarning = computer.loginChanged }
+        return
+      }
+      if await LockedAccess.answers(computer, route: route, hosts: computer.bares(answered)) {
         if !Task.isCancelled, selected?.id == computer.id, selected?.pinID == computer.pinID, !active || lost { signedOut = true }
         return
       }
@@ -1090,6 +1099,9 @@ final class Link: ObservableObject, @unchecked Sendable {
     #endif
   }
   var lostText: String {
+    #if !os(tvOS)
+    if !loginWarning.isEmpty { return loginWarning }
+    #endif
     if away { return selected?.mac == true ? T("Sign in from here to continue.") : T("No one is signed in. Sign in from here to continue.") }
     let s = Int(REDIAL_FOR_MS) / 1000
     if s == 60 { return T("Couldn’t reconnect to \(hostName) within a minute.") }
@@ -1223,8 +1235,35 @@ final class Link: ObservableObject, @unchecked Sendable {
       lost = true
       return
     }
+    #if !os(tvOS)
+    if loginSeen == reconnecting {
+      loginSeen = nil
+      (signedOut, lost) = (true, true)
+      return
+    }
+    seekLogin()
+    #endif
     connect()
   }
+  #if !os(tvOS)
+  /// The try to reconnect during which its login window answered: nobody is signed in
+  /// there any more, so dialing on for a minute is no use.
+  private var loginSeen: Date?
+  private var seeking = false
+  /// Beside the dial, which mustn't wait for it. Only a Mac: a PC's door answers all the time,
+  /// so it says nothing about a connection that broke off for a moment.
+  @MainActor private func seekLogin() {
+    guard active, !afterMacSignIn, !seeking, let computer = selected, computer.mac == true, let since = reconnecting else { return }
+    let route = LockedAccess.route(computer)
+    guard route == .paired || route == .code else { return }
+    seeking = true
+    Task {
+      let up = await LockedAccess.answers(computer, route: route, hosts: computer.bares(answered))
+      seeking = false
+      if up && reconnecting == since && selected?.id == computer.id && selected?.pinID == computer.pinID { loginSeen = since }
+    }
+  }
+  #endif
   var desired = false
   /// Since when the computer is being woken: nothing answered a person's connect, and
   /// it was sent the packet that does it. It is dialed on for a minute.
@@ -1246,6 +1285,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     afterMacSignIn = false
     #if !os(tvOS)
     signedOut = false
+    loginWarning = ""
     #endif
     others = computers.saved.filter { $0.id != computer.id && $0.paired && $0.rendezvous.isEmpty }
     saveComputer = { computers.save($0) }
@@ -1655,6 +1695,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         self.afterMacSignIn = false
         #if !os(tvOS)
         self.signedOut = false
+        self.loginWarning = ""
         if mac { self.lockedScreens.stop() }
         #endif
         #if os(iOS) || os(tvOS)
@@ -2176,6 +2217,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     afterMacSignIn = false
     #if !os(tvOS)
     signedOut = false
+    loginWarning = ""
     #endif
     busyElsewhere = false
     mustPair = false

@@ -402,9 +402,15 @@ impl Live {
         self.identity = None;
         // A redial must not open it again. The host sees to that as well.
         self.start_in.clear();
-        // The active pin also selects the Windows display GUID.
-        settings.store(&self.link.as_ref().unwrap().saved)?;
-        if first && self.host {
+        self.store_open(settings)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn store_open(&mut self, settings: &mut Settings) -> Result<()> {
+        let link = self.link.as_ref().unwrap();
+        settings.store(&link.saved)?;
+        // A login key changes the saved bytes without adding a device.
+        if link.pairing && self.host {
             self.fresh.push(serde_json::from_slice::<pair::Vault>(settings.credentials()?)?.viewer_id());
         }
         // These Settings now hold it, and live_new_pairing has the host
@@ -2070,6 +2076,8 @@ impl Live {
             // A host that takes no input opens nothing either.
             if self.adapter.inject.is_some() && !self.gate.alone {
                 hello.launchers = self.launch.offer();
+                #[cfg(target_os = "macos")]
+                { hello.login = crate::login::offer(); }
             }
             hello.width = self.w;
             hello.height = self.h;

@@ -44,7 +44,12 @@ pub struct Contact {
     #[serde(default, skip_serializing_if = "crate::is_zero")]
     id: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    name: String,
+    pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) login_key: String,
+    #[cfg(not(target_family = "wasm"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) login: Option<crate::locked::ViewerLogin>,
     // Host-only wire bytes/s. Missing on legacy contacts and viewer vaults.
     #[serde(default, skip_serializing_if = "Rates::empty")]
     pub rates: Rates,
@@ -103,7 +108,7 @@ pub fn unix_time() -> u64 {
 const MAX_VIEWERS: usize = 16;
 /// The room for the pairings in Settings, in bytes. Hosts up to 0.13 don't
 /// start with a longer list, so a larger one needs another way to keep it.
-const MOST: usize = 8192;
+pub(crate) const MOST: usize = 8192;
 /// The viewers this process has removed, in order. A host that waits has a list
 /// of its own and takes them off that.
 pub(crate) static GONE: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
@@ -157,7 +162,15 @@ impl Vault {
             let all = std::iter::once(&mut self.current).chain(&mut self.others);
             // Each contact's own oldest is its last.
             let rates = all.map(|c| &mut c.rates.0).filter(|r| !r.is_empty());
-            rates.min_by_key(|r| r.last().map(|r| r.1)).context(FULL)?.pop();
+            if let Some(old) = rates.min_by_key(|r| r.last().map(|r| r.1)) {
+                old.pop();
+                continue;
+            }
+            // Keep every credential inside older apps' fixed-size storage.
+            ensure!(self.contacts().any(|c| !c.login_key.is_empty()), FULL);
+            let longest = std::iter::once(&mut self.current).chain(&mut self.others)
+                .max_by_key(|c| c.name.len()).context(FULL)?;
+            longest.name.pop().context(FULL)?;
         }
     }
     pub fn rates(&mut self, pin: &str) -> Option<&mut Rates> {
@@ -179,7 +192,7 @@ impl Vault {
     pub fn has(&self, id: u64) -> bool {
         self.contacts().any(|c| c.id == id)
     }
-    fn contacts(&self) -> impl Iterator<Item = &Contact> {
+    pub(crate) fn contacts(&self) -> impl Iterator<Item = &Contact> {
         std::iter::once(&self.current).filter(|c| !c.pin.is_empty()).chain(&self.others)
     }
     /// `saved` with the viewers `ids` from `pending` added, unless already
@@ -292,6 +305,11 @@ pub(crate) fn viewer_name(name: &str) -> String {
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Hello {
+    // Read the optional fields separately. A bad offer cannot spoil a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_key: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "crate::is_zero")]
     pub viewer_id: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -502,6 +520,7 @@ pub struct Pair {
     pub strict: bool,
     pub saved: Vec<u8>,
     pub pairing: bool,
+    pub login_changed: bool,
     pub local_session: u64,
     /// On a host: which paired viewer this session is with.
     pub viewer: u64,
@@ -1107,6 +1126,7 @@ pub fn pair_busy(
         name: viewer_name(&offer.computer),
         rates: Rates::default(),
         by: 0,
+        ..Default::default()
     })?;
     let stored = vault.bytes()?;
     ensure!(Instant::now() < expires, "pairing expired");
@@ -1170,6 +1190,13 @@ impl Pair {
         // A bare SPAKE A is the original viewer. The clear selector is
         // routing only. Never try another password after a failed exchange.
         let previous = vault.current.id;
+        let login = if host {
+            None
+        } else {
+            let mine = vault.current.login.clone().unwrap_or_default();
+            hello.login_key = Some(mine.public()?.into());
+            Some(mine)
+        };
         let mut legacy = false;
         let mut prefix = Vec::new();
         // This device shows a code, for someone to type on the host.
@@ -1386,6 +1413,7 @@ impl Pair {
                     name: viewer_name(&remote.computer),
                     rates: Rates::default(),
                     by: 0,
+                    ..Default::default()
                 })?;
                 // On a direct path the typed code is the approval. Only a
                 // rendezvous route asks the host to confirm the words.
@@ -1409,6 +1437,25 @@ impl Pair {
                 }
             }
         }
+        // Only the authenticated contact may change its own login credentials.
+        let login_changed = if let Some(mut mine) = login {
+            if remote.mac && !remote.windows {
+                mine.pin(remote.login.as_ref());
+                let changed = vault.current.login.as_ref() != Some(&mine);
+                vault.current.login = Some(mine);
+                changed
+            } else {
+                false
+            }
+        } else if hello.mac && hello.login.is_some()
+            && let Some(key) = remote.login_key.as_ref().and_then(|v| v.as_str())
+            && crate::locked::public(key).is_some() && key != vault.current.login_key
+        {
+            vault.current.login_key = key.into();
+            true
+        } else {
+            false
+        };
         if !host && !remote.wake.is_empty() {
             vault.wake = crate::wake::accept(&remote.wake);
         }
@@ -1425,6 +1472,7 @@ impl Pair {
                 peer,
                 saved,
                 pairing,
+                login_changed,
                 local_session: hello.session,
                 viewer,
             },
@@ -1511,7 +1559,119 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn login_fields_are_optional_in_both_directions() -> Result<()> {
+        #[derive(Deserialize)]
+        struct Before {
+            revision: u8,
+            #[serde(flatten)]
+            caps: Caps,
+        }
+        let old = serde_json::to_value(Hello { revision: Hello::REVISION, ..Default::default() })?;
+        assert!(old.get("login_key").is_none() && old.get("login").is_none());
+        let hello: Hello = serde_json::from_value(old.clone())?;
+        assert!(hello.login.is_none() && hello.login_key.is_none());
+        let mut odd = old;
+        odd["login"] = serde_json::json!({"key":true,"port":"bad"});
+        odd["login_key"] = serde_json::json!([1,2]);
+        let hello: Hello = serde_json::from_value(odd)?;
+        assert!(hello.login.as_ref().and_then(crate::locked::Mac::checked).is_none());
+        assert!(hello.login_key.as_ref().unwrap().as_str().is_none());
+        let before: Before = serde_json::from_slice(&serde_json::to_vec(&hello)?)?;
+        assert_eq!(before.revision, Hello::REVISION);
+        assert_eq!(before.caps, Caps::default());
+        Ok(())
+    }
+
+    #[test]
+    fn a_mac_key_change_stays_refused_until_a_new_pairing() -> Result<()> {
+        use base64ct::{Base64, Encoding};
+        use crate::locked::live_locked_mac;
+        use laminar_locked::line::Key;
+        use serde_json::{Value, json};
+        let first = Base64::encode_string(&Key::new().public);
+        let other = Base64::encode_string(&Key::new().public);
+        let mac = |key: &str| Hello {
+            mac: true, login: Some(json!({"key": key, "port":8795})), ..Default::default()
+        };
+        let get = |saved: &[u8], want| {
+            let mut out = [0i8; 1024];
+            let rc = unsafe { live_locked_mac(saved.as_ptr(), saved.len(), out.as_mut_ptr(), out.len()) };
+            assert_eq!(rc, want);
+            let text = unsafe { std::ffi::CStr::from_ptr(out.as_ptr()) }.to_str().unwrap();
+            if want == 1 {
+                serde_json::from_str::<Value>(text).unwrap()
+            } else {
+                assert!(text.is_empty());
+                Value::Null
+            }
+        };
+        let (a, b) = attempt(&[], &[], "12345678");
+        let (a, b) = (a?, b?);
+        get(&b, 0);
+        assert!(serde_json::from_slice::<Value>(&a)?.get("login_key").is_none());
+        let (a, b) = attempt_with(&a, &b, "", mac(&first));
+        let (a, b) = (a?, b?);
+        let kept = get(&b, 1);
+        let key = Base64::decode_vec(kept["login_key"].as_str().unwrap()).unwrap();
+        let host: Value = serde_json::from_slice(&a)?;
+        assert_eq!(host["login_key"], Base64::encode_string(&key[..32]));
+        assert_eq!(kept["pc"]["port"], 8795);
+        #[derive(Deserialize)]
+        struct Before { pin: String, secret: Vec<u8> }
+        for bytes in [&a, &b] {
+            let old: Before = serde_json::from_slice(bytes)?;
+            assert!(!old.pin.is_empty() && old.secret.len() == 32);
+        }
+        let (a, b) = attempt_with(&a, &b, "", mac(&other));
+        let (a, b) = (a?, b?);
+        get(&b, -1);
+        assert_eq!(serde_json::from_slice::<Value>(&b)?["login"]["mac"]["key"], first);
+        let (a, b) = attempt_with(&a, &b, "", mac(&first));
+        let (a, b) = (a?, b?);
+        get(&b, -1);
+        let (_, b) = attempt(&a, &b, "");
+        get(&b?, -1);
+        let (a, b) = attempt_with(&[], &[], "12345678", mac(&other));
+        a?;
+        let again = get(&b?, 1);
+        assert_ne!(kept["login_key"], again["login_key"]);
+        assert_ne!(kept["pc"]["key"], again["pc"]["key"]);
+        Ok(())
+    }
+
     fn attempt(host: &[u8], client: &[u8], code: &str) -> (Result<Vec<u8>>, Result<Vec<u8>>) {
+        attempt_with(host, client, code, Hello::default())
+    }
+    fn attempt_with(host: &[u8], client: &[u8], code: &str, hello: Hello) -> (Result<Vec<u8>>, Result<Vec<u8>>) {
+        let (a, b) = links(host, client, code, hello);
+        (a.map(|l| l.saved), b.map(|l| l.saved))
+    }
+
+    #[test]
+    fn exchanging_login_keys_only_saves_the_existing_pairing() -> Result<()> {
+        use crate::{Live, live_new_pairing, live_paired_now};
+        use base64ct::{Base64, Encoding};
+        let (host, viewer) = attempt(&[], &[], "12345678");
+        let key = Base64::encode_string(&laminar_locked::line::Key::new().public);
+        let offer = serde_json::json!({"key": key, "port": 8795});
+        let (a, b) = links(&host?, &viewer?, "", Hello { mac: true, login: Some(offer), ..Default::default() });
+        for (host, link) in [(true, a?), (false, b?)] {
+            assert!(link.login_changed && !link.pairing);
+            let id = std::ffi::CString::new(format!("{:016x}", link.viewer))?;
+            let mut live = Live::new(host);
+            live.link = Some(link);
+            let mut settings = crate::tests::settings(320, 240);
+            live.store_open(&mut settings)?;
+            assert_eq!(settings.credentials()?, live.link.as_ref().unwrap().saved);
+            assert!(live_new_pairing(&live));
+            assert!(!unsafe { live_paired_now(&live, id.as_ptr()) });
+            assert!(live.gate.asks.desk.news().is_empty());
+        }
+        Ok(())
+    }
+
+    fn links(host: &[u8], client: &[u8], code: &str, hello: Hello) -> (Result<Pair>, Result<Pair>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         thread::scope(|s| {
@@ -1523,13 +1683,13 @@ mod tests {
                     host,
                     "12345678",
                     "",
-                    Hello::default(),
+                    hello,
                     (
                         Ui { automatic: true, ..Default::default() },
                         Some(Instant::now() + Duration::from_secs(120)),
                     ),
                 )
-                .map(|(l, _)| l.saved)
+                .map(|(l, _)| l)
             });
             let tcp = TcpStream::connect(addr).unwrap();
             let result = Pair::open(
@@ -1541,7 +1701,7 @@ mod tests {
                 Hello { width: 640, height: 480, ..Default::default() },
                 (Ui::default(), None),
             )
-            .map(|(l, _)| l.saved);
+            .map(|(l, _)| l);
             (accept.join().unwrap(), result)
         })
     }
@@ -1590,6 +1750,7 @@ mod tests {
                 name: "A".repeat(40),
                 rates: Rates::default(),
                 by: u64::MAX,
+                ..Default::default()
             })?;
         }
         assert!(vault.add(Contact::default()).is_err());
@@ -1605,6 +1766,13 @@ mod tests {
         assert!(serde_json::to_vec(&vault)?.len() > MOST);
         let kept: Vault = serde_json::from_slice(&vault.bytes()?)?;
         assert_eq!(kept.contacts().count(), MAX_VIEWERS);
+        for device in std::iter::once(&mut vault.current).chain(&mut vault.others) {
+            device.login_key = "A".repeat(44);
+            device.name = "語".repeat(40);
+        }
+        let full: Vault = serde_json::from_slice(&vault.bytes()?)?;
+        assert_eq!(full.contacts().count(), MAX_VIEWERS);
+        assert!(full.contacts().all(|d| d.login_key.len() == 44 && !d.name.is_empty()));
         // The newest speed is still there, the oldest isn't.
         let times: Vec<_> = kept.contacts().flat_map(|c| &c.rates.0).map(|r| r.1).collect();
         assert!(times.contains(&(1_798_000_000 + 63)) && !times.contains(&1_798_000_000), "{times:?}");

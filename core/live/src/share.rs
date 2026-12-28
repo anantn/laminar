@@ -32,6 +32,10 @@ pub struct Status {
     /// The device streaming now, and whether it is in control (not view only).
     pub viewer: Option<String>,
     pub controlling: bool,
+    /// Mac login window. Even without a viewer, can paired devices control this Mac?
+    pub login_possible: bool,
+    /// While switched on, devices that still need to connect once.
+    pub login_pending: Vec<String>,
     /// "1440p · 60 fps · 3.1 Mb/s" while streaming.
     pub stats: String,
     /// New devices that show a code and wait for it to be typed here
@@ -1163,6 +1167,8 @@ mod tests {
             name: "studio".into(),
             viewer: Some("Steam Deck".into()),
             controlling: true,
+            login_possible: true,
+            login_pending: vec!["iPhone".into()],
             stats: "1280×800 · 60 fps · 11 ms".into(),
             allow_pairing: true,
             audio: true,

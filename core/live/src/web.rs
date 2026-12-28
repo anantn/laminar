@@ -105,6 +105,7 @@ impl Web {
             viewer: 0,
             saved,
             pairing: dial.pairing,
+            login_changed: false,
             local_session: 0,
         });
         live.consent = clock();

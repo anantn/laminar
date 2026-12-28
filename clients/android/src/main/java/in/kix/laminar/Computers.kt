@@ -266,8 +266,8 @@ private fun Pair(target: Target, failure: String, open: (Target, String) -> Unit
 
 /** One line of a page: a title, a note under it, and something at the end. */
 @Composable
-fun Row(act: () -> Unit, title: String, note: String? = null, color: Color = mist, start: (@Composable () -> Unit)? = null, end: @Composable () -> Unit) = ListItem(
-    { Text(title, color = color) }, Modifier.clickable(onClick = act),
+fun Row(act: (() -> Unit)?, title: String, note: String? = null, color: Color = mist, start: (@Composable () -> Unit)? = null, end: @Composable () -> Unit) = ListItem(
+    { Text(title, color = color) }, if (act == null) Modifier else Modifier.clickable(onClick = act),
     leadingContent = start, supportingContent = note?.let { { Text(it) } }, trailingContent = end,
 )
 /** A computer, as on every viewer: its icon, with a green dot when ready. */

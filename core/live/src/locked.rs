@@ -1,6 +1,5 @@
-//! Viewer: the second connection to a Windows PC, for its lock screen, sign-in
-//! screen and permission prompts. It has nothing to do
-//! with a session, and either can end without the other. The rules are in
+//! The viewer's second connection for Windows protected screens and the Mac
+//! login window. Either connection can end on its own. The rules are in
 //! laminar_locked::view; here are the socket, the clock and the C interface.
 use anyhow::{Result, anyhow, bail};
 use base64ct::{Base64, Encoding};
@@ -13,6 +12,7 @@ use laminar_locked::{
     say::{Text, typable},
     view::{Act, Show, View},
 };
+use p256::elliptic_curve::zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -101,11 +101,91 @@ impl LockedShow {
 /// Called on the thread that runs live_locked_open or live_locked_join.
 pub type LockedCall = extern "C" fn(context: *mut c_void, show: &LockedShow, out: *mut u8, room: usize) -> usize;
 
-/// What the viewer keeps for one PC, in its safest place.
-#[derive(Serialize, Deserialize)]
-struct Kept {
+pub(crate) fn public(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 44 { return None; }
+    let key = Base64::decode_vec(text).ok()?.try_into().ok()?;
+    laminar_locked::line::sound(&key).then_some(key)
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Mac {
     key: String,
-    pc: Pc,
+    port: u16,
+}
+impl Mac {
+    pub(crate) fn public(&self) -> Option<[u8; 32]> {
+        if self.port != 8795 { return None; }
+        public(&self.key)
+    }
+
+    pub(crate) fn checked(value: &serde_json::Value) -> Option<Self> {
+        let mac: Self = serde_json::from_value(value.clone()).ok()?;
+        mac.public()?;
+        Some(mac)
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ViewerLogin {
+    mine: String,
+    mac: Option<Mac>,
+    changed: bool,
+}
+impl Drop for ViewerLogin {
+    fn drop(&mut self) { self.mine.zeroize(); }
+}
+impl Default for ViewerLogin {
+    fn default() -> Self {
+        Self { mine: Base64::encode_string(&Key::new().save()[..]), mac: None, changed: false }
+    }
+}
+impl ViewerLogin {
+    pub(crate) fn public(&self) -> Result<String> {
+        Ok(Base64::encode_string(&load(&self.mine)?.public))
+    }
+    pub(crate) fn pin(&mut self, offer: Option<&serde_json::Value>) {
+        let Some(mac) = offer.and_then(Mac::checked) else { return };
+        match &self.mac {
+            Some(old) if old != &mac => self.changed = true,
+            Some(_) => {}
+            None => self.mac = Some(mac),
+        }
+    }
+}
+
+/// Only a pairing made at the Mac's login switch can skip the signature.
+/// A credential kept after entering a code always has the original shape.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Kept {
+    Code { key: String, pc: Pc },
+    Login { login_key: String, pc: Pc },
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        match self {
+            Self::Code { key, .. } => key.zeroize(),
+            Self::Login { login_key, .. } => login_key.zeroize(),
+        }
+    }
+}
+
+pub type LoginCredential = Zeroizing<String>;
+
+/// Ok(None) if unavailable, Err if the pinned Mac key changed.
+pub fn mac_login(saved: &[u8]) -> Result<Option<LoginCredential>> {
+    let Ok(vault) = serde_json::from_slice::<crate::pair::Vault>(saved) else { return Ok(None) };
+    if vault.current.pin.is_empty() { return Ok(None); }
+    let Some(mut login) = vault.current.login else { return Ok(None) };
+    if login.changed { bail!("Mac login key changed"); }
+    let Some(mac) = &login.mac else { return Ok(None) };
+    let Some(key) = mac.public() else { return Ok(None) };
+    if load(&login.mine).is_err() { return Ok(None); }
+    let pc = Pc { key, port: mac.port, name: String::new() };
+    let kept = Kept::Login { login_key: std::mem::take(&mut login.mine), pc };
+    Ok(Some(Zeroizing::new(serde_json::to_string(&kept)?)))
 }
 
 pub struct Locked {
@@ -191,9 +271,10 @@ impl Locked {
         self.close(end)
     }
     fn run(&self, kept: &str, host: &str, call: &mut dyn FnMut(&LockedShow, &mut [u8]) -> usize) -> End {
-        let (key, pc) = read(kept).map_err(|_| LockedEnd::Refused)?;
+        let (key, pc, login) = read(kept).map_err(|_| LockedEnd::Refused)?;
         let mut wire = self.dial(host, pc.port)?;
-        let (view, first) = View::new(&key, &pc.key, self.now()).map_err(|_| LockedEnd::Refused)?;
+        let start = if login { View::login } else { View::new };
+        let (view, first) = start(&key, &pc.key, self.now()).map_err(|_| LockedEnd::Refused)?;
         wire.stream.write_all(&frame(&first)).map_err(|_| LockedEnd::Refused)?;
         *self.talk() = Some((view, wire.stream.try_clone().map_err(|_| LockedEnd::Lost)?));
         let mut end = LockedEnd::Refused;
@@ -209,8 +290,11 @@ impl Locked {
                 Ok(send)
             })
             .map_err(|_| end)?;
-            // A busy screen must not keep us from saying that we are here.
-            self.say(View::tick).map_err(|_| end)?;
+            // A busy screen must not keep us from saying that we are here. Someone
+            // else having the place is the last word, though.
+            if !matches!(show, Some(Show::Busy)) {
+                self.say(View::tick).map_err(|_| end)?;
+            }
             match show {
                 None => {}
                 Some(Show::Agree(said)) => {
@@ -240,13 +324,18 @@ impl Locked {
         }
     }
 
+    /// A single non-character key, once the screen is ready.
+    pub fn press(&self, key: laminar_locked::say::Key) -> bool {
+        act(self, Act::Press(key)) == 1
+    }
+
     /// live_locked_join with a key for RSA, as Windows Hello has.
     pub fn join_with_rsa(&self, host: &str, name: &str, public: Vec<u8>, call: &mut dyn FnMut(&LockedShow, &mut [u8]) -> usize) -> End<String> {
         self.join((host, JOIN), name, Person { kind: Kind::Rsa, public }, call)
     }
     /// Whether the PC's service answers there. Asks nobody for a face or finger.
     pub fn answers(&self, kept: &str, host: &str) -> bool {
-        let there = read(kept).is_ok_and(|(_, pc)| self.dial(host, pc.port).is_ok());
+        let there = read(kept).is_ok_and(|(_, pc, _)| self.dial(host, pc.port).is_ok());
         self.close(LockedEnd::Lost);
         there
     }
@@ -299,14 +388,19 @@ impl Locked {
         // The PC ends it without a word when it can't open this.
         let done = next(&sealed, 30, LockedEnd::WrongCode)?;
         let pc = waiting.done(&done).map_err(|_| LockedEnd::WrongCode)?;
-        let kept = Kept { key: Base64::encode_string(&key.save()[..]), pc };
+        let kept = Kept::Code { key: Base64::encode_string(&key.save()[..]), pc };
         serde_json::to_string(&kept).map_err(|_| LockedEnd::Lost)
     }
 }
-fn read(kept: &str) -> Result<(Key, Pc)> {
-    let kept: Kept = serde_json::from_str(kept)?;
-    let bytes = Base64::decode_vec(&kept.key).map_err(|_| anyhow!("a key"))?;
-    Ok((Key::load(&bytes).map_err(|_| anyhow!("a key"))?, kept.pc))
+fn load(key: &str) -> Result<Key> {
+    let bytes = Zeroizing::new(Base64::decode_vec(key).map_err(|_| anyhow!("a key"))?);
+    Key::load(&bytes).map_err(|_| anyhow!("a key"))
+}
+fn read(kept: &str) -> Result<(Key, Pc, bool)> {
+    Ok(match &serde_json::from_str(kept)? {
+        Kept::Code { key, pc } => (load(key)?, pc.clone(), false),
+        Kept::Login { login_key, pc } => (load(login_key)?, pc.clone(), true),
+    })
 }
 /// The PC waits for a person only so long, and then ends it without a word.
 fn sign(said: &[u8], call: &mut dyn FnMut(&LockedShow, &mut [u8]) -> usize) -> End<Vec<u8>> {
@@ -369,8 +463,33 @@ pub unsafe extern "C" fn live_locked_free(l: *mut Locked) {
 pub extern "C" fn live_locked_stop(l: &Locked) {
     l.stop();
 }
-/// Runs until it is over, on a thread of its own: why it ended. `kept` is what
-/// live_locked_join gave for this PC, `host` its address without a port.
+/// Viewer. Persist Settings.saved[0..length] whenever live_new_pairing says so.
+/// Pass those saved bytes for one computer and a 1024-byte temporary buffer.
+/// 1 writes a NUL-terminated secret for live_locked_open (pc.port as before).
+/// No Sign callback for this secret. Wipe it after use. No extra storage needed.
+/// 0 means unavailable. -1 means the Mac key changed. Refuse all login attempts
+/// until unpaired and paired again. -2 means the buffer is too small.
+/// Credentials from live_locked_join still require Sign. Never change their format.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn live_locked_mac(saved: *const u8, length: usize, out: *mut c_char, room: usize) -> i32 {
+    if out.is_null() || room == 0 { return -2; }
+    unsafe { *out = 0 };
+    if saved.is_null() || length > crate::pair::MOST { return 0; }
+    match mac_login(unsafe { std::slice::from_raw_parts(saved, length) }) {
+        Err(_) => -1,
+        Ok(None) => 0,
+        Ok(Some(text)) => {
+            if text.len() >= room { return -2; }
+            unsafe {
+                std::ptr::copy_nonoverlapping(text.as_ptr(), out.cast(), text.len());
+                *out.add(text.len()) = 0;
+            }
+            1
+        }
+    }
+}
+/// Runs until it is over, on a thread of its own. Returns why it ended.
+/// Pass kept from live_locked_join or live_locked_mac and a host without a port.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn live_locked_open(
     l: &Locked,
@@ -523,6 +642,48 @@ mod tests {
             });
             (kept, pc.join().unwrap())
         })
+    }
+
+    #[test]
+    fn a_pinned_mac_is_ready_or_busy_without_asking_for_a_signature() {
+        use laminar_locked::{line, say::Tell};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mac = Key::new();
+        let mut mine = ViewerLogin::default();
+        let key = public(&mine.public().unwrap()).unwrap();
+        let offer = serde_json::json!({"key": Base64::encode_string(&mac.public), "port": 8795});
+        mine.pin(Some(&offer));
+        let saved = serde_json::to_vec(&serde_json::json!({
+            "cert":[], "key":[], "pin":"Mac", "secret":[], "login":mine,
+        })).unwrap();
+        let mut out = [1i8; 8];
+        assert_eq!(unsafe { live_locked_mac(saved.as_ptr(), saved.len(), out.as_mut_ptr(), out.len()) }, -2);
+        assert_eq!(out[0], 0);
+        let mut out = [0i8; 1024];
+        assert_eq!(unsafe { live_locked_mac(saved.as_ptr(), saved.len(), out.as_mut_ptr(), out.len()) }, 1);
+        // The test owns only its ephemeral port.
+        let mut kept: Kept = serde_json::from_slice(unsafe { CStr::from_ptr(out.as_ptr()) }.to_bytes()).unwrap();
+        let Kept::Login { pc, .. } = &mut kept else { panic!() };
+        pc.port = listener.local_addr().unwrap().port();
+        let kept = serde_json::to_string(&kept).unwrap();
+        let peer = std::thread::spawn(move || {
+            for says in [Tell::Ready, Tell::Busy] {
+                let mut wire = accept(&listener);
+                let (_, answer, mut line, _) = line::answer(&must(&mut wire), &mac, &[key]).unwrap();
+                wire.stream.write_all(&frame(&answer)).unwrap();
+                assert_eq!(Ask::read(&line.open(&must(&mut wire)).unwrap()), Ok(Ask::Here));
+                wire.stream.write_all(&frame(&line.seal(&says.write().unwrap()).unwrap())).unwrap();
+            }
+        });
+        for ends in [(LockedEnd::Lost, vec![LockedWhat::Ready]), (LockedEnd::Busy, vec![])] {
+            let mut seen = vec![];
+            let end = locked().open(&kept, "127.0.0.1", &mut |show, _| {
+                seen.push(show.what);
+                0
+            });
+            assert_eq!((end, seen), ends);
+        }
+        peer.join().unwrap();
     }
 
     #[test]

@@ -725,7 +725,19 @@ private final class OffscreenWindow: NSWindow {
     mac.windows = false
     precondition(!mac.canSignIn && LockedAccess.of(mac) == nil)
     mac.mac = true
-    precondition(mac.canSignIn && mac.reachTitle == "Sign in to Workshop remotely")
+    precondition(mac.canSignIn && mac.reachTitle == "Sign in remotely")
+    precondition(LockedAccess.Route.choose(1, code: true) == .paired)
+    precondition(LockedAccess.Route.choose(0, code: true) == .code)
+    precondition(LockedAccess.Route.choose(0, code: false) == .off)
+    precondition(LockedAccess.Route.choose(-1, code: true) == .changed)
+    precondition(LockedAccess.Route.choose(-2, code: true) == .off)
+    mac.id = "mac-login-changed"
+    link.selected = mac
+    link.lost = true
+    Task { await link.lookForSignIn() }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+    precondition(!link.away && link.lostNote == mac.loginChanged)
+    mac.id = "mac-login-on"
     link.selected = mac
     (link.active, link.macLocked, link.hostAsks) = (true, true, true)
     precondition(!link.windowsLocked)
@@ -935,9 +947,12 @@ private final class OffscreenWindow: NSWindow {
       scheme = each
       try snapshot("locked-setup", LockedSetup(computer: pc) {})
       try snapshot("locked-setup-sheet", LockedSetup(computer: pc) {}.background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 460, height: 260), settle: 0.4)
-      let mac = Computer(id: "mac", address: "192.168.1.20", name: "Workshop", pinID: "a", mac: true, lastConnected: Date())
-      try snapshot("locked-mac-page", ComputerList(computers: Computers(saved: [mac], nearby: [], reachable: [mac.destination: 1]), sessions: live,
-        size: .constant(0), scale: .constant(1), connect: { _, _, _ in }), size: CGSize(width: 860, height: 700))
+      for state in ["off", "on", "changed"] {
+        let mac = Computer(id: "mac-login-" + state, address: "192.168.1.20", name: "Workshop", pinID: "a", mac: true, lastConnected: Date())
+        try snapshot(state == "off" ? "locked-mac-page" : "locked-mac-" + state,
+          ComputerList(computers: Computers(saved: [mac], nearby: [], reachable: [mac.destination: 1]), sessions: live,
+            size: .constant(0), scale: .constant(1), connect: { _, _, _ in }), size: CGSize(width: 860, height: 700))
+      }
       try snapshot("locked-page", ComputerList(computers: Computers(saved: [pc], nearby: [], reachable: [pc.destination: 1]), sessions: live,
         size: .constant(0), scale: .constant(1), connect: { _, _, _ in }), size: CGSize(width: 860, height: 700))
     }
@@ -1000,6 +1015,9 @@ private final class OffscreenWindow: NSWindow {
     precondition(files.read() == [])
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: dir) }
+    try Data().write(to: dir.appendingPathComponent("locked.key"))
+    precondition(files.read() == [])
+    try Data().write(to: dir.appendingPathComponent("allowed.json"))
     precondition(files.read() == nil)
     for bad in ["{", "null", "[{}]", #"[{"id":1,"name":"A"},{"id":1,"name":"B"}]"#] {
       try Data(bad.utf8).write(to: list)
@@ -1009,24 +1027,94 @@ private final class OffscreenWindow: NSWindow {
     precondition(files.read() == [])
     try Data(#"[{"id":0,"name":"Sam’s iPhone"},{"id":3,"name":"Mac"}]"#.utf8).write(to: list)
     precondition(files.read()?.map(\.name) == ["Sam’s iPhone", "Mac"])
-    precondition(files.command(.remove(0)) == (files.installed, ["allow", "off", "0"]))
+    precondition(files.command(.remove(0)) == (files.installed, ["allow", "drop", "0"]))
     try Data(#"[{"id":3,"name":"Mac"}]"#.utf8).write(to: list)
-    precondition(files.command(.remove(0)).1 == ["allow", "off", "0"])
-    precondition(files.command(.remove(3)) == (files.installed, ["allow", "remove"]))
+    precondition(files.command(.remove(3)) == (files.installed, ["allow", "drop", "3"]))
+  }
+
+  static func loginSwitch() throws {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let files = LoginFiles(engine: dir.appendingPathComponent("Host.app"), folder: dir)
+    let user = dir.appendingPathComponent("Paired/\(getuid())")
+    precondition(!files.on)
+    try fm.createDirectory(at: user, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+    precondition(files.on)
+    try fm.removeItem(at: user)
+    try fm.createSymbolicLink(at: user, withDestinationURL: dir)
+    precondition(!files.on)
+    try fm.removeItem(at: user)
+    try Data().write(to: user)
+    precondition(!files.on)
+
+    precondition(files.command(.set(true)) == (files.program, ["allow", "on"]))
+    precondition(files.command(.set(false)) == (files.installed, ["allow", "off"]))
+    try fm.createDirectory(at: files.program.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data().write(to: files.program)
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: files.program.path)
+    precondition(files.command(.set(true)) == (files.program, ["allow", "on"]))
+    precondition(files.command(.set(false)) == (files.program, ["allow", "off"]))
+    precondition(files.command(.update) == (files.program, ["allow", "install"]))
+    precondition(files.command(.remove(7)) == (files.program, ["allow", "drop", "7"]))
+
+    let script = dir.appendingPathComponent("result.sh")
+    try Data("echo done\nexit \"$1\"\n".utf8).write(to: script)
+    for code: Int32 in [0, 1, 2] {
+      let result = LoginFiles.run(URL(fileURLWithPath: "/bin/sh"), [script.path, String(code)])
+      precondition(result == (code, "done"))
+      let on = LoginAccess.failure(.set(true), code: result.code)
+      let off = LoginAccess.failure(.set(false), code: result.code)
+      if code == 1 { precondition(!on.isEmpty && !off.isEmpty && on != off) }
+      else { precondition(on.isEmpty && off.isEmpty) }
+    }
+    precondition(!LoginAccess.failure(.set(true), code: nil).isEmpty)
+  }
+
+  static func loginStep(_ profile: ShareFiles, _ ready: ShareStatus) throws {
+    let earlier = try JSONDecoder().decode(ShareStatus.self, from: Data("{}".utf8))
+    precondition(!earlier.login_possible && earlier.login_pending.isEmpty)
+    let share = ShareModel(files: profile, preview: ready)
+    share.login.sharingStarted(everShared: true)
+    precondition(!share.showLoginStep)
+    share.login.sharingStarted(everShared: false)
+    precondition(share.showLoginStep)
+    share.status = nil
+    precondition(!share.showLoginStep)
+    share.status = earlier
+    precondition(!share.showLoginStep)
+    share.status = ready
+    share.status?.steps[0].done = false
+    precondition(!share.showLoginStep)
+    share.status = ready
+    share.login.example("--ui-login-on")
+    precondition(!share.showLoginStep)
+    share.login.example("--ui-login")
+    precondition(share.showLoginStep)
+    share.login.dismiss()
+    share.login.sharingStarted(everShared: false)
+    precondition(!share.showLoginStep)
   }
 
   static func loginShots(_ switches: [String]) throws {
     try loginList()
+    try loginSwitch()
     let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let profile = ShareFiles(environment: ["LAMINAR_SHARE_HOME": home.path])
     var ready = try JSONDecoder().decode(ShareStatus.self,
       from: Data(contentsOf: URL(fileURLWithPath: "core/live/include/share-status.json")))
     (ready.state, ready.viewer, ready.devices[0].live, ready.dictation) = ("ready", nil, false, ShareDictation())
+    precondition(ready.login_possible && ready.login_pending == ["iPhone"])
+    try loginStep(profile, ready)
     for flag in switches {
-      let off = flag == "--ui-off-let-in"
-      let model = ShareModel(files: profile, preview: off ? nil : ready)
-      model.login.example(letIn: off || flag == "--ui-let-in", fileVault: flag == "--ui-filevault")
-      try snapshot("share-" + flag.dropFirst(5), SharePage(share: model), size: CGSize(width: 640, height: off ? 600 : 980))
+      let off = flag == "--ui-off-login"
+      var status = ready
+      if off { status.state = "setup" }
+      status.login_possible = flag != "--ui-login-watch"
+      if flag != "--ui-login-on" { status.login_pending = [] }
+      let model = ShareModel(files: profile, preview: status)
+      model.login.example(flag)
+      try snapshot("share-" + flag.dropFirst(5), SharePage(share: model), size: CGSize(width: 640, height: off ? 530 : 1160))
     }
   }
 
@@ -1037,7 +1125,8 @@ private final class OffscreenWindow: NSWindow {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(onscreen || sheet ? .regular : .prohibited)
     // Draw just these without the tests that need a window.
-    let login = ["--ui-login", "--ui-let-in", "--ui-filevault", "--ui-off-let-in"]
+    let login = ["--ui-login", "--ui-login-on", "--ui-filevault", "--ui-login-step",
+                 "--ui-login-old", "--ui-login-watch", "--ui-off-login"]
     let selected = login.filter { CommandLine.arguments.contains($0) }
     if !selected.isEmpty { return try loginShots(selected) }
     UserDefaults.standard.register(defaults: ["hint.controls": true])
@@ -1310,7 +1399,7 @@ private final class OffscreenWindow: NSWindow {
     precondition(kept.settings.arguments.contains("192.168.1.20:49761") && kept.settings.lan)
     kept.settings.choose(lan: true, moved: true)
     precondition(kept.settings.arguments.contains("auto:49761"))
-    var streaming = fixture
+    let streaming = fixture
     var asked = waiting
     asked.requests = [AskRequest(id: 3, name: "Sam’s Apple TV", address: "192.168.1.77", via: "network", seconds: 170)]
     asked.news = [LetIn(name: "Steam Deck", by: "Duo")]
@@ -1338,6 +1427,7 @@ private final class OffscreenWindow: NSWindow {
     precondition(named(27, 0) == T("Device Control and Data Access") && named(27, 2) == named(27, 0))
     precondition(named(27, 3) == T("System & App Protection Override") && named(28, 0) == named(27, 3))
     var viewOnly = waiting
+    viewOnly.login_possible = false
     (viewOnly.steps[1].done, viewOnly.steps[1].optional) = (false, true) // As the host says it (ShareEngine).
     let noControl = ShareModel(files: profile, preview: viewOnly)
     precondition(noControl.summary == T("Sharing") && noControl.missing.map(\.id) == ["control"])

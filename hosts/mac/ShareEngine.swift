@@ -8,6 +8,14 @@ import Combine
 @MainActor enum ShareEngine {
   private static var server: OpaquePointer?
   private static var watch: AnyCancellable?
+  static var login: ((Bool) -> [String])?
+  private static var pending: [String] = []
+  private static var possible = false
+
+  static func syncLogin() {
+    possible = login != nil && control && ControlAccess.whole
+    pending = login?(possible) ?? []
+  }
 
   /// Extra things sharing needs, in the order Share asks for them. The virtual
   /// microphone adds itself here: ("mic", "Virtual microphone", installed, optional).
@@ -31,6 +39,10 @@ import Combine
       else { return }
       DispatchQueue.main.async { MainActor.assumeIsolated { ShareEngine.handle(command, HostMenu.shared) } }
     }
+    // An administrator may switch login on while this host is waiting.
+    Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+      MainActor.assumeIsolated { syncLogin(); menu.refresh(); publish(menu) }
+    }
     guard let server else { return }
     // Where viewers can reach this Mac, added to every status by the core.
     if let live { _ = live_share_follow(server, live) }
@@ -43,10 +55,6 @@ import Combine
     var model = DictationModel()
     if dictation_setup(nil, 0, &model) == 1 { _ = dictation_setup(nil, 1, &model) }
     publish(menu)
-    // Grants can change in System Settings while sharing runs.
-    Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-      MainActor.assumeIsolated { menu.refresh(); publish(menu) }
-    }
   }
 
   /// `--setup`: before sharing is first switched on. Asks macOS for what the
@@ -177,6 +185,7 @@ import Combine
     }
     var status: [String: Any] = [
       "state": state, "name": menu.name, "controlling": menu.watching != nil && control,
+      "login_possible": possible, "login_pending": pending,
       "stats": menu.stats, "allow_pairing": menu.allow,
       "audio": menu.audio, "devices": devices, "steps": steps,
     ]

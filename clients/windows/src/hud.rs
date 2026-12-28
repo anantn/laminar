@@ -1524,17 +1524,17 @@ pub fn lost(
     cause: &str,
     // False before any stream ran: the host was never reached.
     streamed: bool,
-    // It is there, and only waits for someone to sign in.
-    away: Option<super::locked::System>,
+    offer: Option<super::locked::Offer>,
 ) -> Result<(FRect, FRect)> {
     let taken = cause == laminar_live::TAKEN_OVER;
     let disconnected = cause == laminar_live::DISCONNECTED;
     let removed = forgotten(cause);
     let in_use = busy(cause) && !taken;
-    let mac = away == Some(super::locked::System::Mac);
+    let mac = offer == Some(super::locked::Offer::SignIn);
+    let unlock = offer == Some(super::locked::Offer::Unlock);
     let title = if mac {
         tr!("No one is signed in to {name}", name = super::shell::short_name(host))
-    } else if away.is_some() {
+    } else if unlock {
         tr!("{name} is locked", name = super::shell::short_name(host))
     } else if taken {
         tr!("Another device took over").to_owned()
@@ -1552,9 +1552,11 @@ pub fn lost(
         tr!("Can’t reach {host}", host = host)
     };
     // The same words as the Mac and iPhone viewers' Lost sheet.
-    let (cause, more): (String, &str) = if mac {
+    let (cause, more): (String, &str) = if offer == Some(super::locked::Offer::Changed) {
+        (super::locked::changed(host), "")
+    } else if mac {
         (tr!("Sign in from here to continue.").to_owned(), "")
-    } else if away.is_some() {
+    } else if unlock {
         (tr!("No one is signed in. Sign in from here to continue.").to_owned(), "")
     } else if taken {
         (tr!("Reconnect to use {host} here again.", host = host), "")
@@ -1580,12 +1582,20 @@ pub fn lost(
     // The card grows with its words, so the buttons always sit below them.
     let lines = wrap(p, &cause, Font::Ui(13), 460. - 48., 5)?;
     let words = lines.len() as f32 * 19. + if more.is_empty() { 0. } else { 22. };
-    let tall = (300f32).max(102. + words + 28. + 84. + 28.);
+    // A computer can have a long name.
+    let mut titles = wrap(p, &title, Font::Semi(20), 460. - 48., 3)?;
+    for t in &mut titles {
+        *t = super::shell::fit(p, t, Font::Semi(20), 460. - 48.)?;
+    }
+    let head = 76. + titles.len() as f32 * 26.;
+    let tall = (300f32).max(head + words + 28. + 84. + 28.);
     let sheet = FRect::new((w - 460.) / 2., (h - tall) / 2., 460., tall);
     p.card(c, sheet, 20., OVERLAY_STRONG, alpha(MIST, 0.16))?;
     p.mark(c, sheet.x + 24., sheet.y + 26., 24., State::Lost)?;
-    p.text(c, &title, sheet.x + 24., sheet.y + 64., Font::Semi(20), MIST)?;
-    let mut y = sheet.y + 102.;
+    for (i, t) in titles.iter().enumerate() {
+        p.text(c, t, sheet.x + 24., sheet.y + 64. + i as f32 * 26., Font::Semi(20), MIST)?;
+    }
+    let mut y = sheet.y + head;
     for line in lines {
         p.text(c, &line, sheet.x + 24., y, Font::Ui(13), HAZE)?;
         y += 19.;
@@ -1597,7 +1607,7 @@ pub fn lost(
     let again = FRect::new(sheet.x + 24., buttons, sheet.w - 48., 36.);
     let label = if mac {
         tr!("Sign in")
-    } else if away.is_some() {
+    } else if unlock {
         tr!("Unlock here")
     } else if in_use {
         tr!("Take over")

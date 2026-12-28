@@ -326,7 +326,7 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
     if let preview = argument("--computers-preview") {
       if preview != "empty" {
         if argument("--local-search") == nil { local = .looking }
-        saved = [Computer(id: "preview", address: "192.168.1.20", name: "Workshop", pinID: "demo", mac: preview == "mac-login",
+        saved = [Computer(id: "preview", address: "192.168.1.20", name: "Workshop", pinID: "demo", mac: preview.hasPrefix("mac-login"),
                           lastConnected: Calendar.current.date(bySettingHour: 0, minute: 5, second: 0, of: Date())),
                  Computer(id: "pc", address: "192.168.1.42", name: "Office PC", pinID: "demo2", windows: true, lastConnected: Date().addingTimeInterval(-90000))]
         nearby = [Nearby(id: "c", name: "Living room", address: "192.168.1.15:49761")]
@@ -1219,7 +1219,7 @@ struct ComputerList: View {
       if name == "empty-add" { add() }
       return
     }
-    if ["page", "mac-login", "editor", "forgotten", "busy", "sessions", "failed", "waking", "elsewhere"].contains(name) { selection = first.id }
+    if name.hasPrefix("mac-login") || ["page", "editor", "forgotten", "busy", "sessions", "failed", "waking", "elsewhere"].contains(name) { selection = first.id }
     let pc = computers.saved.first { $0.windows == true }
     switch name {
     case "locked": selection = pc?.id  // A PC’s page.
@@ -1277,7 +1277,13 @@ struct ComputerList: View {
         Text(T("\(link.hostName) is locked. No one is signed in."))
       }
       Button(link.lostAction) { link.lostChosen() }
-    } else if !link.status.isEmpty && !busy && editor == nil && !link.lost { Text(link.status) }
+    } else if !link.status.isEmpty && !busy && editor == nil && !link.lost {
+      #if os(tvOS)
+      Text(link.status)
+      #else
+      Text(link.loginWarning.isEmpty ? link.status : link.loginWarning)
+      #endif
+    }
     // Busy with no session showing: the offer lives here, not in a sheet.
     if link.busyElsewhere && !link.active && !busy && editor == nil {
       Text(link.busyText)

@@ -17,7 +17,7 @@
 //! - `{"op":"choose","address","what","name","value"}` → the new `choices`; a switch has
 //!   only a value, 0 or 1
 //! - locked in choices: 0 unavailable, 1 can be set up, 2 already set up.
-//!   mac means it reaches only the login window.
+//!   Mac login window: 2 allowed by code, 3 off, 4 on by pairing, 5 changed.
 //! - `{"op":"join","address"}` → `{"op":"join","address","code"}` with the 4 digits to type
 //!   there, and once `{"op":"join","address","end"}`: joined, wrong, unreachable, slow,
 //!   disagreed, stopped or lost. `{"op":"join-stop"}` ends it, `{"op":"unjoin","address"}`
@@ -55,7 +55,8 @@ fn list() -> Result<Value> {
     Ok(json!({"op": "list", "computers": computers}))
 }
 
-fn reach(system: locked::System, access: impl FnOnce() -> Option<bool>) -> u8 {
+fn reach(system: locked::System, mac: impl FnOnce() -> u8, access: impl FnOnce() -> Option<bool>) -> u8 {
+    if system == locked::System::Mac { return mac(); }
     if !system.sign_in() { return 0 }
     match access() {
         None => 0,
@@ -78,7 +79,7 @@ fn choices(set: &shell::Settings, address: &str) -> Value {
         row
     });
     let system = set.system(address);
-    let locked = reach(system, || locked::possible().then(|| locked::allowed(address)));
+    let locked = reach(system, || locked::mac_row(address), || locked::possible().then(|| locked::allowed(address)));
     json!({"op": "choices", "address": address, "rows": rows.collect::<Vec<_>>(), "locked": locked, "mac": system == locked::System::Mac})
 }
 
@@ -194,7 +195,7 @@ pub fn run() -> Result<()> {
             Some("adopt") => change(&address, |set| adopt(set, &address, &request["options"])),
             Some("join" | "join-stop") => {
                 joining.take().iter().for_each(|link| live_locked_stop(link));
-                if request["op"] == "join" {
+                if request["op"] == "join" && shell::settings().system(&address) == locked::System::Windows {
                     join(address, joining.insert(Arc::default()).clone());
                 }
             }
@@ -251,16 +252,19 @@ fn a_mac_only_answers_before_sign_in() {
     let mut set: shell::Settings = serde_json::from_value(json!({"windows": ["pc"]})).unwrap();
     let pc = set.system("pc");
     assert!(pc.in_session() && pc.sign_in());
-    assert_eq!(reach(set.system("new"), || panic!()), 0);
+    assert_eq!(reach(set.system("new"), || panic!(), || panic!()), 0);
     set.set_system("pc", System::of(true, false));
     let saved: shell::Settings = serde_json::from_value(serde_json::to_value(set).unwrap()).unwrap();
     let mac = saved.system("pc");
     assert_eq!(mac, System::Mac);
     assert!(saved.windows.is_empty());
     assert_eq!(choices(&saved, "pc")["mac"], true);
-    assert_eq!(reach(mac, || None), 0);
-    assert_eq!(reach(mac, || Some(false)), 1);
-    assert_eq!(reach(mac, || Some(true)), 2);
+    for row in [2, 3, 4, 5] {
+        assert_eq!(reach(mac, || row, || panic!("No Windows Hello for a Mac")), row);
+    }
+    assert_eq!(reach(pc, || panic!(), || None), 0);
+    assert_eq!(reach(pc, || panic!(), || Some(false)), 1);
+    assert_eq!(reach(pc, || panic!(), || Some(true)), 2);
     assert!(!mac.in_session() && mac.sign_in());
     assert!(locked::signed_in(mac) > Instant::now() + std::time::Duration::from_secs(60));
 }

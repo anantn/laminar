@@ -1,6 +1,6 @@
 //! A Mac's login window or a Windows PC's locked screens, over a connection
-//! of their own (core/live/src/locked.rs). The key that lets this device in is Windows
-//! Hello's, so Linux and the Deck show the notice only.
+//! of their own (core/live/src/locked.rs). Only entries made with a code use
+//! Windows Hello. Linux and the Deck show the notice only.
 use super::{
     hud,
     shell::short_name,
@@ -21,7 +21,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        mpsc::{Receiver, Sender, channel},
+        mpsc::{Receiver, Sender, SyncSender, channel, sync_channel},
     },
     thread,
     time::{Duration, Instant},
@@ -236,36 +236,128 @@ fn sign(name: &str, show: &LockedShow, out: &mut [u8]) -> usize {
     }
 }
 
+enum Access {
+    Paired(core::LoginCredential),
+    Code(Kept),
+    Changed,
+    Off,
+}
+impl Access {
+    fn mac(saved: &[u8], code: impl FnOnce() -> Option<Kept>) -> Self {
+        match core::mac_login(saved) {
+            Ok(Some(pc)) => Self::Paired(pc),
+            Ok(None) => code().map_or(Self::Off, Self::Code),
+            Err(_) => Self::Changed,
+        }
+    }
+    fn load(address: &str, system: System, pairing: Option<&[u8]>) -> Self {
+        if cfg!(windows) && (system == System::Mac || pairing.is_some()) {
+            let Ok(list) = super::computers_path().and_then(|path| super::load(&path)) else { return Self::Off };
+            let Some(c) = list.iter().find(|c| c.address == address) else { return Self::Off };
+            if pairing.is_some_and(|saved| saved != c.saved) { return Self::Off }
+            if system == System::Mac {
+                return Self::mac(&c.saved, || kept().remove(address));
+            }
+        }
+        if system == System::Windows && possible() {
+            return kept().remove(address).map_or(Self::Off, Self::Code);
+        }
+        Self::Off
+    }
+    fn keys(&self) -> Option<(&str, Option<&str>)> {
+        match self {
+            Self::Code(c) => Some((&c.pc, Some(&c.hello))),
+            Self::Paired(pc) => Some((pc, None)),
+            _ => None,
+        }
+    }
+    fn row(&self) -> u8 {
+        match self {
+            Self::Code(_) => 2,
+            Self::Off => 3,
+            Self::Paired(_) => 4,
+            Self::Changed => 5,
+        }
+    }
+}
+
+pub fn mac_row(address: &str) -> u8 {
+    Access::load(address, System::Mac, None).row()
+}
+
+pub fn changed(name: &str) -> String {
+    tr!("{name} looks like a different Mac. Remove it here and pair again to sign in remotely.", name = name)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Offer { Unlock, SignIn, Changed }
+
 /// A login window can answer before the ordinary host starts.
 pub struct Look {
     link: Arc<core::Locked>,
-    found: Receiver<()>,
-    pub there: bool,
+    again: SyncSender<()>,
+    found: Receiver<Offer>,
+    offer: Option<Offer>,
 }
 impl Look {
-    pub fn start(address: &str, system: System) -> Option<Self> {
-        if !system.sign_in() {
+    fn start(address: &str, system: System, saved: &[u8]) -> Option<Self> {
+        if !system.sign_in() || !cfg!(windows) {
             return None;
         }
-        let pc = possible().then(kept)?.remove(address)?.pc;
-        let (link, host) = (Arc::new(core::Locked::default()), bare(address).to_owned());
+        let (link, address) = (Arc::new(core::Locked::default()), address.to_owned());
+        let saved = saved.to_vec();
+        let (again, turns) = sync_channel(0);
         let (tell, found) = channel();
         let mine = link.clone();
         thread::spawn(move || {
-            // Until nobody waits for it any more.
+            // A cancelled socket can still be opening when another try starts.
+            static LOOKING: Mutex<()> = Mutex::new(());
+            let load = || Access::load(&address, system, Some(&saved));
             while Arc::strong_count(&mine) > 1 {
-                if mine.answers(&pc, &host) {
-                    let _ = tell.send(());
+                let looking = LOOKING.lock().unwrap();
+                let offer = match load() {
+                    Access::Off => return,
+                    Access::Changed => Some(Offer::Changed),
+                    access => access.keys().and_then(|(pc, _)| {
+                        (mine.answers(pc, bare(&address)) && access.keys() == load().keys())
+                            .then_some(if system == System::Mac { Offer::SignIn } else { Offer::Unlock })
+                    }),
+                };
+                drop(looking);
+                if let Some(offer) = offer {
+                    let _ = tell.send(offer);
                     return;
                 }
-                thread::sleep(Duration::from_secs(3));
+                if turns.recv().is_err() { return }
             }
         });
-        Some(Look { link, found, there: false })
+        Some(Look { link, again, found, offer: None })
     }
-    pub fn poll(&mut self) -> bool {
-        self.there |= self.found.try_recv().is_ok();
-        self.there
+    /// Once per redial. A look still going takes no new turn and never holds up a dial.
+    pub fn turn(look: &mut Option<Self>, host: &super::Computer, system: System, cause: &str, signed: bool) {
+        // The login window can still answer while the desktop starts.
+        if hud::ended(cause) || hud::busy(cause) || signed {
+            *look = None;
+        } else if let Some(l) = look {
+            if l.poll().is_none() {
+                let _ = l.again.try_send(());
+            }
+        } else {
+            *look = Self::start(&host.address, system, &host.saved);
+        }
+    }
+    fn poll(&mut self) -> Option<Offer> {
+        self.offer = self.offer.or_else(|| self.found.try_recv().ok());
+        self.offer
+    }
+    /// While it reconnects, only a Mac's: a PC's door answers all the time, so it says
+    /// nothing about a connection that broke off for a moment.
+    pub fn shown(&mut self, reconnecting: bool) -> Option<Offer> {
+        if reconnecting {
+            self.offer.filter(|o| *o == Offer::SignIn)
+        } else {
+            self.poll()
+        }
     }
 }
 impl Drop for Look {
@@ -303,11 +395,11 @@ impl Whole {
         }
     }
 }
-fn run(link: &core::Locked, address: &str, kept: &Kept, tell: &Sender<Heard>) -> End {
+fn run(link: &core::Locked, address: &str, pc: &str, hello: Option<&str>, tell: &Sender<Heard>) -> End {
     let mut whole = Whole { w: 0, h: 0, rgb: vec![] };
-    link.open(&kept.pc, bare(address), &mut |show, out| {
+    link.open(pc, bare(address), &mut |show, out| {
         match show.what {
-            What::Sign => return sign(&kept.hello, show, out),
+            What::Sign => return hello.map_or(0, |name| sign(name, show, out)),
             What::Begin => {
                 let (w, h) = (show.width as usize, show.height as usize);
                 whole = Whole { w, h, rgb: vec![0; w * h * 3] };
@@ -521,12 +613,20 @@ impl<'a> Locked<'a> {
         if self.link.is_some() {
             return;
         }
-        let Some(pc) = kept().remove(&self.address) else { return self.over(End::Refused) };
+        let access = Access::load(&self.address, self.system, None);
+        if matches!(access, Access::Changed) {
+            self.shut();
+            self.says = changed(&self.name);
+            return;
+        }
         let (link, address) = (Arc::new(core::Locked::default()), self.address.clone());
         let (tell, heard) = channel();
         let mine = link.clone();
         thread::spawn(move || {
-            let end = run(&mine, &address, &pc, &tell);
+            let end = match access.keys() {
+                Some((pc, hello)) => run(&mine, &address, pc, hello, &tell),
+                None => End::Refused,
+            };
             let _ = tell.send(Heard::Over(end));
         });
         self.link = Some((link, heard));
@@ -681,6 +781,8 @@ impl<'a> Locked<'a> {
         }
         self.says = match end {
             End::Unreachable => format!("{}\n{}", tr!("Can’t reach {name}", name = name), tr!("It may be off or on another network.")),
+            End::Refused if self.system == System::Mac => format!("{}\n{}", tr!("This PC is no longer allowed"),
+                tr!("Turn on “Sign in remotely” in Laminar on {name}.", name = name)),
             End::Refused => format!("{}\n{}", tr!("This PC is no longer allowed"), tr!("Set it up again here.")),
             End::Busy => tr!("Another device is using this screen").into(),
             // The login window can disappear with its connection.
@@ -1111,4 +1213,62 @@ fn a_password_is_wiped() {
     assert_eq!(s.0.as_ptr(), at, "it never moves");
     s.wipe();
     assert!(s.0.is_empty());
+}
+
+#[test]
+fn a_login_answer_counts_on_the_next_redial_only_for_that_try() {
+    let host = super::Computer::default();
+    let pending = || {
+        let (tell, found) = channel();
+        let (again, turns) = sync_channel(0);
+        let look = Look { link: Arc::default(), again, found, offer: None };
+        (Some(look), tell, turns)
+    };
+    let (mut look, tell, _busy) = pending();
+    let turn = |look: &mut Option<Look>| Look::turn(look, &host, System::Mac, "timeout", false);
+    turn(&mut look); // The last look is still going.
+    tell.send(Offer::SignIn).unwrap();
+    assert!(look.as_mut().unwrap().shown(true).is_none());
+    turn(&mut look);
+    for reconnecting in [true, false, true] {
+        assert!(look.as_mut().unwrap().shown(reconnecting) == Some(Offer::SignIn));
+    }
+    for offer in [Offer::Changed, Offer::Unlock] {
+        let (mut look, tell, _) = pending();
+        tell.send(offer).unwrap();
+        turn(&mut look);
+        assert!(look.as_mut().unwrap().shown(true).is_none());
+        assert!(look.as_mut().unwrap().shown(false) == Some(offer));
+    }
+    for cause in [laminar_live::TAKEN_OVER, laminar_live::REMOVED, laminar_live::DISCONNECTED, laminar_live::BUSY, "signed"] {
+        let (mut look, tell, _) = pending();
+        tell.send(Offer::SignIn).unwrap();
+        Look::turn(&mut look, &host, System::Mac, cause, cause == "signed");
+        assert!(look.is_none());
+    }
+}
+
+#[test]
+fn mac_sign_in_chooses_one_credential() {
+    let code = || Some(Kept { pc: "old".into(), hello: "sign".into() });
+    assert_eq!(Access::mac(b"{}", || None).row(), 3);
+    let old = Access::mac(b"{}", code);
+    assert_eq!(old.row(), 2);
+    assert_eq!(old.keys(), Some(("old", Some("sign"))));
+    let mut saved = serde_json::json!({
+        "pin": "mac", "cert": [], "secret": [], "key": [],
+        "login": { "mine": "", "mac": null, "changed": true }
+    });
+    let blocked = Access::mac(&serde_json::to_vec(&saved).unwrap(), || panic!());
+    assert_eq!(blocked.row(), 5);
+    assert!(blocked.keys().is_none());
+    saved["login"]["changed"] = false.into();
+    assert_eq!(Access::mac(&serde_json::to_vec(&saved).unwrap(), code).row(), 2);
+    saved["login"]["mine"] = format!("{}==", "A".repeat(86)).into();
+    saved["login"]["mac"] = serde_json::json!({
+        "key": "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "port": 8795
+    });
+    let paired = Access::mac(&serde_json::to_vec(&saved).unwrap(), || panic!());
+    assert_eq!(paired.row(), 4);
+    assert!(matches!(paired.keys(), Some((_, None))));
 }

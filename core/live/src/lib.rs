@@ -644,6 +644,8 @@ mod client;
 mod deskpad;
 mod dictate;
 mod ffi;
+#[cfg(target_os = "macos")]
+mod login;
 
 /// How the network by itself does, as Sessions names it among the reasons
 /// (history.rs): 2 all well, 1 slowing, 0 in trouble. The mark in a viewer's bar

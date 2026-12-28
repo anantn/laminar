@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -230,6 +231,16 @@ class Main : ComponentActivity() {
             }
         }
         LaunchedEffect(pages.toList()) { failure = "" }
+        // One look beside each redial. A slow one can span several turns.
+        val seek = state.optLong("seek")
+        if (open && seek != 0L) LaunchedEffect(target, seek) {
+            val route = login(this@Main, target.address, state.optBoolean("mac"))
+            if (route != Login.Paired && route != Login.Code) return@LaunchedEffect
+            snapshotFlow { state.optInt("turn") }.first {
+                loginAnswers(this@Main, target.address, route, target.routes)
+            }
+            ask("op" to "login-seen", "dir" to filesDir.path, "address" to target.address, "seek" to seek)
+        }
         // Back from the code leaves the pairing page too, or it would ask again.
         val stop = { close(); if (pages.lastOrNull() is Page.Pair) pages.removeAt(pages.lastIndex) }
         val streaming = open && state.optBoolean("streamed")
@@ -357,12 +368,18 @@ class Main : ComponentActivity() {
         val host = state.getString("text")
         // It may be there with nobody signed in. Looks for as long as this shows.
         val mac = state.optBoolean("mac")
-        var away by remember(target.address, state.getString("why")) { mutableStateOf(false) }
+        var changed by remember(target.address, state.getString("why")) { mutableStateOf(false) }
+        var away by remember(target.address, state.getString("why")) { mutableStateOf(state.getString("why") == "signedOut") }
         LaunchedEffect(target.address, state.getString("why")) {
             if (!mac && !state.optBoolean("windows")) return@LaunchedEffect
             if (state.getString("why") in listOf("taken", "ended", "removed", "busy")) return@LaunchedEffect
-            val access = Access.of(this@Main, target.address) ?: return@LaunchedEffect
-            while (!away) { away = access.answers(target.routes); delay(4000) }
+            while (!away) {
+                val route = login(this@Main, target.address, mac)
+                changed = route == Login.Changed
+                if (changed || route == Login.Off) return@LaunchedEffect
+                away = loginAnswers(this@Main, target.address, route, target.routes)
+                delay(4000)
+            }
         }
         val (title, text) = if (away) {
             if (mac) F("No one is signed in to {name}", host) to T("Sign in from here to continue.")
@@ -379,7 +396,7 @@ class Main : ComponentActivity() {
         BackHandler { back() }
         Mark(0, 36f)
         Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-        Text(locked.says.ifEmpty { text }, Modifier.widthIn(max = 420.dp), color = haze, textAlign = TextAlign.Center)
+        Text(if (changed) loginChanged(host) else locked.says.ifEmpty { text }, Modifier.widthIn(max = 420.dp), color = haze, textAlign = TextAlign.Center)
         val again = when {
             away -> if (mac) T("Sign in") else T("Unlock here")
             state.getString("why") == "removed" -> T("Pair again")

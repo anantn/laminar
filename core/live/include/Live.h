@@ -946,8 +946,19 @@ void live_locked_free(struct Locked *l);
 void live_locked_stop(const struct Locked *l);
 
 /**
- * Runs until it is over, on a thread of its own: why it ended. `kept` is what
- * live_locked_join gave for this PC, `host` its address without a port.
+ * Viewer. Persist Settings.saved[0..length] whenever live_new_pairing says so.
+ * Pass those saved bytes for one computer and a 1024-byte temporary buffer.
+ * 1 writes a NUL-terminated secret for live_locked_open (pc.port as before).
+ * No Sign callback for this secret. Wipe it after use. No extra storage needed.
+ * 0 means unavailable. -1 means the Mac key changed. Refuse all login attempts
+ * until unpaired and paired again. -2 means the buffer is too small.
+ * Credentials from live_locked_join still require Sign. Never change their format.
+ */
+int32_t live_locked_mac(const uint8_t *saved, size_t length, char *out, size_t room);
+
+/**
+ * Runs until it is over, on a thread of its own. Returns why it ended.
+ * Pass kept from live_locked_join or live_locked_mac and a host without a port.
  */
 LockedEnd live_locked_open(const struct Locked *l,
                            const char *kept,
@@ -2044,6 +2055,14 @@ void live_touch_desktop(double width,
  * a scaled desktop, so the host drew width x scale pixels.
  */
 int32_t live_desktop_scale(struct Live *l, int32_t scale);
+
+#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+/**
+ * Main Mac host only. Sync the account's list and return pending names as JSON.
+ * Call on startup, on pairing changes and while watching the switch.
+ */
+int32_t live_login_sync(const struct Settings *settings, bool control, char *out, size_t room);
+#endif
 
 /**
  * Borrow the context until disconnect. Service returns the idle wait in

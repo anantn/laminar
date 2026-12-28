@@ -21,7 +21,7 @@ mkdir -p "$bin" "$stage/Contents/Resources"
 cp core/apple/Laminar.icns "$stage/Contents/Resources/"
 cp target/release/laminar-door "$bin/"
 xcrun swiftc -target arm64-apple-macos26.0 -O -wmo -parse-as-library -module-cache-path target/swift-cache \
-  -import-objc-header hosts/mac/login/login.h hosts/mac/login/*.swift target/release/liblaminar_login.a -o "$bin/laminar-login"
+  -import-objc-header hosts/mac/login/login.h hosts/mac/login/{Login,Screen,Input}.swift target/release/liblaminar_login.a -o "$bin/laminar-login"
 cat > "$stage/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

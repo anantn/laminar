@@ -70,6 +70,7 @@ struct Up {
 }
 pub struct View {
     step: Step,
+    login: bool,
     up: Option<Up>,
     /// The highest number a picture had, of any screen.
     last: Option<Picture>,
@@ -83,7 +84,13 @@ impl View {
     pub fn new(key: &Key, pc: &Public, now: u64) -> Result<(View, Vec<u8>)> {
         let (dial, first) = Dial::new(key, pc)?;
         let step = Step::Dialing(dial, now + ANSWER);
-        Ok((View { step, up: None, last: None, said: now, asked: now, heard: now }, first.to_vec()))
+        Ok((View { step, login: false, up: None, last: None, said: now, asked: now, heard: now }, first.to_vec()))
+    }
+    /// Only for a Mac pinned through ordinary pairing. A code always uses new().
+    pub fn login(key: &Key, mac: &Public, now: u64) -> Result<(View, Vec<u8>)> {
+        let (mut view, first) = Self::new(key, mac, now)?;
+        view.login = true;
+        Ok((view, first))
     }
     fn say(&mut self, ask: Ask, now: u64) -> Result<Vec<u8>> {
         let (Step::Asking(line) | Step::Asked(line, _) | Step::Seated(line)) = &mut self.step else { return Err(Bad) };
@@ -103,6 +110,10 @@ impl View {
         let mut line = match std::mem::replace(&mut self.step, Step::Over) {
             Step::Dialing(dial, _) => {
                 let (line, mark) = dial.finish(record)?;
+                if self.login {
+                    self.step = Step::Asked(line, now + ANSWER);
+                    return Ok((Some(self.say(Ask::Here, now)?), None));
+                }
                 self.step = Step::Asking(line);
                 let here = self.say(Ask::Here, now)?;
                 return Ok((Some(here), Some(Show::Agree(person::connecting(&mark)))));
@@ -131,6 +142,7 @@ impl View {
             Tell::Ready | Tell::Busy => return Err(Bad),
             Tell::Still => return Ok((None, None)),
             Tell::Begin { screen, kind, width, height } => {
+                sure(!self.login || kind == Kind::SignIn)?;
                 let size = (width, height);
                 self.up = Some(Up { screen, kind, size, coming: None, whole: None, shown: None, since: 0, next_click: 0 });
                 Show::Begin { kind, width, height }

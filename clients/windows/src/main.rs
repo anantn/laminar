@@ -178,10 +178,11 @@ fn over_shot(app: &mut App, what: &str, out: &str) -> Result<()> {
         app.v1_code = Some(Code { digits: "4827".into(), until, again: kind == "-again", ssh: kind == "-ssh", copied: None, buttons: vec![] });
         return app.v1_show_code();
     }
-    if ["taken", "ended", "removed", "busy", "away", "mac-away"].contains(&what) {
+    if ["taken", "ended", "removed", "busy", "away", "mac-away", "mac-changed"].contains(&what) {
         let away = match what {
-            "away" => Some(locked::System::Windows),
-            "mac-away" => Some(locked::System::Mac),
+            "away" => Some(locked::Offer::Unlock),
+            "mac-away" => Some(locked::Offer::SignIn),
+            "mac-changed" => Some(locked::Offer::Changed),
             _ => None,
         };
         let creator = app.canvas.texture_creator();
@@ -544,18 +545,29 @@ fn load(path: &std::path::Path) -> Result<Vec<Computer>> {
 }
 /// First in the list, and saved.
 fn keep(host: &Computer, hosts: &mut Vec<Computer>, path: &std::path::Path) -> Result<()> {
-    if beside().is_none() {
-        let before = hosts.iter().find(|h| h.address == host.address);
-        // Compare with the pairing used for the dial, even on later retries.
-        // A reconnect mustn't undo Remove or a newer pairing.
-        let _lock = storage::lock(path)?;
-        let mut all = load(path)?;
-        if all.iter().find(|h| h.address == host.address).map(|h| &h.saved) == before.map(|h| &h.saved) {
+    let side = beside().is_some();
+    if side && !cfg!(windows) { return Ok(()); }
+    keep_opened(host, hosts, path, side)
+}
+
+fn keep_opened(host: &Computer, hosts: &mut Vec<Computer>, path: &std::path::Path, side: bool) -> Result<()> {
+    let before = hosts.iter().find(|h| h.address == host.address);
+    if side && before.is_none_or(|c| c.saved == host.saved) { return Ok(()); }
+    // A reconnect mustn't undo Remove or a newer pairing.
+    let _lock = storage::lock(path)?;
+    let mut all = load(path)?;
+    if all.iter().find(|h| h.address == host.address).map(|h| &h.saved) == before.map(|h| &h.saved) {
+        if side {
+            // Another monitor shares the pairing, but never renames or moves the computer.
+            if let Some(c) = all.iter_mut().find(|h| h.address == host.address) {
+                c.saved.clone_from(&host.saved);
+            }
+        } else {
             all.retain(|c| c.address != host.address);
             all.insert(0, host.clone());
-            save(path, &all)?;
-            *hosts = all;
         }
+        save(path, &all)?;
+        *hosts = all;
     }
     Ok(())
 }
@@ -639,7 +651,7 @@ fn dial(
                 || ui.borrow().v1_signed.is_some_and(|t| std::time::Instant::now() < t);
             let steady = lost.is_some_and(|t| t.elapsed() < Duration::from_millis(laminar_live::REDIAL_FOR_MS.into()));
             let delay = retry_delay(retry, quick || ui.borrow().v1_waking, steady, resized.map(|t| t.elapsed()));
-            if !ui.borrow_mut().v1_wait(delay, &last, streamed)? {
+            if !ui.borrow_mut().v1_wait(delay, &last, streamed, &host)? {
                 // The computer doesn't know this device: the list offers
                 // pairing again (the saved pairing stays until that works).
                 if hud::forgotten(&last) {
@@ -655,6 +667,7 @@ fn dial(
             let mut app = ui.borrow_mut();
             if app.v1_since.is_none() {
                 app.v1_waking = false;
+                app.v1_look = None;
             }
             if person && !connected && !app.v1_waking && !app.waiting_for_mac() && laminar_live::wake::silent(&last) {
                 app.v1_waking = laminar_live::wake::start(&host.saved, None);
@@ -724,7 +737,6 @@ fn dial(
                     .map(|d| (d, saved))
             })
         };
-        ui.borrow_mut().redial = (!host.saved.is_empty()).then(|| make_redial(host.saved.clone()));
         let (words, heard) = std::sync::mpsc::channel();
         *WORDS.lock().unwrap() = Some(words);
         // What a failed connect leaves: the pairing, if the computer let this device in first.
@@ -804,6 +816,7 @@ fn dial(
         });
         let new = std::mem::take(&mut *new.lock().unwrap());
         if attempt.is_err() && !new.is_empty() && new != host.saved {
+            ui.borrow_mut().v1_look = None;
             host.saved = new;
             keep(&host, hosts, path)?;
         }
@@ -813,13 +826,8 @@ fn dial(
                 restarting = None;
                 resized = None;
                 lost = None;
-                // Just paired: the pairing it saved dials alongside from now
-                // on, so this first session also comes back from a silent host.
-                let mut app = ui.borrow_mut();
-                if app.redial.is_none() && !host.saved.is_empty() {
-                    app.redial = Some(make_redial(host.saved.clone()));
-                }
-                drop(app);
+                // An old pairing may just have acquired or pinned a login key.
+                ui.borrow_mut().redial = (!host.saved.is_empty()).then(|| make_redial(host.saved.clone()));
                 viewer
             }
             // The computer said no: the first window's session is over, or the monitor is gone.
@@ -892,6 +900,7 @@ fn dial(
         let result = app.stream(
             &mut viewer,
             &mut streamed,
+            &host,
             #[cfg(not(target_vendor = "apple"))]
             gpu.as_ref(),
             #[cfg(windows)]
@@ -1308,11 +1317,12 @@ impl App {
         let (w, h) = self.v1_frame(&mut p)?;
         let host = self.v1_host.clone();
         let secs = self.v1_since.map_or(0., |t| t.elapsed().as_secs_f64());
-        let mac_away = self.v1_system == locked::System::Mac && self.v1_look.as_ref().is_some_and(|l| l.there);
-        if mac_away || secs >= self.v1_patience(again).as_secs_f64() {
+        let lost = secs >= self.v1_patience(again).as_secs_f64();
+        let offer = self.v1_look.as_mut().and_then(|l| l.shown(again && !lost));
+        if offer.is_some() || lost {
             // Retrying behind the Lost sheet: keep it up while this attempt runs.
             let address = self.v1_address.clone();
-            hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, again, mac_away.then_some(self.v1_system))?;
+            hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, again, offer)?;
         } else if again {
             hud::chip(&mut self.canvas, &mut p, w, h, &host, secs, cause)?;
         } else {
@@ -1320,6 +1330,19 @@ impl App {
             self.v1_connecting_mark(&mut p, w, h, &host)?;
         }
         ensure!(present(&mut self.canvas), "SDL present failed");
+        Ok(())
+    }
+
+    /// Beside a silent stream: when someone signs out of a Mac, its login window answers long
+    /// before the session is given up. An error then, and `v1_wait` offers the sign-in.
+    fn login_window(&mut self, host: &Computer, stalled: bool, now: f64, looked: &mut f64) -> Result<()> {
+        if !stalled || self.v1_system != locked::System::Mac {
+            self.v1_look = None;
+        } else if now >= *looked {
+            *looked = now + 1.;
+            locked::Look::turn(&mut self.v1_look, host, self.v1_system, "", false);
+            ensure!(self.v1_look.as_mut().and_then(|l| l.shown(true)).is_none(), "no one is signed in there");
+        }
         Ok(())
     }
 
@@ -1461,7 +1484,7 @@ impl App {
     /// the Lost sheet, which stays up through the retries behind it until
     /// Reconnect or Back. Returns false to go back to the computers; true to
     /// try again (now or after `delay`).
-    fn v1_wait(&mut self, delay: Duration, cause: &str, streamed: bool) -> Result<bool> {
+    fn v1_wait(&mut self, delay: Duration, cause: &str, streamed: bool, computer: &Computer) -> Result<bool> {
         let creator = self.canvas.texture_creator();
         let k = ui_scale(self.canvas.window());
         let mut p = ui::Painter::new(&creator, k);
@@ -1479,19 +1502,17 @@ impl App {
         let patience = self.v1_patience(streamed);
         let lost = |since: std::time::Instant| taken || since.elapsed() >= patience;
         let address = self.v1_address.clone();
-        if !taken && !hud::forgotten(cause) && !self.waiting_for_mac() && self.v1_look.is_none() {
-            self.v1_look = locked::Look::start(&address, self.v1_system);
-        }
+        let signed = self.v1_signed.is_some_and(|until| start < until);
+        locked::Look::turn(&mut self.v1_look, computer, self.v1_system, cause, signed);
         let mut page = locked::Locked::new(&creator, &address, &host, self.v1_system);
         while taken || page.open || start.elapsed() < delay {
-            // It answers, but no host does: nobody is signed in there.
-            let away = !taken && self.v1_look.as_mut().is_some_and(|l| l.poll());
+            let offer = self.v1_look.as_mut().and_then(|l| l.shown(streamed && !lost(since)));
+            let away = matches!(offer, Some(locked::Offer::SignIn | locked::Offer::Unlock));
             page.poll(None);
             if page.done {
                 self.v1_since = None;
                 self.v1_signed = Some(locked::signed_in(self.v1_system));
                 if self.v1_system == locked::System::Mac {
-                    self.v1_look = None;
                     emit(serde_json::json!({"event": "signed-in"}));
                 }
                 return Ok(true);
@@ -1557,7 +1578,7 @@ impl App {
                 std::thread::sleep(Duration::from_millis(16));
                 continue;
             }
-            if !lost(since) && !away {
+            if !lost(since) && offer.is_none() {
                 if streamed {
                     hud::chip(&mut self.canvas, &mut p, w, h, &host, since.elapsed().as_secs_f64(), cause)?;
                 } else {
@@ -1568,7 +1589,7 @@ impl App {
                     self.canvas.window().set_title(&host)?;
                     self.canvas.window_mut().show();
                 }
-                buttons = Some(hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, streamed, away.then_some(self.v1_system))?);
+                buttons = Some(hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, streamed, offer)?);
             }
             page.notice(&mut self.canvas, &mut p, (w, h), FRect::new(0., 0., 0., 0.))?;
             // LAMINAR_WAIT_SHOT=PREFIX: save PREFIX-wait.bmp and PREFIX-lost.bmp once each (Deck screenshots).
@@ -1595,6 +1616,26 @@ impl App {
         }
         Ok(true)
     }
+}
+
+#[test]
+fn another_window_saves_the_pairing_without_moving_or_renaming_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("computers.json");
+    let old = Computer { address: "two".into(), name: "desk".into(), saved: vec![1] };
+    let mut hosts = vec![Computer { address: "one".into(), ..Default::default() }, old.clone()];
+    save(&path, &hosts)?;
+    let mut stale = hosts.clone();
+    let next = Computer { saved: vec![2], name: String::new(), ..old.clone() };
+    keep_opened(&next, &mut hosts, &path, true)?;
+    assert_eq!(hosts[1].saved, [2]);
+    assert_eq!(load(&path)?[1].name, "desk");
+    keep_opened(&Computer { saved: vec![3], ..old.clone() }, &mut stale, &path, true)?;
+    assert_eq!(load(&path)?[1].saved, [2]);
+    save(&path, &[])?;
+    keep_opened(&old, &mut hosts, &path, true)?;
+    assert!(load(&path)?.is_empty());
+    Ok(())
 }
 
 #[test]

@@ -37,6 +37,7 @@ struct Allowed {
     program: Option<u64>,
     last: Option<Vec<u8>>,
     list: List,
+    paired: crate::paired::Paired,
 }
 impl Allowed {
     fn update(&mut self, bytes: Vec<u8>) -> laminar_locked::Result<bool> {
@@ -62,16 +63,20 @@ impl Allowed {
             STOP.store(true, Ordering::Relaxed); // launchd starts the new one
         }
         files::repair();
-        self.update(files::bytes().unwrap_or_default()).unwrap_or_else(|_| {
-            note("The list can't be read. No device can connect");
+        let changed = self.paired.refresh();
+        changed | self.update(files::bytes().unwrap_or_default()).unwrap_or_else(|_| {
+            note("Ignoring unreadable list of devices allowed by code");
             true
         })
     }
     fn any(&self) -> bool {
-        !self.list.devices().is_empty()
+        self.paired.any() || !self.list.devices().is_empty()
+    }
+    fn apply(&self, hand: &mut Hand) -> Vec<Do> {
+        hand.allow_login(self.list.here(None), self.paired.devices())
     }
     fn name(&self, id: u32) -> &str {
-        self.list.devices().iter().find(|d| d.id == id).map_or("?", |d| &d.name)
+        self.list.devices().iter().find(|d| d.id == id).map_or_else(|| self.paired.name(id).unwrap_or("?"), |d| &d.name)
     }
 }
 
@@ -260,7 +265,7 @@ impl Arm {
             if tick.elapsed() >= Duration::from_secs(1) {
                 tick = Instant::now();
                 if allowed.refresh() {
-                    let out = self.hand.allow(allowed.list.here(None));
+                    let out = allowed.apply(&mut self.hand);
                     self.carry(out, allowed)?;
                     if !allowed.any() {
                         break;
@@ -289,9 +294,11 @@ impl Arm {
 }
 
 fn serve(key: &Key, allowed: &mut Allowed) -> Done {
+    let mut hand = Hand::new(key.clone(), vec![]);
+    allowed.apply(&mut hand);
     let mut arm = Arm {
         door: Door::start(&files::door())?,
-        hand: Hand::new(key.clone(), allowed.list.here(None)),
+        hand,
         viewer: None,
         picture: Picture::default(),
         began: Instant::now(),

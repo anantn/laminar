@@ -41,14 +41,62 @@ struct LockedAccess: Codable {
   }
   static func forget(_ id: String) { SecItemDelete(item(id) as CFDictionary) }
 
-  /// The login window can answer before the host starts. No face or finger needed.
-  func answers(_ hosts: [String]) async -> Bool {
+  enum Route {
+    case off, paired, code, changed
+
+    static func choose(_ result: Int32, code: @autoclosure () -> Bool) -> Route {
+      switch result {
+      case 1: return .paired
+      case 0: return code() ? .code : .off
+      case -1: return .changed
+      default: return .off
+      }
+    }
+  }
+
+  // Keep the credential out of Swift strings, including while checking the row.
+  static func withMac<R>(_ computer: Computer, _ use: (Int32, UnsafePointer<CChar>) -> R) -> R {
+    withUnsafeTemporaryAllocation(of: CChar.self, capacity: 1024) { buffer in
+      let out = buffer.baseAddress!
+      defer { _ = memset_s(out, buffer.count, 0, buffer.count) }
+      #if UI_TEST
+      let preview: String? = argument("--computers-preview") ?? computer.id
+      #elseif FIXTURE && targetEnvironment(simulator)
+      let preview = argument("--computers-preview")
+      #else
+      let preview: String? = nil
+      #endif
+      if let example = preview {
+        out.initialize(to: 0)
+        return use(example == "mac-login-on" ? 1 : example == "mac-login-changed" ? -1 : 0, out)
+      }
+      let result = Session.secret(computer.id)?.withUnsafeBytes {
+        live_locked_mac($0.bindMemory(to: UInt8.self).baseAddress, $0.count, out, buffer.count)
+      } ?? 0
+      return use(result, out)
+    }
+  }
+
+  static func route(_ computer: Computer) -> Route {
+    guard computer.mac == true else { return of(computer) == nil ? .off : .code }
+    return withMac(computer) { result, _ in Route.choose(result, code: of(computer) != nil) }
+  }
+
+  /// The login window can answer before the host starts.
+  static func answers(_ computer: Computer, route: Route, hosts: [String]) async -> Bool {
     #if UI_TEST
-    if pc.isEmpty { return true }
-    #endif
+    return route == .paired || route == .code
+    #else
     struct Kept: Decodable { struct PC: Decodable { let port: UInt16 }; let pc: PC }
-    guard let port = (try? JSONDecoder().decode(Kept.self, from: Data(pc.utf8)))?.pc.port,
-      let port = NWEndpoint.Port(rawValue: port) else { return false }
+    let number: UInt16
+    if route == .paired {
+      number = 8795  // The only port live_locked_mac accepts.
+    } else {
+      guard route == .code, let access = of(computer),
+        let saved = try? JSONDecoder().decode(Kept.self, from: Data(access.pc.utf8)) else { return false }
+      number = saved.pc.port
+    }
+    guard let port = NWEndpoint.Port(rawValue: number) else { return false }
     for host in hosts {
       let tcp = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
       let up = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
@@ -67,6 +115,7 @@ struct LockedAccess: Codable {
       if up { return true }
     }
     return false
+    #endif
   }
 
   static var possible: Bool {
@@ -87,8 +136,13 @@ struct LockedAccess: Codable {
 extension Computer {
   var canSignIn: Bool { mac == true || windows == true }
   var reachTitle: String {
-    mac == true ? T("Sign in to \(title) remotely") : T("Use \(title) when it’s locked")
+    mac == true ? T("Sign in remotely") : T("Use \(title) when it’s locked")
   }
+
+  var loginChanged: String {
+    T("\(title) looks like a different Mac. Remove it here and pair again to sign in remotely.")
+  }
+  var loginOff: String { T("Turn on “Sign in remotely” in Laminar on \(title).") }
 
   /// An address without its port, as the second connection has its own.
   static func bare(_ address: String) -> String {
@@ -105,7 +159,7 @@ extension Computer {
 
 /// How it ended (LockedEnd in the core).
 enum LockedOver {
-  case stopped, unreachable, refused, lost, disagreed, busy, joined, wrongCode, slow
+  case stopped, unreachable, refused, lost, disagreed, busy, joined, wrongCode, slow, changed
   init(_ end: Int32) {
     self = switch UInt32(end) {
     case LockedEnd_Unreachable.rawValue: .unreachable
@@ -163,16 +217,31 @@ private final class LockedRun: @unchecked Sendable {
   private var me: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
 
   /// Tries the addresses in turn until one answers.
-  func open(_ access: LockedAccess, at hosts: [String]) {
+  func open(_ computer: Computer, at hosts: [String]) {
     start { [self] in
-      guard let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: access.key, authenticationContext: context)
+      func dial(_ kept: UnsafePointer<CChar>) -> LockedOver {
+        var end = LockedOver.unreachable
+        for host in hosts where end == .unreachable {
+          end = LockedOver(live_locked_open(live, kept, host, Self.call, me))
+        }
+        return end
+      }
+      if computer.mac == true {
+        let result: LockedOver? = LockedAccess.withMac(computer) { status, kept in
+          switch status {
+          case 1: return dial(kept)
+          case 0: return nil
+          case -1: return .changed
+          default: return .refused
+          }
+        }
+        if let result { return (result, "") }
+      }
+      guard let access = LockedAccess.of(computer),
+        let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: access.key, authenticationContext: context)
       else { return (.disagreed, "") }
       self.key = key
-      var end = LockedOver.unreachable
-      for host in hosts where end == .unreachable {
-        end = LockedOver(live_locked_open(live, access.pc, host, Self.call, me))
-      }
-      return (end, "")
+      return (access.pc.withCString(dial), "")
     }
   }
   func join(_ host: String, name: String) {
@@ -302,8 +371,12 @@ private final class LockedRun: @unchecked Sendable {
     if !open { (password, asked) = ("", kind == .prompt) }
     (says, open, self.locked) = ("", true, locked)
     guard run == nil else { return soon() }
-    guard let access = LockedAccess.of(computer) else { return end(.refused) }
     (name, place, mac) = (computer.title, Self.place(of: computer), computer.mac == true)
+    switch LockedAccess.route(computer) {
+    case .off: return end(.refused)
+    case .changed: return end(.changed)
+    default: break
+    }
     let run = LockedRun(reason: mac ? T("Sign in") : T("Unlock \(name) or answer its prompts"))
     run.tell = { [weak self, weak run] in
       // One that was stopped has nothing more to say, also not about the next one.
@@ -312,7 +385,7 @@ private final class LockedRun: @unchecked Sendable {
     }
     self.run = run
     #if !UI_TEST
-    run.open(access, at: computer.bares(answered))
+    run.open(computer, at: computer.bares(answered))
     #endif
   }
   /// The page goes, the place stays until the session ends or the PC says so.
@@ -406,6 +479,8 @@ private final class LockedRun: @unchecked Sendable {
     guard shown else { return }
     switch end {
     case .unreachable: over(saying: T("Can’t reach \(name)"), T("It may be off or on another network."))
+    case .changed: over(saying: T("\(name) looks like a different Mac. Remove it here and pair again to sign in remotely."))
+    case .refused where mac: over(saying: T("This \(Self.device) is no longer allowed"), T("Turn on “Sign in remotely” in Laminar on \(name)."))
     case .refused: over(saying: T("This \(Self.device) is no longer allowed"), T("Set it up again here."))
     case .busy: over(saying: T("Another device is using this screen"))
     // The login window can disappear with its connection.
@@ -922,8 +997,32 @@ struct LockedRow: View {
   let computer: Computer
   @State private var allowed = false
   @State private var setting = false
+  @State private var login = LockedAccess.Route.off
   var body: some View {
-    if computer.canSignIn && LockedAccess.possible {
+    if computer.mac == true {
+      LabeledContent {
+        switch login {
+        case .paired: Text(T("On"))
+        case .code:
+          Menu(T("On")) {
+            Button(T("Turn off"), role: .destructive) {
+              LockedAccess.forget(computer.id)
+              login = LockedAccess.route(computer)
+            }
+          }.fixedSize()
+        default: Text(T("Off"))
+        }
+      } label: {
+        Text(computer.reachTitle)
+        if login == .off || login == .changed {
+          Text(login == .changed ? computer.loginChanged : computer.loginOff).fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .task(id: computer.id) { login = LockedAccess.route(computer) }
+      .onReceive(NotificationCenter.default.publisher(for: Session.savedPairing).receive(on: RunLoop.main)) { _ in
+        login = LockedAccess.route(computer)
+      }
+    } else if computer.windows == true && LockedAccess.possible {
       LabeledContent(computer.reachTitle) {
         if allowed {
           Menu(T("On")) {
@@ -1024,7 +1123,6 @@ struct LockedSetup: View {
   func text(_ computer: Computer) -> String {
     let pc = computer.title
     return switch end {
-    case .joined where computer.mac == true: T("You can now sign in to \(pc) from this \(LockedLink.device).")
     case nil: T("At \(pc) itself, open Laminar, click Allow a device, and type this code.")
     case .joined: T("You can now unlock \(pc), sign in, and answer permission prompts from this \(LockedLink.device).")
     case .wrongCode: T("Get a new code and type it in Laminar on \(pc).")

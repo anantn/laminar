@@ -28,11 +28,11 @@ Install [Tailscale](https://tailscale.com) on both the host and the viewer, sign
 
 ## If no one is signed in to the Mac
 
-After a restart, or after someone signed out, a Mac shows its login window, and sharing hasn't started yet. A device can still sign in there if you allowed it before, at the Mac: choose *This Mac* and, under *Sign in to this Mac remotely*, *Allow a device…*. macOS asks for an administrator, and you type the code that the device shows. This works from Mac, iPhone, iPad, Android, and Windows viewers.
+After a restart, or after someone signed out, a Mac shows its login window, and sharing hasn't started yet. To sign in there from a paired device, first open *This Mac* in Laminar on the Mac, turn on *Sign in remotely* and answer macOS’s administrator question. Connect once from each device while someone is signed in. This works from Mac, iPhone, iPad, Android, and Windows viewers.
 
 If FileVault is on, someone first has to type the password at the Mac after a restart. Until then the disk is locked, and Laminar can't run.
 
-Remove the allowed devices on the same page before you delete Laminar. Otherwise the helper for the login window stays on the Mac.
+Before deleting Laminar, turn off *Sign in remotely* in every account that uses it and remove any devices still listed under *Allowed with a code*. Deleting the app alone leaves the login helper and its list of devices on the Mac.
 
 ## In a browser
 

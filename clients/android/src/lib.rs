@@ -2,7 +2,7 @@
 //! stream's window. Kotlin draws everything else and talks through the few
 //! functions at the end.
 #![cfg(target_os = "android")]
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use laminar_live::{
     Action, DEFAULT_SCREEN, Sample,
     clip::{Copied, News},
@@ -207,6 +207,14 @@ fn load(dir: &Path) -> Vec<Computer> {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
+// Only the native caller receives the temporary credential. Never put it in a page's JSON.
+#[unsafe(no_mangle)]
+extern "C" fn android_login(dir: *const c_char, address: *const c_char, out: *mut c_char, room: usize) -> i32 {
+    let address = string(address);
+    let Some(c) = load(Path::new(&string(dir))).into_iter().find(|c| c.address == address && c.mac) else { return 0 };
+    unsafe { laminar_live::locked::live_locked_mac(c.saved.as_ptr(), c.saved.len(), out, room) }
+}
+
 fn store(dir: &Path, list: &[Computer]) -> Result<()> {
     let new = dir.join("computers.new");
     let mut file = fs::File::create(&new)?;
@@ -227,6 +235,9 @@ struct State {
     streamed: bool,
     /// See `reason`.
     why: &'static str,
+    /// Which try to reconnect may look for the login window, and which dial of it.
+    seek: usize,
+    turn: u32,
     /// Something to show once. Reading the state takes it.
     notice: String,
     /// Files and images on their way, and files copied there that can be
@@ -284,6 +295,7 @@ fn tell(state: &Mutex<State>, notice: impl Into<String>) {
 }
 fn say(state: &Mutex<State>, phase: &'static str, text: impl Into<String>) {
     let mut s = state.lock().unwrap();
+    s.seek = 0;
     s.streamed |= phase == "streaming";
     (s.phase, s.text, s.why) = (phase, text.into(), "");
 }
@@ -309,6 +321,8 @@ enum Event {
     Covered(f32, f32),
     /// True after signing in from the login window.
     Again(bool),
+    /// It answered for this try and this pairing.
+    Login(usize, Vec<u8>),
     Stop,
 }
 // The window is a counted reference that moves to the session's thread.
@@ -351,6 +365,14 @@ enum End {
     /// Another screen (0) or bandwidth (1) was chosen in More: kept, and
     /// taken up by connecting again.
     Chose(u8, u32),
+    /// The stream went silent, and the Mac's login window answers: nobody is
+    /// signed in there. With the pairing that looked.
+    SignedOut(Vec<u8>),
+}
+/// The next `State::seek`.
+fn next_seek() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    NEXT.fetch_add(1, Relaxed)
 }
 /// A new session, its pairing, and the route it took.
 type Fresh = (Dialed, Vec<u8>, usize);
@@ -474,7 +496,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
     let (mut since, mut restarting) = (uptime(), f64::MIN);
     // It didn't answer the person's connect and was sent the packet that wakes it.
     let mut waking = false;
-    let mut after_mac_sign_in = false;
+    let mut after_sign_in = false;
     // The route in use, the dials that failed since one worked, and why.
     let (mut route, mut failed, mut told) = (0, 0, String::new());
     let mut fresh = None;
@@ -507,6 +529,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         } else {
             dial(route, code, &mut computer.saved, person)
         };
+        let mut signed_out = false;
         let error = match dialed {
             Ok(dialed) => {
                 let mut viewer = dialed.viewer(Box::new(Decoder(held.plane.clone(), r.av1)));
@@ -527,7 +550,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 store(&r.dir, &list)?;
                 viewer.log_frames(&logs);
                 (person, streamed, failed, waking) = (false, true, 0, false);
-                after_mac_sign_in = false;
+                after_sign_in = false;
                 told.clear();
                 say(state, "streaming", computer.title());
                 // Silent for 15 s, it dials again beside this session, by every
@@ -584,6 +607,10 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                         continue;
                     }
                     Ok(End::Left) => None,
+                    Ok(End::SignedOut(saved)) => {
+                        signed_out = saved == computer.saved;
+                        Some(anyhow!("no one is signed in there"))
+                    }
                     // The host may have ended it for the dial on its way.
                     Err(e) => {
                         let dial =
@@ -619,6 +646,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         }
         let quick = now - restarting < 30.;
         let why = reason(&cause, streamed);
+        let after_mac_sign_in = after_sign_in && computer.mac;
         if !after_mac_sign_in && person && !streamed && !waking && laminar_live::wake::silent(&cause) {
             waking = laminar_live::wake::start(&computer.saved, None);
             if waking {
@@ -638,7 +666,10 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
             "unreachable" => 5.,
             _ => 0.,
         };
-        let lost = now - since >= patience && !more;
+        let mut lost = signed_out || now - since >= patience && !more;
+        // Only a Mac: a PC's door answers all the time, so it says nothing about a
+        // connection that broke off for a moment.
+        let seek = why == "dropped" && cause != laminar_live::ASKING && !after_sign_in && computer.mac;
         let phase = match () {
             () if lost => "lost",
             () if streamed => "reconnecting",
@@ -648,8 +679,15 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         {
             let mut s = state.lock().unwrap();
             // Asking retries just like a dropped connection. Only the words differ.
-            let shown = if cause == laminar_live::ASKING { "asking" } else { why };
+            let shown = match () {
+                () if signed_out => "signedOut",
+                () if cause == laminar_live::ASKING => "asking",
+                () => why,
+            };
             (s.phase, s.why, s.streamed) = (phase, shown, streamed);
+            if lost || !seek {
+                s.seek = 0;
+            }
             // The first dial may never reach the stream that fills these in.
             (s.strip.mac, s.strip.windows) = (computer.mac, computer.windows);
             let title = computer.title();
@@ -669,21 +707,40 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         tries += 1;
         loop {
             let ready = !lost && (held.plane.1.get() || !streamed) && uptime() >= next;
-            if ready {
+            if ready && !seek {
                 break;
             }
-            let e = match events.recv_timeout(Duration::from_millis(50)) {
+            // On a change of route there is no pause, but the login window may
+            // already have answered during the dial.
+            let wait = if ready { Duration::ZERO } else { Duration::from_millis(50) };
+            let e = match events.recv_timeout(wait) {
                 Ok(e) => e,
+                Err(mpsc::RecvTimeoutError::Timeout) if ready => {
+                    let mut s = state.lock().unwrap();
+                    if s.seek == 0 {
+                        s.seek = next_seek();
+                    }
+                    s.turn = tries;
+                    break;
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => return Ok(()), // Another session took this one's place.
             };
             let was = held.plane.1.get();
             match held.take(e) {
                 Some(Event::Stop) => return Ok(()),
+                Some(Event::Login(seek, saved)) if seek != 0 && saved == computer.saved => {
+                    let mut s = state.lock().unwrap();
+                    if s.seek == seek {
+                        (s.seek, s.phase, s.why) = (0, "lost", "signedOut");
+                        lost = true;
+                    }
+                }
                 Some(Event::Again(signed_in)) => {
-                    after_mac_sign_in = signed_in && computer.mac;
+                    after_sign_in = signed_in;
                     (person, since, tries, failed, waking) = (true, uptime(), 0, 0, false);
                     let mut s = state.lock().unwrap();
+                    s.seek = 0;
                     s.phase = if streamed { "reconnecting" } else { "connecting" };
                     break;
                 }
@@ -747,6 +804,8 @@ fn stream(
     // Since when, the bytes then, and the pictures since: More's numbers.
     let (mut second, mut shown) = ((uptime(), 0u64), 0u32);
     let (mut fps, mut mbps) = (0, 0.);
+    // When a silent Mac's login window is looked for again.
+    let mut looked = 0.;
     // How far the picture is raised from the middle, in dp.
     let mut lift = 0.;
     let mut polled = 0.;
@@ -761,6 +820,11 @@ fn stream(
                     points.iter_mut().for_each(|p| p.y += lift);
                     pulse(touch.feed(viewer.live(), kind, &points, time)?, strip.picture);
                     tick = touch.next(time);
+                }
+                Event::Login(seek, saved) => {
+                    if seek != 0 && state.lock().unwrap().seek == seek {
+                        return Ok(End::SignedOut(saved));
+                    }
                 }
                 Event::Key(key, special) => touch.key(viewer.live(), key, special)?,
                 Event::Press(key, down) => touch.press(viewer.live(), key, down)?,
@@ -910,7 +974,21 @@ fn stream(
                 viewer.abandon(); // the new session replaces it: no Leave
                 return Ok(End::Fresh(Box::new(fresh)));
             }
-            state.lock().unwrap().phase = if silent > 2.5 { "reconnecting" } else { "streaming" };
+            {
+                let mut s = state.lock().unwrap();
+                s.phase = if silent > 2.5 { "reconnecting" } else { "streaming" };
+                // When someone signs out of a Mac, its login window answers long
+                // before this session is given up.
+                if silent <= 2.5 || !viewer.mac_host() {
+                    s.seek = 0;
+                } else if now >= looked {
+                    looked = now + 1.;
+                    if s.seek == 0 {
+                        s.seek = next_seek();
+                    }
+                    s.turn = s.turn.wrapping_add(1);
+                }
+            }
             if now - second.0 >= 1. {
                 let span = now - second.0;
                 fps = (f64::from(shown) / span).round() as u32;
@@ -1353,6 +1431,13 @@ extern "C" fn android_ask(request: *const c_char) -> *mut c_char {
             }
             // The address to use for what someone typed.
             Some("find") => return Ok(json!({"address": viewer::find(address)})),
+            Some("login-seen") => {
+                let all = load(Path::new(r["dir"].as_str().unwrap_or_default()));
+                if let Some(c) = all.into_iter().find(|c| c.address == address) {
+                    send(Event::Login(r["seek"].as_u64().unwrap_or(0) as usize, c.saved));
+                }
+                return Ok(json!({}));
+            }
             // How each paired computer announces itself: `Nearby` in Kotlin.
             Some("ids") => {
                 let all = load(Path::new(r["dir"].as_str().unwrap_or_default()));
