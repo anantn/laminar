@@ -132,6 +132,8 @@ public:
   void leave(bool gone) { left = gone; }
   // Whether the kept display stands alone (the real monitors are off).
   bool isolation() const { return isolated; }
+  // Whether the kept display is gone, as after the PC stood still for longer than its lease.
+  bool lost() const { return current && current->gone(); }
   UINT screenHz() const { return last[2]; }
   auto primarySize() const { return original.source(original.primary()); }
   // The current display's monitor as Windows lists it now, or none.

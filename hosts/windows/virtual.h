@@ -309,16 +309,24 @@ public:
     note("Virtual display %ux%u@%u, target %lx:%lx/%u\n", w, h, hz, target.adapter.HighPart,
          target.adapter.LowPart, target.id);
     ping = std::jthread([this](std::stop_token stop) {
+      auto last = GetTickCount64(); // the lease runs from here
+      ULONGLONG took = 0, longest = 0;
       while (!stop.stop_requested()) {
         Keep k{api, leaseId(guid), timeout, 0};
         // Version 3.8 answers with nothing at all, so nothing is asked for.
         auto began = GetTickCount64();
         if (!call(code(3, FILE_READ_ACCESS | FILE_WRITE_ACCESS), &k, sizeof(k))) {
           auto error = GetLastError();
-          fprintf(stderr, "Virtual display %08lx lost (%lu, asked for %llu ms)\n", guid.Data1, error, GetTickCount64() - began);
+          // Into laminar.log: nobody sees the host's console.
+          note("Virtual display %08lx lost (%lu, asked for %llu ms, %llu ms after the last time, "
+               "which took %llu ms, before that %llu ms apart at most)\n",
+               guid.Data1, error, GetTickCount64() - began, began - last, took, longest);
           lost = true;
           break;
         }
+        longest = std::max(longest, began - last);
+        last = began;
+        took = GetTickCount64() - began;
         if (WaitForSingleObject(stopPing.value, 250) != WAIT_TIMEOUT)
           break;
       }
@@ -370,6 +378,7 @@ public:
     });
     throw std::runtime_error("Extended display did not reach requested mode");
   }
+  bool gone() const { return lost; }
   void check() const override {
     if (lost)
       throw std::runtime_error("Virtual display lost");

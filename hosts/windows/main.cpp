@@ -899,9 +899,9 @@ int main(int argc, char **argv) try {
       if (display.w != s.width || display.h != s.height)
         throw std::runtime_error("The monitor changed during negotiation");
     } else if (virtualScreen && session &&
-               session->isolation() != (selectable && s.phone_session == 2)) {
-      // A kept display can't switch between alone and beside the real
-      // monitors: put everything back, then start again.
+               ((session->lost() && !prompt) || session->isolation() != (selectable && s.phone_session == 2))) {
+      // A kept display can't switch between alone and beside the real monitors, and one that
+      // Windows has lost doesn't come back: put everything back, then start again.
       phone.disconnect();
       monitors::hold(true);
       session = std::make_unique<ccd::Transaction>();
