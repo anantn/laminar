@@ -1,4 +1,5 @@
 import XCTest
+import notify
 
 @MainActor
 final class TVFocusTests: XCTestCase {
@@ -73,20 +74,48 @@ final class TVFocusTests: XCTestCase {
     }
   }
 
-  private func walk(_ name: String) throws {
-    if name == "steam-home" || name == "steam-more" {
-      let home = name == "steam-home"
-      let preview = home ? ["--tv-preview", "home-0-0"] : ["--ui-preview", "--ui-stream", "1920x1080", "--tv-more"]
-      let moves = home ? "up,down,left" : "up,up,up,up,up"
-      app.launchArguments = ["-AppleLanguages", "(en)", "--steam-moves", moves] + preview
-      app.launch()
-      defer { app.terminate() }
-      let start = app.buttons[home ? "Controllers" : "Show stats"]
-      let end = app.buttons[home ? "Add with your phone" : "Sound off"]
-      XCTAssertTrue(start.wait(for: \.hasFocus, toEqual: true, timeout: 4), "\(name) start")
-      XCTAssertTrue(end.wait(for: \.hasFocus, toEqual: true, timeout: 6), "\(name) end")
-      return
+  /// A Steam Controller moves one row at a time, through the same code as on a device.
+  /// Reading the controller itself has no simulator: see SteamPadTests and SteamMenuTests.
+  private func steam(home: Bool) throws {
+    app.launchArguments = ["-AppleLanguages", "(en)", "--steam-moves"]
+      + (home ? ["--tv-preview", "home-0-0"] : ["--ui-preview", "--ui-stream", "1920x1080", "--tv-more"])
+    app.launch()
+    defer { app.terminate() }
+    let what = home ? "steam-home" : "steam-more"
+    /// The row with the focus: its texts and its place, as two rows say no name while they are lit.
+    func lit() throws -> (text: String, y: CGFloat)? {
+      func texts(_ e: XCUIElementSnapshot) -> [String] { [e.label, e.value as? String ?? ""].filter { !$0.isEmpty } + e.children.flatMap(texts) }
+      func find(_ e: XCUIElementSnapshot) -> XCUIElementSnapshot? { e.hasFocus ? e : e.children.lazy.compactMap(find).first }
+      return find(try app.snapshot()).map { (texts($0).joined(separator: "|"), $0.frame.midY) }
     }
+    func wait(_ step: String, until good: ((text: String, y: CGFloat)) -> Bool) throws -> CGFloat {
+      var last: (text: String, y: CGFloat)?
+      for _ in 0..<40 {
+        last = try lit()
+        if let last, good(last) { return last.y }
+        Thread.sleep(forTimeInterval: 0.1)
+      }
+      throw Failure("\(step) is at \(last?.text ?? "nothing"), \(last?.y ?? 0)")
+    }
+    var y = try wait("\(what), the start") { $0.text.contains(home ? "Add with your phone" : "End session") }
+    Thread.sleep(forTimeInterval: 0.5)
+    // Up through the whole menu and down again. Nil is a row without a name.
+    let steps: [(String, String?)] = home ? [("up", "Controllers"), ("down", nil), ("left", "Add with your phone")]
+      : [("up", "Show stats"), ("up", nil), ("up", nil), ("up", "Delete"), ("up", "Sound"),
+         ("down", "Delete"), ("down", nil), ("down", nil), ("down", "Show stats"), ("down", "End session")]
+    for (i, (move, row)) in steps.enumerated() {
+      let from = y
+      notify_post("in.kix.laminar.steam.\(move)")
+      y = try wait("\(what), \(move) as move \(i + 1)") {
+        (move == "left" || (move == "up" ? $0.y < from - 5 : $0.y > from + 5)) && row.map($0.text.contains) ?? true
+      }
+      Thread.sleep(forTimeInterval: 0.3)
+      print("\(what)\t\(move)\t\(try lit()?.text ?? "")\t\(Int(y))")
+    }
+  }
+
+  private func walk(_ name: String) throws {
+    if name == "steam-home" || name == "steam-more" { return try steam(home: name == "steam-home") }
     if name == "typing" { return try typing() }
     if name == "more" { return try more() }
     if name == "choices" { return try choices() }

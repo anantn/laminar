@@ -108,6 +108,9 @@ struct SteamRing {
 
 #if os(tvOS)
 import SwiftUI
+#if FIXTURE && targetEnvironment(simulator)
+import notify
+#endif
 
 /// tvOS moves its focus only for an environment that holds it now, so the
 /// whole app sits in a controller that can name the next item.
@@ -149,12 +152,21 @@ struct SteamFocus: ViewModifier {
     content.task(id: enabled && phase == .active) {
       guard enabled, phase == .active, !Task.isCancelled else { return }
       #if FIXTURE && targetEnvironment(simulator)
-      if let moves = argument("--steam-moves") {
-        try? await Task.sleep(for: .seconds(2))
-        for word in moves.split(separator: ",") {
-          guard !Task.isCancelled, let direction = SteamMove(rawValue: String(word)) else { return }
-          Self.move(direction)
-          try? await Task.sleep(for: .milliseconds(700))
+      // The test posts each move, so it can look at every row before the next one.
+      if CommandLine.arguments.contains("--steam-moves") {
+        let moves = [SteamMove.up, .down, .left, .right].map { move in
+          var token: Int32 = 0, posted: Int32 = 0
+          notify_register_check("in.kix.laminar.steam.\(move.rawValue)", &token)
+          notify_check(token, &posted) // The first answer is always yes.
+          return (move, token)
+        }
+        defer { moves.forEach { notify_cancel($0.1) } }
+        while !Task.isCancelled {
+          for (move, token) in moves {
+            var posted: Int32 = 0
+            if notify_check(token, &posted) == NOTIFY_STATUS_OK, posted != 0 { Self.move(move) }
+          }
+          try? await Task.sleep(for: .milliseconds(16))
         }
       }
       #else
@@ -195,10 +207,12 @@ struct SteamFocus: ViewModifier {
       for item in container.focusItems(in: area) {
         if item is Surface { continue }
         if let view = item as? UIView, view.isHidden || view.alpha <= 0.01 || !view.isUserInteractionEnabled { continue }
+        // A menu's button on tvOS 26 gives its frame in a view of its own, so all would lie at 0, 0.
+        let frame = (item as? UIView).map { $0.convert($0.bounds, to: window) } ?? space.convert(item.frame, to: window)
         if item === current {
-          here = space.convert(item.frame, to: window)
+          here = frame
         } else if item.canBecomeFocused {
-          items.append((item, space.convert(item.frame, to: window)))
+          items.append((item, frame))
         } else {
           collect(item)
         }
