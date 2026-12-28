@@ -6,9 +6,11 @@
 #include <commctrl.h>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include "note.h"
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // Tried after a host crash mid-session: all 13 icons were off their places and went back.
@@ -212,6 +214,7 @@ struct Restore {
   LONG number = 0;
   std::vector<Icon> before;
   bool pressed = false;
+  std::function<bool()> windows;
 
   int press() {
     auto state = buttons();
@@ -307,14 +310,14 @@ inline void keep(const std::wstring &file = location()) {
     note("Icons: could not note their places\n");
 }
 
-inline void putBack(const std::wstring &file = location(), bool journal = false) {
+inline LONG putBack(const std::wstring &file = location(), bool journal = false) {
   restored = {};
   auto number = nextTurn();
   if (file.empty() || GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES)
-    return;
+    return number;
   if ((!journal && !fresh(file)) || arranged(view())) {
     discard(file);
-    return;
+    return number;
   }
   restored.number = number;
   touch(file);
@@ -332,29 +335,31 @@ inline void putBack(const std::wstring &file = location(), bool journal = false)
     }
   }
   note("Icons: %u of %zu put back\n", moved, want.size());
+  return number;
+}
+
+inline bool ours(const std::wstring &journal, LONG number) {
+  return number && GetFileAttributesW(journal.c_str()) == INVALID_FILE_ATTRIBUTES &&
+         GetLastError() == ERROR_FILE_NOT_FOUND && InterlockedCompareExchange(turn(), 0, 0) == number;
 }
 
 inline void settle(std::wstring journal, std::wstring file, Restore start,
                    DWORD duration = 15000, DWORD interval = 250) {
-  if (!start.number)
-    return;
   auto began = GetTickCount64();
   auto ours = [&] {
     if (GetTickCount64() - began >= 8ull * duration)
       return false; // Leave the note to age.
-    if (GetFileAttributesW(journal.c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND)
-      return false;
-    return InterlockedCompareExchange(turn(), 0, 0) == start.number;
+    return desktop_icons::ours(journal, start.number);
   };
-  if (!ours())
-    return;
-  auto want = load(file);
+  auto want = ours() ? load(file) : std::vector<Icon>{};
   unsigned moved = 0, rounds = 0;
   ULONGLONG last = 0, touched = began;
   bool changed = false;
   // After many changes it took Explorer 19 s to fill the monitors again (a PC with three monitors, 26 Dec 2026).
   ULONGLONG since = 0;
   for (; ours(); Sleep(interval)) {
+    if (start.windows && !start.windows())
+      start.windows = {};
     if (GetTickCount64() - touched >= 1000) {
       NoteLock lock;
       if (!lock.held() || !ours())
@@ -411,13 +416,16 @@ inline void settle(std::wstring journal, std::wstring file, Restore start,
   }
   if (moved)
     note("Icons: %u put back again, last after %llu ms\n", moved, last);
+  // There may be windows left even when there were no icons to put back.
+  while (start.windows && start.windows())
+    Sleep(interval);
 }
 
 inline std::thread watch(const std::wstring &journal, const std::wstring &file = location(),
                          DWORD duration = 15000, DWORD interval = 250) {
-  if (!restored.number)
+  if (!restored.number && !restored.windows)
     return {};
-  return std::thread(settle, journal, file, restored, duration, interval);
+  return std::thread(settle, journal, file, std::exchange(restored, {}), duration, interval);
 }
 
 } // namespace desktop_icons

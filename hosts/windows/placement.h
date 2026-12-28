@@ -20,18 +20,24 @@ inline bool placement(HWND w, WINDOWPLACEMENT &p) {
   p.length = sizeof(p);
   return GetWindowPlacement(w, &p);
 }
-inline bool apply(HWND w, WINDOWPLACEMENT p) {
+inline bool answers(HWND w) {
+  return !IsHungAppWindow(w) && SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 40, nullptr);
+}
+template <class F> bool apply(HWND w, WINDOWPLACEMENT p, F go) {
   // Change the restore rectangle first. A maximized window otherwise stays
   // maximized on its previous monitor. Never use SW_RESTORE or SW_MINIMIZE.
   if (p.showCmd == SW_SHOWMAXIMIZED) {
     auto normal = p;
     normal.showCmd = SW_SHOWNOACTIVATE;
-    if (!SetWindowPlacement(w, &normal))
+    if (!go() || !SetWindowPlacement(w, &normal))
       return false;
   } else {
     p.showCmd = p.showCmd == SW_SHOWMINIMIZED ? SW_SHOWMINNOACTIVE : SW_SHOWNOACTIVATE;
   }
-  return SetWindowPlacement(w, &p);
+  return go() && SetWindowPlacement(w, &p);
+}
+inline bool apply(HWND w, WINDOWPLACEMENT p) {
+  return apply(w, p, [] { return true; });
 }
 
 // Monitor numbers here index the *original journal's device paths*, never
@@ -103,6 +109,45 @@ inline void restoreCursor(POINT saved) {
       ((now.x != saved.x || now.y != saved.y) && !SetCursorPos(saved.x, saved.y)))
     fprintf(stderr, "Cursor restore failed error=%lu\n", GetLastError());
 }
+
+// Windows knows both rectangles even when the program doesn't answer. A maximized
+// window can change monitors without changing its normal rectangle.
+struct Place {
+  RECT rect{};
+  WINDOWPLACEMENT p{};
+  bool read(HWND w) { return GetWindowRect(w, &rect) && placement(w, p); }
+  bool matches(const Place &other) const {
+    return EqualRect(&rect, &other.rect) && same(p, other.p) && p.flags == other.p.flags &&
+           p.ptMinPosition.x == other.p.ptMinPosition.x && p.ptMinPosition.y == other.p.ptMinPosition.y &&
+           p.ptMaxPosition.x == other.p.ptMaxPosition.x && p.ptMaxPosition.y == other.p.ptMaxPosition.y;
+  }
+};
+struct Late {
+  Window item;
+  WINDOWPLACEMENT want;
+  Place left;
+  ULONGLONG since = 0; // answers since then, and hasn't moved
+  bool steady = false; // from here on only a person or its program moves it
+  int tries = 0;
+
+  bool held() const {
+    GUITHREADINFO info{};
+    info.cbSize = sizeof(info);
+    if (GetGUIThreadInfo(item.thread, &info) &&
+        (info.hwndMoveSize == item.hwnd || GetAncestor(info.hwndCapture, GA_ROOT) == item.hwnd))
+      return true;
+    POINT p;
+    if (!GetCursorPos(&p))
+      return true;
+    // Leave the desktop's button presses for the icon watcher.
+    if (GetAncestor(WindowFromPoint(p), GA_ROOT) != item.hwnd)
+      return false;
+    for (int key : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2})
+      if (GetAsyncKeyState(key) & 0x8000)
+        return true;
+    return false;
+  }
+};
 
 struct Desktop {
   POINT cursor{};
@@ -185,8 +230,9 @@ struct Desktop {
     if (back)
       note("%u windows kept on their monitors\n", back);
   }
-  template <class Config> void restore(const Config &original, const Config &active) const {
+  template <class Config> std::vector<Late> restore(const Config &original, const Config &active) const {
     unsigned back = 0, skipped = 0;
+    std::vector<Late> late;
     // Programs are busy just after the monitors changed, and one that doesn't answer would hold
     // us up. So it gets its turn again after the others, for up to a second in all.
     const auto until = GetTickCount64() + 1000;
@@ -204,29 +250,34 @@ struct Desktop {
         // Keep placement cross-queue. WPF_ASYNCWINDOWPLACEMENT runs the
         // maximize on the owner's queue and can activate a background app.
         p.flags &= ~WPF_ASYNCWINDOWPLACEMENT;
-        if (IsHungAppWindow(item.hwnd) ||
-            !SendMessageTimeoutW(item.hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 40, nullptr)) {
+        if (!answers(item.hwnd)) {
           if (GetTickCount64() < until) {
             busy.push_back(w);
             continue;
           }
-          note("Window pid=%lu not put back: it doesn't answer\n", item.pid);
-          ++skipped;
         } else if (!apply(item.hwnd, p)) {
           note("Window pid=%lu not put back, error=%lu\n", item.pid, GetLastError());
           ++skipped;
-        } else {
+          continue;
+        } else if (item.home.matches(locate(item.hwnd, original, active))) {
           ++back;
-          if (!item.home.matches(locate(item.hwnd, original, active)))
-            note("Window pid=%lu placement not confirmed\n", item.pid);
+          continue;
+        }
+        Place here;
+        if (here.read(item.hwnd))
+          late.push_back({item, p, here});
+        else {
+          note("Window pid=%lu not put back: cannot read its place\n", item.pid);
+          ++skipped;
         }
       }
       if (!busy.empty())
         Sleep(20);
     }
-    note("%u windows put back, %u skipped, of %zu\n", back, skipped, windows.size());
+    note("%u windows put back, %u skipped, %zu to try later, of %zu\n", back, skipped, late.size(), windows.size());
     if (hasCursor)
       restoreCursor(cursor);
+    return late;
   }
 };
 } // namespace window_placement

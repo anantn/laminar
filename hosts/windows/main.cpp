@@ -101,7 +101,7 @@ struct Serving {
   }
 };
 
-static void settleIcons() {
+static void settleDesktop() {
   ccd::attempt([] {
     auto worker = desktop_icons::watch(ccd::Journal::location());
     if (worker.joinable())
@@ -130,7 +130,7 @@ struct PhoneSession {
     if (session) {
       session.reset();
       if (restored)
-        settleIcons();
+        settleDesktop();
     }
     monitors::hold(false);
     if (!restored) {
@@ -470,7 +470,7 @@ int main(int argc, char **argv) try {
   if (!beside) {
     idleWait = true; // it can be stopped while it waits for another host
     ccd::recover();
-    settleIcons();
+    settleDesktop();
     idleWait = false;
     SpeakerMute::recover();
     DefaultInput::putBack();

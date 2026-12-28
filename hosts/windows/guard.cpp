@@ -48,7 +48,7 @@ int main(int argc, char **argv) try {
       }
     }
     ccd::System system;
-    ccd::restore(journal, system);
+    ccd::restore(journal, system, true);
   }
   // A host starting now must be free to take the displays.
   desktop_icons::settle(journal.file, desktop_icons::location(), desktop_icons::restored);

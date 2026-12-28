@@ -28,6 +28,27 @@ static Config fixture() {
   return c;
 }
 // The comparison build uses these tests with the old topology.h too.
+template <class C> static void lateMoves(const C &saved) {
+  if constexpr (requires { Desktop{}.restore(saved, saved).front().left; }) {
+    auto late = Desktop{}.restore(saved, saved);
+    assert(late.empty());
+    auto &left = late.emplace_back().left;
+    left.rect = {0, 0, 1920, 1080};
+    left.p.showCmd = SW_SHOWMAXIMIZED;
+    left.p.rcNormalPosition = {100, 50, 800, 650};
+    auto later = left;
+    assert(left.matches(later));
+    OffsetRect(&later.rect, 1920, 0);
+    assert(!left.matches(later)); // maximized elsewhere, same restore rectangle
+    later = left;
+    OffsetRect(&later.p.rcNormalPosition, 1, 0);
+    assert(!left.matches(later)); // same screen rectangle, another restore rectangle
+    later = left;
+    later.p.showCmd = SW_SHOWNORMAL;
+    assert(!left.matches(later));
+    fprintf(stderr, "PASS late window move and state checks\n");
+  }
+}
 template <class C> static void extension(const C &saved) {
   virtual_display::Target target{LUID{}, 13};
   if constexpr (requires { extended(saved, saved, target, 1280, 762, 120); }) {
@@ -154,6 +175,7 @@ int main(int argc, char **argv) try {
   assert(window_placement::same(window_placement::atHome(home, {0, 0}, {-5360, 0}), dell));
   fprintf(stderr, "PASS window restore across primary origin change\n");
   auto saved = fixture();
+  lateMoves(saved);
   extension(saved);
   auto single = saved.single(2);
   assert(single.paths.size() == 1 && single.primary() == 0 && single.names[0] == saved.names[2]);

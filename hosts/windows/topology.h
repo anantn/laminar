@@ -515,9 +515,107 @@ struct System {
   void wait() { Sleep(100); }
 };
 
+struct LateWindows {
+  std::vector<window_placement::Late> left;
+  Config saved;
+  Name journal;
+  LONG number;
+  ULONGLONG began;
+  bool shifted; // the monitors have changed: Windows moves a busy window only when it wakes up
+  DWORD input; // the last one before the restore
+
+  static DWORD lastInput() {
+    LASTINPUTINFO info{sizeof(info), 0};
+    return GetLastInputInfo(&info) ? info.dwTime : 0;
+  }
+  void check() const {
+    // Transaction takes Lock without waiting. Even a short hold here could
+    // turn a viewer away. keep() changes the turn before it takes inventory.
+    require(desktop_icons::ours(journal, number), "another session");
+    require(GetTickCount64() - began < 15000, "time ran out");
+  }
+  bool retry(window_placement::Late &late) const {
+    auto &w = late.item;
+    auto home = [&] { return w.home.matches(Desktop::locate(w.hwnd, saved, saved)); };
+    auto unchanged = [&] {
+      window_placement::Place here;
+      require(here.read(w.hwnd) && here.matches(late.left), "it moved");
+    };
+    auto remember = [&] { require(late.left.read(w.hwnd), "cannot read its place"); };
+    check();
+    require(w.alive(), "window gone");
+    if (window_placement::Place here; shifted && !late.steady) {
+      // Windows' own moves come within 10 ms of its waking up, all together (28 Dec 2026). So one
+      // that stayed for a moment can go home. After any input a move can be a person's, also one
+      // with the keyboard that waited for the window to answer.
+      require(here.read(w.hwnd), "cannot read its place");
+      auto now = GetTickCount64();
+      if (!here.matches(late.left)) {
+        require(lastInput() == input, "it moved");
+        late.left = here;
+        late.since = now;
+        return false;
+      }
+      if (!window_placement::answers(w.hwnd)) {
+        late.since = 0;
+        return false;
+      }
+      if (!late.since)
+        late.since = now;
+      if (now - late.since < 500)
+        return false;
+      late.steady = true;
+    }
+    if (!home()) {
+      unchanged();
+      if (!window_placement::answers(w.hwnd))
+        return false;
+      require(lastInput() == input || GetForegroundWindow() != w.hwnd, "somebody uses it");
+      // Some snap to a size of their own, as a terminal does, and are never quite as before.
+      require(++late.tries <= 5, "it goes elsewhere each time");
+      // The answer can take long enough for a drag or a new session to start.
+      // Maximizing takes two moves. Remember where the first one left it.
+      bool first = true;
+      auto go = [&] {
+        if (!first)
+          remember();
+        first = false;
+        require(query().matches(saved), "monitors changed");
+        require(w.alive(), "window gone");
+        if (late.held())
+          return false;
+        unchanged();
+        check();
+        return true;
+      };
+      if (!window_placement::apply(w.hwnd, late.want, go))
+        return false;
+      if (!home()) {
+        remember();
+        return false;
+      }
+    }
+    note("Window pid=%lu put back after %llu ms\n", w.pid, GetTickCount64() - began);
+    return true;
+  }
+  bool operator()() {
+    for (auto &late : left) {
+      try {
+        if (!retry(late))
+          continue;
+      } catch (const std::exception &e) {
+        note("Window pid=%lu not put back: %s\n", late.item.pid, e.what());
+      }
+      late.item.hwnd = nullptr;
+    }
+    std::erase_if(left, [](const auto &late) { return !late.item.hwnd; });
+    return !left.empty();
+  }
+};
+
 // The lease (or driver watchdog) has already been released. Do not write
 // anything if Windows has restored the original configuration itself.
-template <class Backend> void restore(const Journal &j, Backend &system) {
+template <class Backend> void restore(const Journal &j, Backend &system, bool shifted = false) {
   const bool journal = j.exists();
   if (!journal) {
     desktop_icons::putBack(desktop_icons::location(), journal);
@@ -553,9 +651,13 @@ template <class Backend> void restore(const Journal &j, Backend &system) {
   auto final = system.active();
   final.log("Restored");
   require(final.matches(saved), "Restore changed before commit");
-  desktop.restore(saved, final);
+  auto input = LateWindows::lastInput();
+  auto late = desktop.restore(saved, final);
+  auto began = GetTickCount64();
   // A long session's note must be fresh before a crash can leave it on its own.
-  desktop_icons::putBack(desktop_icons::location(), journal);
+  auto number = desktop_icons::putBack(desktop_icons::location(), journal);
+  if (!late.empty())
+    desktop_icons::restored.windows = LateWindows{std::move(late), std::move(saved), j.file, number, began, shifted, input};
   require(DeleteFileW(j.file.c_str()), "Cannot clear journal");
 }
 

@@ -385,13 +385,13 @@ public:
     current.reset();
     spare.reset();
     System system;
-    return attempt([&] { restore(journal, system); });
+    return attempt([&] { restore(journal, system, true); });
   }
   // After finish() failed: try putting the saved layout back once more.
   bool restoreAgain() noexcept {
     attempt([&] { guard.watch.restorePrimary(original); });
     System system;
-    return attempt([&] { restore(journal, system); });
+    return attempt([&] { restore(journal, system, true); });
   }
   ~Transaction() {
     if (!finished)
