@@ -943,6 +943,7 @@ int main(int argc, char **argv) try {
       }
       // Don't stall ICE and clock sync while Windows enumerates the
       // new display. Initialize NVENC at the first measured rate.
+      session->leave(false);
       auto attach = std::async(std::launch::async, [&] {
         if (!identified)
           throw std::runtime_error("Missing paired display identity");
@@ -962,6 +963,7 @@ int main(int argc, char **argv) try {
           break;
         }
       }
+      session->leave(disconnected || interrupted);
       warm.get();
       HMONITOR attachedMonitor = nullptr;
       try {

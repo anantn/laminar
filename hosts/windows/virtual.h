@@ -62,9 +62,17 @@ struct Keep {
   UINT64 lease;
   UINT timeout, reserved;
 };
+using ccd::equalLuid;
 struct Target {
   LUID adapter;
   UINT id;
+  size_t find(const ccd::Config &c, size_t i = 0) const {
+    for (; i < c.paths.size(); ++i) {
+      auto &t = c.paths[i].targetInfo;
+      if (t.id == id && equalLuid(t.adapterId, adapter) && !c.names[i].empty()) return i;
+    }
+    return i;
+  }
 };
 static_assert(sizeof(Version) == 24 && sizeof(Add) == 96 && sizeof(Added) == 56 &&
               sizeof(Keep) == 32);
@@ -86,10 +94,6 @@ inline UINT64 leaseId(const GUID &g) {
 inline void fail(const char *op, DWORD error = GetLastError()) {
   fprintf(stderr, "Virtual display %s failed (%lu)\n", op, error);
   throw std::runtime_error(op);
-}
-
-inline bool equalLuid(const LUID &a, const LUID &b) {
-  return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
 }
 
 inline HMONITOR resolve(Target target, unsigned w, unsigned h, unsigned hz, bool quiet = false) {
@@ -134,12 +138,70 @@ inline HMONITOR resolve(Target target, unsigned w, unsigned h, unsigned hz, bool
   return nullptr;
 }
 
+struct Projection {
+  Target target;
+  UINT w, h, hz;
+  bool beside; // the monitors, not alone
+  LONG result = -1, requests = 0;
+  bool listed = true;
+  void log(const char *when, const ccd::Config &c = ccd::query()) const {
+    auto i = target.find(c);
+    if (i == c.paths.size())
+      note("%s: virtual display %s\n", when, listed ? "off" : "not listed by Windows");
+    else if (c.duplicated(i))
+      note("%s: virtual display duplicated\n", when);
+    else {
+      auto &s = c.source(i);
+      auto r = c.paths[i].targetInfo.refreshRate;
+      bool onlyRate = s.width == w && s.height == h && (!beside || c.paths.size() > 1) &&
+                      (!r.Denominator || std::abs(double(r.Numerator) / r.Denominator - hz) > 0.25);
+      note("%s: virtual display %s at %ux%u, %u/%u Hz%s\n", when,
+           c.paths.size() == 1 ? "the only display on" : "on", s.width, s.height,
+           r.Numerator, r.Denominator, onlyRate ? ", only the rate differs" : "");
+    }
+  }
+  // Is a monitor on that was off before, neither one of `before` nor of those that were `on`?
+  bool stranger(const ccd::Config &c, const ccd::Config &before, const ccd::Config &on) const {
+    auto ours = target.find(c);
+    for (size_t i = 0; i < c.names.size(); ++i)
+      if (i != ours && !before.containsTarget(c.names[i]) && !on.containsTarget(c.names[i]))
+        return true;
+    return false;
+  }
+  void request(const ccd::Config &before, bool primary = false) {
+    auto all = ccd::query(QDC_ALL_PATHS);
+    bool available = target.find(all) < all.paths.size();
+    if (std::exchange(listed, available) && !available) log("Before request");
+    if (!listed) return;
+    bool alone = primary && !beside;
+    auto c = alone ? ccd::reactivated(before, all) : ccd::extended(before, all, target, w, h, hz);
+    if (primary && !alone) c.translate(c.paths.size() - 1);
+    if (!requests) log("Before request");
+    UINT flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG;
+    if (!alone && result == ERROR_BAD_CONFIGURATION) flags |= SDC_ALLOW_CHANGES;
+    ++requests;
+    auto apply = [](ccd::Config &c, UINT flags) {
+      return SetDisplayConfig(UINT(c.paths.size()), c.paths.data(), UINT(c.modes.size()), c.modes.data(), flags);
+    };
+    auto rc = apply(c, flags);
+    // Of three that show the same, ours can't leave and be put elsewhere at once. The next request puts it there.
+    if (!alone && rc == ERROR_INVALID_PARAMETER) {
+      auto others = ccd::reactivated(before, all);
+      note("Without the virtual display first, rc=%ld\n", apply(others, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG));
+    }
+    if (rc != std::exchange(result, rc)) {
+      note("Virtual display request rc=%ld\n", rc);
+      log("After request");
+    }
+  }
+};
+
 class Lease final : public VirtualDisplay {
   HANDLE device = INVALID_HANDLE_VALUE;
   GUID guid{};
   Target target{};
   ccd::Slot *slot = nullptr;
-  bool attached = false;
+  bool attached = false, asked = false;
   std::atomic<bool> lost{false};
   ccd::Handle stopPing{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
   std::jthread ping;
@@ -228,7 +290,10 @@ public:
     }
     throw std::runtime_error("Virtual primary not mapped");
   }
-  HMONITOR attach(unsigned w, unsigned h, unsigned hz) override {
+  Target display() const { return target; }
+  // Windows remembers another layout for it than the one asked for.
+  bool requested() const { return asked; }
+  ULONGLONG add(unsigned w, unsigned h, unsigned hz) {
     if (attached || (IsEqualGUID(guid, GUID{}) && FAILED(CoCreateGuid(&guid))))
       throw std::runtime_error("Display GUID");
     Add request{api, leaseId(guid), displayId(guid), w, h, 0, 0, hz * 1000, timeout, "Laminar", 0, 0};
@@ -236,6 +301,7 @@ public:
     if (!call(code(1, FILE_READ_ACCESS | FILE_WRITE_ACCESS), &request, sizeof(request), &added,
               sizeof(added)))
       fail("add");
+    auto start = GetTickCount64();
     target = {added.adapter, added.target};
     attached = true;
     if (slot)
@@ -246,7 +312,10 @@ public:
       while (!stop.stop_requested()) {
         Keep k{api, leaseId(guid), timeout, 0};
         // Version 3.8 answers with nothing at all, so nothing is asked for.
+        auto began = GetTickCount64();
         if (!call(code(3, FILE_READ_ACCESS | FILE_WRITE_ACCESS), &k, sizeof(k))) {
+          auto error = GetLastError();
+          fprintf(stderr, "Virtual display %08lx lost (%lu, asked for %llu ms)\n", guid.Data1, error, GetTickCount64() - began);
           lost = true;
           break;
         }
@@ -254,12 +323,51 @@ public:
           break;
       }
     });
-    for (int i = 0; i < 100; ++i) {
+    return start;
+  }
+  HMONITOR attach(unsigned w, unsigned h, unsigned hz) override {
+    auto original = ccd::query();
+    ccd::Config active;
+    return attach(w, h, hz, original, true, active);
+  }
+  // `before`: the PC's monitors, or with Exclusive display and a change of size the display so
+  // far, which may be off by now unless `beside`. Windows can duplicate one onto the other, or
+  // turn on a monitor that was off. `on`: all that were on until now, also our display so far,
+  // or null when others don't matter, as ours is put alone next.
+  // `left`: nobody waits for it any more.
+  HMONITOR attach(UINT w, UINT h, UINT hz, const ccd::Config &before, bool beside,
+                  ccd::Config &active, const ccd::Config *on = nullptr,
+                  const std::atomic<bool> &left = false) {
+    auto start = add(w, h, hz), next = start + 1500;
+    Projection projection{target, w, h, hz, beside};
+    // A permission prompt refuses it all, and the viewer is told so once this gives up.
+    auto until = [&] { return start + (left || projection.result == ERROR_ACCESS_DENIED ? 5000 : 10000); };
+    while (GetTickCount64() < until()) {
       check();
-      if (auto monitor = resolve(target, w, h, hz))
-        return monitor;
+      try {
+        if (resolve(target, w, h, hz, true)) {
+          active = ccd::query();
+          bool right = !beside || (active.contains(before) && !(on && projection.stranger(active, before, *on)));
+          for (size_t i = 0; i < before.names.size(); ++i)
+            for (size_t j = 0; j < active.names.size(); ++j)
+              if (active.containsTarget(before.names[i]) && active.together(active.index(before.names[i]), j))
+                right &= before.duplicated(i) && before.containsTarget(active.names[j]);
+          if (right)
+            if (auto monitor = resolve(target, w, h, hz)) return monitor;
+        }
+      } catch (const std::exception &) {}
+      if (auto now = GetTickCount64(); now >= next && now < until() && projection.requests < 6) {
+        next = now + 500;
+        ccd::attempt([&] { projection.request(before); });
+        asked = projection.requests;
+      }
       Sleep(50);
     }
+    ccd::attempt([&] {
+      auto c = ccd::query();
+      c.log("Not as asked for");
+      projection.log("Giving up", c);
+    });
     throw std::runtime_error("Extended display did not reach requested mode");
   }
   void check() const override {

@@ -15,6 +15,9 @@ namespace ccd {
 using Path = DISPLAYCONFIG_PATH_INFO;
 using Mode = DISPLAYCONFIG_MODE_INFO;
 using Name = std::wstring;
+inline bool equalLuid(const LUID &a, const LUID &b) {
+  return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+}
 inline void require(bool ok, const char *message) {
   if (!ok)
     throw std::runtime_error(message);
@@ -43,6 +46,16 @@ struct Config {
   }
   const DISPLAYCONFIG_VIDEO_SIGNAL_INFO &signal(size_t i) const {
     return modes.at(paths.at(i).targetInfo.modeInfoIdx).targetMode.targetVideoSignalInfo;
+  }
+  // They show the same.
+  bool together(size_t i, size_t j) const {
+    auto p = source(i).position, q = source(j).position;
+    return i != j && p.x == q.x && p.y == q.y;
+  }
+  bool duplicated(size_t i) const {
+    for (size_t j = 0; j < paths.size(); ++j)
+      if (together(i, j)) return true;
+    return false;
   }
   size_t primary() const {
     for (size_t i = 0; i < names.size(); ++i) {
@@ -204,17 +217,36 @@ inline void submit(Config c, bool apply, bool quiet = false) {
 // A cloned pair must share one source-mode record.
 inline Config reactivated(const Config &saved, const Config &available) {
   Config result;
+  auto same = [](const Path &a, const Path &b) {
+    return a.sourceInfo.id == b.sourceInfo.id && equalLuid(a.sourceInfo.adapterId, b.sourceInfo.adapterId);
+  };
   for (size_t i = 0; i < saved.names.size(); ++i) {
     auto &old = saved.paths[i];
-    size_t j = 0;
-    while (j < available.paths.size() &&
-           (_wcsicmp(available.names[j].c_str(), saved.names[i].c_str()) ||
-            available.paths[j].sourceInfo.id != old.sourceInfo.id))
-      ++j;
+    auto named = [&](size_t k, size_t j) { return !_wcsicmp(available.names[j].c_str(), saved.names[k].c_str()); };
+    // Its duplicates have to share the source, and nobody else may.
+    auto fits = [&](size_t j) {
+      for (size_t k = 0; k < saved.names.size(); ++k) {
+        bool together = same(saved.paths[k], old);
+        if (k < i && same(result.paths[k], available.paths[j]) != together) return false;
+        bool offered = !together || k == i;
+        for (size_t n = 0; n < available.paths.size() && !offered; ++n)
+          offered = named(k, n) && same(available.paths[n], available.paths[j]);
+        if (!offered) return false;
+      }
+      return true;
+    };
+    // Duplicated with a display of another adapter, a monitor is listed as a target of that
+    // adapter, with only the source they share. So the number can be another one, too.
+    size_t j = available.paths.size();
+    for (int step = 0; step < 3 && j == available.paths.size(); ++step)
+      for (j = 0; j < available.paths.size(); ++j)
+        if (named(i, j) && (step == 1 || available.paths[j].sourceInfo.id == old.sourceInfo.id) && (step == 2 || fits(j)))
+          break;
     require(j < available.paths.size(), "Original target or source unavailable");
     auto p = old;
     auto &a = available.paths[j];
     p.sourceInfo.adapterId = a.sourceInfo.adapterId;
+    p.sourceInfo.id = a.sourceInfo.id;
     p.targetInfo.adapterId = a.targetInfo.adapterId;
     p.targetInfo.id = a.targetInfo.id;
     auto src = saved.modes.at(old.sourceInfo.modeInfoIdx);
@@ -239,6 +271,41 @@ inline Config reactivated(const Config &saved, const Config &available) {
   result.check();
   require(result.matches(saved), "Conflicting original sources");
   return result;
+}
+
+// Only for SetDisplayConfig: Windows supplies the target timing.
+inline Config extended(const Config &before, const Config &all, auto target, UINT w, UINT h, UINT hz) {
+  auto c = reactivated(before, all);
+  POINTL at{};
+  for (size_t i = 0; i < c.paths.size(); ++i) {
+    auto &s = c.source(i);
+    auto right = int64_t(s.position.x) + s.width;
+    require(right <= INT32_MAX, "Invalid display coordinates");
+    if (right > at.x) at = {LONG(right), s.position.y};
+  }
+  for (auto i = target.find(all); i < all.paths.size(); i = target.find(all, i + 1)) {
+    auto p = all.paths[i];
+    auto &s = p.sourceInfo;
+    auto &t = p.targetInfo;
+    if (std::any_of(c.paths.begin(), c.paths.end(), [&](auto &q) {
+          return q.sourceInfo.id == s.id && equalLuid(q.sourceInfo.adapterId, s.adapterId);
+        })) continue;
+    require(!c.containsTarget(all.names[i]), "Refusing original target");
+    Mode m{DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, s.id, s.adapterId, {}};
+    m.sourceMode = {w, h, DISPLAYCONFIG_PIXELFORMAT_32BPP, at};
+    s.modeInfoIdx = UINT(c.modes.size());
+    t.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    t.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+    t.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+    t.refreshRate = {hz, 1};
+    t.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
+    p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+    c.modes.push_back(m);
+    c.paths.push_back(p);
+    c.names.push_back(all.names[i]);
+    return c;
+  }
+  throw std::runtime_error("No free source for virtual display");
 }
 
 inline void promote(const Name &name) {

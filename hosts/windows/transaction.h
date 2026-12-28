@@ -79,6 +79,7 @@ class Transaction {
   GUID mode{};
   bool finished = false;
   bool isolated = false;
+  std::atomic<bool> left = false;
   // For stayAlone(): how often it may still, when it looks next, since when nothing else is on.
   int tries = 0;
   ULONGLONG look = 0, quiet = 0;
@@ -127,6 +128,8 @@ public:
       journal.save(original, desk, true);
     }
   }
+  // The viewer of the attach that runs has left (true), or one waits for the next.
+  void leave(bool gone) { left = gone; }
   // Whether the kept display stands alone (the real monitors are off).
   bool isolation() const { return isolated; }
   UINT screenHz() const { return last[2]; }
@@ -154,6 +157,7 @@ public:
     require(!current || isolated == onlyPhone, "Disconnect before changing isolation");
     guard.check();
     Name replacement;
+    Config on; // before a new display
     bool removed = false;
     if (!current || !IsEqualGUID(id, mode)) {
       if (current) {
@@ -179,10 +183,11 @@ public:
       auto slots = guard.watch.slots;
       require(!slots[0].active || !slots[1].active, "Unreleased virtual display");
       pending->identity(id, slots[slots[0].active ? 1 : 0]);
-      auto monitor = pending->attach(w, h, hz);
-      auto c = query();
+      attempt([&] { on = query(); });
+      Config c;
+      auto monitor = pending->attach(w, h, hz, isolated ? alone : original, !isolated, c,
+                                     onlyPhone ? nullptr : &on, left);
       c.log("After attachment");
-      require(isolated || c.contains(original), "Physical monitor disappeared");
       auto name = pending->name(c);
       require(!original.containsTarget(name), "Refusing original target");
       guard.check();
@@ -195,13 +200,10 @@ public:
         return monitor;
       }
       if (onlyPhone) {
-        auto previous = current ? current->name(c) : Name{};
-        for (auto &n : c.names)
-          require(original.containsTarget(n) || n == name || n == previous,
-                  "Unexpected monitor before isolation");
         // If not, the session ends and finish() puts the monitors back.
         require(patiently([&] {
-                  submit(reactivated(original, query(QDC_ALL_PATHS)), false);
+                  // Can they come back? After a change of size they are off already.
+                  if (!current) submit(reactivated(original, query(QDC_ALL_PATHS)), false);
                   c = query(); // as it stands now
                   c = c.single(c.index(name));
                   isolated = true; // from here on the monitors may be off
@@ -210,7 +212,7 @@ public:
                 "Windows doesn't put the virtual display alone");
         guard.check();
       } else {
-        promote(name);
+        require(patiently([&] { promote(name); }), "Windows doesn't make the virtual display the main one");
       }
       pending->resolvePrimary(w, h, hz);
       if (current)
@@ -230,19 +232,42 @@ public:
     // before the display stood alone (5 of 5).
     int again = isolated ? 3 : 0;
     ULONGLONG since = 0;
-    ULONGLONG settled = isolated && removed ? 500 : 0;
+    virtual_display::Projection projection{current->display(), w, h, hz, !isolated};
+    bool handover = !replacement.empty();
+    // Beside the monitors, Windows answers with the layout it remembers, if that is another one.
+    ULONGLONG settled = isolated ? (removed ? 500 : 0) : handover && current->requested() ? 1000 : 0;
+    ULONGLONG next = 0;
     for (int i = 0; i < 120; ++i) {
       Config c;
       if (!attempt([&] { c = query(); })) {
         Sleep(50);
         continue;
       }
+      // A remembered projection can leave no separate source to put alone or promote, and
+      // Windows can turn on a monitor that was off.
+      auto j = projection.target.find(c);
+      bool stranger = projection.stranger(c, original, isolated ? Config{} : on);
+      if ((isolated || handover) &&
+          (j == c.paths.size() || c.duplicated(j) || (!isolated && (stranger || !c.contains(original))))) {
+        since = 0;
+        check();
+        auto now = GetTickCount64();
+        if (!next) next = now + 500;
+        if (now >= next && projection.requests < 3) {
+          next = now + 500;
+          attempt([&] { projection.request(isolated ? alone : original, true); });
+        }
+        Sleep(50);
+        continue;
+      }
+      next = 0;
       // The same for a display kept from the session before.
       // It lists all of them. After a handover, one of them is enough: they answer one by one.
       // The spare one may be on, too, if Windows turned on all there is.
       bool back = c.names.size() > original.names.size() && c.contains(original);
       if (spare && !back)
         back = c.containsTarget(spareAlone.names.at(0));
+      back |= isolated && stranger;
       if (settled && !back)
         for (auto &n : c.names)
           back |= original.containsTarget(n);
@@ -256,7 +281,7 @@ public:
         Sleep(50); // until Windows shows it
         continue;
       }
-      if (isolated && c.names.size() != 1)
+      if (isolated ? c.names.size() != 1 : settled && c.names[c.primary()] != current->name(c))
         since = 0;
       else if (!since)
         since = GetTickCount64();
@@ -294,7 +319,8 @@ public:
     }
     if (Config c; attempt([&] { c = query(); })) {
       c.log("Not ready for capture");
-      note("wanted %zu with %ls\n", isolated ? size_t(1) : original.names.size() + 1, current->name(c).c_str());
+      if (next || projection.requests) projection.log("Giving up", c);
+      else note("wanted %zu with %ls\n", isolated ? size_t(1) : original.names.size() + 1, current->name(c).c_str());
     }
     throw std::runtime_error("Unstable virtual primary");
   }

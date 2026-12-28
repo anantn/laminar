@@ -27,6 +27,39 @@ static Config fixture() {
   }
   return c;
 }
+// The comparison build uses these tests with the old topology.h too.
+template <class C> static void extension(const C &saved) {
+  virtual_display::Target target{LUID{}, 13};
+  if constexpr (requires { extended(saved, saved, target, 1280, 762, 120); }) {
+    auto all = saved;
+    all.paths[0].targetInfo.id = 41;
+    Path p{};
+    p.targetInfo.targetAvailable = TRUE;
+    p.targetInfo.id = 13;
+    p.sourceInfo.id = 1;
+    all.paths.push_back(p);
+    all.names.push_back(L"Laminar");
+    auto build = [&] { return extended(saved, all, target, 1280, 762, 120); };
+    assert(!attempt(build)); // only a busy source offered
+    p.sourceInfo.id = 7;
+    all.paths.push_back(p);
+    all.names.push_back(L"Laminar");
+    auto c = build();
+    auto &s = c.source(3);
+    auto &t = c.paths[3].targetInfo;
+    assert(c.paths[0].targetInfo.id == 41 && c.paths[3].sourceInfo.id == 7);
+    assert(s.position.x == 3840 && !s.position.y && s.width == 1280 && s.height == 762);
+    assert(c.paths[3].flags == DISPLAYCONFIG_PATH_ACTIVE && t.modeInfoIdx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID);
+    assert(t.refreshRate.Numerator == 120 && t.refreshRate.Denominator == 1);
+    all.paths[1].sourceInfo.adapterId.LowPart = 42;
+    assert(build().paths[3].sourceInfo.id == 1);
+    all.paths[3].targetInfo.adapterId.LowPart = 42;
+    all.paths.pop_back();
+    all.names.pop_back();
+    assert(!attempt(build));
+    fprintf(stderr, "PASS extension, position, offered sources and adapter IDs\n");
+  }
+}
 struct Fake {
   Config current;
   int applied = 0, fallback = 0;
@@ -121,6 +154,7 @@ int main(int argc, char **argv) try {
   assert(window_placement::same(window_placement::atHome(home, {0, 0}, {-5360, 0}), dell));
   fprintf(stderr, "PASS window restore across primary origin change\n");
   auto saved = fixture();
+  extension(saved);
   auto single = saved.single(2);
   assert(single.paths.size() == 1 && single.primary() == 0 && single.names[0] == saved.names[2]);
   auto extended = saved;
@@ -149,6 +183,21 @@ int main(int argc, char **argv) try {
   auto awake = reactivated(saved, inventory);
   assert(awake.matches(saved) && awake.paths[0].targetInfo.id == 41 &&
          awake.paths[0].sourceInfo.adapterId.LowPart == 77);
+  // A monitor duplicated with another adapter's display: listed there, with their shared source.
+  inventory.paths[1].sourceInfo.id = 9;
+  awake = reactivated(saved, inventory);
+  assert(awake.matches(saved) && awake.paths[0].sourceInfo.id == 9 &&
+         awake.modes[awake.paths[0].sourceInfo.modeInfoIdx].id == 9);
+  // Two that show the same, while one of them is only offered with another source.
+  auto twins = saved, offers = saved;
+  twins.paths[0].sourceInfo = twins.paths[1].sourceInfo;
+  offers.paths[0].sourceInfo.id = 9;
+  offers.paths.push_back(offers.paths[1]);
+  offers.names.push_back(offers.names[1]);
+  offers.paths[3].sourceInfo.id = 9;
+  awake = reactivated(twins, offers);
+  assert(awake.matches(twins) && awake.paths[0].sourceInfo.id == 9 && awake.paths[1].sourceInfo.id == 9 &&
+         awake.paths[0].sourceInfo.modeInfoIdx == awake.paths[1].sourceInfo.modeInfoIdx && awake.paths[2].sourceInfo.id != 9);
   assert(!attempt([&] { reactivated(saved, single); }));
   fprintf(stderr, "PASS isolation, inactive path rebind, missing display refusal\n");
   Slot target{};
