@@ -103,7 +103,7 @@ def render(page):
 
 def ld(page):
     data = {"@context": "https://schema.org", "@type": "TechArticle", "headline": page.title, "url": page.url,
-            "description": page.description, "dateModified": page.updated, "image": f"{BASE}/static/card.jpg",
+            "description": page.description, "dateModified": page.updated, "image": f"{BASE}/static/preview.jpg",
             "publisher": {"@type": "Organization", "name": "Laminar", "url": BASE + "/"}}
     return json.dumps(data, ensure_ascii=False)
 
@@ -150,8 +150,8 @@ def document(page):
 <meta property="og:title" content="{esc(page.title)}">
 <meta property="og:description" content="{esc(page.description)}">
 <meta property="og:url" content="{page.url}">
-<meta property="og:image" content="{BASE}/static/card.jpg">
-<meta property="og:image:alt" content="Laminar. {home.SHARE}">
+<meta property="og:image" content="{BASE}/static/preview.jpg">
+<meta property="og:image:alt" content="{esc(home.PICTURE)}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#080b12">
 <meta name="color-scheme" content="dark">

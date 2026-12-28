@@ -13,8 +13,9 @@ devices, icons = beside("devices"), beside("icons")
 
 here, REPO = site.here / "home", site.REPO
 TITLE = "Laminar: free, open source remote desktop for work and games"
-SHARE = "Your desktop, on every screen."
-DESCRIPTION = "Use your Mac, PC, or Linux computer from your phone, laptop, TV, or Steam Deck. Answer a coding agent, dictate, or play games. It’s free and open source."
+SHARE = "Laminar: remote desktop and game streaming"
+PICTURE = "Laminar. Your desktop, on every screen. Control Mac, Windows, and Linux from iPhone, iPad, Apple TV, Android, Steam Deck, Mac, and PC."
+DESCRIPTION = "Free and open source. Control your Mac, Windows PC, or Linux computer from an iPhone, iPad, Android phone, Apple TV, Steam Deck, another computer, or a browser. Work, play games, or answer a coding agent."
 DOCS = f"{REPO}/blob/main/docs"
 APPLE_BUILD = f"{DOCS}/build.md#on-your-iphone-ipad-or-apple-tv"
 ANDROID_BUILD = f"{DOCS}/build.md#on-your-android-phone-or-tablet"
@@ -160,8 +161,8 @@ def page():
 <link rel="canonical" href="{site.BASE}/">
 <meta property="og:type" content="website"><meta property="og:site_name" content="Laminar">
 <meta property="og:title" content="{esc(SHARE)}"><meta property="og:description" content="{esc(DESCRIPTION)}">
-<meta property="og:url" content="{site.BASE}/"><meta property="og:image" content="{site.BASE}/static/card.jpg">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Laminar. {esc(SHARE)}">
+<meta property="og:url" content="{site.BASE}/"><meta property="og:image" content="{site.BASE}/static/preview.jpg">
+<meta property="og:image:width" content="1800"><meta property="og:image:height" content="945"><meta property="og:image:alt" content="{esc(PICTURE)}">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="static/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="static/favicon-32.png">
