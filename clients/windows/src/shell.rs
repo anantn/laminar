@@ -1,5 +1,5 @@
 //! UI v1 screens: Computers, Pair and Settings (first cut).
-use super::{App, Computer, Key, connect, past, sessions, sessions::Sessions, storage, streams, ui::*};
+use super::{locked::System, App, Computer, Key, connect, past, sessions, sessions::Sessions, storage, streams, ui::*};
 use anyhow::Result;
 use laminar_live::{
     monitors::{self, Choice, Monitor},
@@ -41,6 +41,9 @@ pub struct Settings {
     /// The Windows PCs among them, whose locked screens can be reached (`locked`).
     #[serde(default)]
     pub windows: Vec<String>,
+    /// Macs can answer before anyone signs in.
+    #[serde(default)]
+    pub mac: Vec<String>,
     /// Computers whose speakers keep playing during a session (default: muted there).
     #[serde(default)]
     pub host_speakers: Vec<String>,
@@ -529,9 +532,32 @@ pub fn offered(set: &mut Settings, address: &str, offer: Vec<(String, String)>, 
     set.monitors.insert(address.into(), own);
     news
 }
+impl Settings {
+    pub fn system(&self, address: &str) -> System {
+        System::of(self.mac.iter().any(|a| a == address), self.windows.iter().any(|a| a == address))
+    }
+    pub fn set_system(&mut self, address: &str, system: System) {
+        self.mac.retain(|a| a != address);
+        self.windows.retain(|a| a != address);
+        match system {
+            System::Mac => self.mac.push(address.into()),
+            System::Windows => self.windows.push(address.into()),
+            System::Other => {}
+        }
+    }
+}
+
+pub fn forget_access(address: &str) {
+    let _ = super::locked::forget(address);
+    let _ = change(|set| set.set_system(address, System::Other));
+}
+
 /// Remember what a computer offered (after a connect).
-pub fn heard(address: &str, bits: u32, offer: &[(String, String)], own: &[Monitor]) {
+pub fn heard(address: &str, system: System, bits: u32, offer: &[(String, String)], own: &[Monitor]) {
     let _ = change(|set| {
+        if system != set.system(address) {
+            set.set_system(address, system);
+        }
         set.screens.insert(address.into(), bits);
         offered(set, address, offer.to_vec(), own.to_vec());
     });
@@ -1284,6 +1310,7 @@ fn handle(
         Hit::Forget if *selected < hosts.len() => {
             let gone = hosts.remove(*selected);
             keep_microphone(&gone.address, false);
+            forget_access(&gone.address);
             *hosts = storage::computers(path, |all| all.retain(|h| h.address != gone.address))?;
             *selected = 0;
             *screen = Screen::Computers;

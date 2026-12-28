@@ -431,7 +431,6 @@ public sealed partial class MainWindow : Window
         ConnectRing.Visibility = ConnectRing.IsActive ? Visibility.Visible : Visibility.Collapsed;
         ConnectButton.IsEnabled = state != State.Connecting;
 
-        LockedTitle.Text = F($"Reach {NameOf(c)} when it’s locked");
         ShowChoices();
 
         // What it can start in and show: as last heard, again once it answers, and
@@ -457,7 +456,13 @@ public sealed partial class MainWindow : Window
     {
         if (computers.FirstOrDefault(c => c.Address == selected) is not { } c) return;
         var known = choices.TryGetValue(c.Address, out var now);
-        var reach = int.TryParse(Argument("locked"), out var shown) ? shown : known ? now.GetProperty("locked").GetInt32() : 0;
+        var reach = Argument("locked") switch
+        {
+            "mac" => 1,
+            string value when int.TryParse(value, out var shown) => shown,
+            _ => known ? now.GetProperty("locked").GetInt32() : 0,
+        };
+        LockedTitle.Text = ReachTitle(NameOf(c), IsMac(c.Address));
         LockedCard.Visibility = Shown(reach > 0);
         LockedSetUp.Visibility = Shown(reach == 1);
         LockedOn.Visibility = Shown(reach == 2);
@@ -507,7 +512,13 @@ public sealed partial class MainWindow : Window
         _ => "\uE713",
     };
 
-    // ---- The other PC's lock screen, sign-in screen and permission prompts
+    // ---- A Mac’s login window or a Windows PC’s locked screens
+
+    bool IsMac(string address) => Argument("locked") == "mac" ||
+        (choices.TryGetValue(address, out var now) && now.TryGetProperty("mac", out var mac) && mac.GetBoolean());
+
+    static string ReachTitle(string name, bool mac) =>
+        mac ? F($"Sign in to {name} remotely") : F($"Reach {name} when it’s locked");
 
     /// Hears the digits and the end while this PC is being let in.
     Action<JsonElement>? joined;
@@ -518,6 +529,7 @@ public sealed partial class MainWindow : Window
     {
         if (computers.FirstOrDefault(x => x.Address == selected) is not { } c) return;
         var name = NameOf(c);
+        var mac = IsMac(c.Address);
         var code = new TextBlock
         {
             FontSize = 48,
@@ -534,7 +546,7 @@ public sealed partial class MainWindow : Window
         {
             dialog.PrimaryButtonText = "";
             dialog.CloseButtonText = T("Cancel");
-            dialog.Title = F($"Reach {name} when it’s locked");
+            dialog.Title = ReachTitle(name, mac);
             code.Visibility = Visibility.Collapsed;
             note.Text = T("Windows Hello asks whether it’s you.");
             bridge.MayComeForward();
@@ -549,7 +561,9 @@ public sealed partial class MainWindow : Window
                 code.Text = digits.GetString()!;
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(code, F($"Code {string.Join(' ', code.Text.ToCharArray())}"));
                 code.Visibility = Visibility.Visible;
-                note.Text = F($"At {name} itself, open Laminar, choose Let a device in when locked, and type these digits.");
+                note.Text = mac
+                    ? F($"At {name} itself, open Laminar, click Allow a device, and type this code.")
+                    : F($"At {name} itself, open Laminar, choose Let a device in when locked, and type these digits.");
                 bridge.MayComeForward();
                 return;
             }
@@ -558,6 +572,7 @@ public sealed partial class MainWindow : Window
             if (end == "stopped") return;
             (dialog.Title, note.Text) = end switch
             {
+                "joined" when mac => (F($"{name} is ready"), F($"You can now sign in to {name} from this PC.")),
                 "joined" => (F($"{name} is ready"), T("You can answer its permission prompts and sign in from this PC.")),
                 "wrong" => (T("Those weren’t the digits"), F($"Get a new code and type it on {name}.")),
                 "unreachable" => (F($"{name} doesn’t answer"), T("It may be off, or on another network.")),
@@ -775,6 +790,9 @@ public sealed partial class MainWindow : Window
                     return;
                 case "connecting" or "reconnecting":
                     if (live.State != State.Waking) live.State = State.Connecting;
+                    break;
+                case "signed-in": // A Mac that answered is already awake.
+                    live.State = State.Connecting;
                     break;
                 case "waking": // it didn't answer, and may sleep
                     live.State = State.Waking;

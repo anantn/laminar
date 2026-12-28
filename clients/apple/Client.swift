@@ -638,9 +638,11 @@ final class Link: ObservableObject, @unchecked Sendable {
     }
   }
   #if !os(tvOS)
-  /// The PC's lock screen, sign-in screen and prompts.
+  var macSession: Bool { remoteMac || selected?.mac == true }
+  var windowsLocked: Bool { macLocked && !macSession }
+  /// A Mac's login window or a Windows PC's locked screens.
   let lockedScreens = LockedLink()
-  /// The host is gone, but its PC is there with nobody signed in.
+  /// The host is gone, but the sign-in screen answers.
   @Published var signedOut = false
   private func leaveLocked(unless computer: Computer?) {
     guard Thread.isMainThread else { return DispatchQueue.main.async { self.leaveLocked(unless: self.selected) } }
@@ -653,19 +655,28 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   @MainActor func showLocked() {
     guard let selected else { return }
+    let away = self.away
+    guard away ? (!active || lost) : (windowsLocked && selected.windows == true) else { return }
+    // A wake retry could dial again while the login window opens.
+    if selected.mac == true && !active {
+      waking = nil
+      desired = false
+    }
     surface?.cancelInput()
-    let away = signedOut
     (lost, signedOut, status) = (false, false, "")
     // Signed in from here: the host starts with the desktop, which takes a while.
     lockedScreens.done = { [weak self] in
       guard let self, away || !self.active else { return }
+      self.afterMacSignIn = selected.mac == true
       self.restarting = Date()
       self.reconnectNow()
     }
+    let (turn, hadStream) = (connects, active)
     // A sheet that is still going away would swallow the page.
     DispatchQueue.main.asyncAfter(deadline: .now() + (away ? 0.6 : 0)) {
       // Somebody may have chosen another one since.
       guard self.selected?.id == selected.id, self.selected?.pinID == selected.pinID else { return }
+      if selected.mac == true && (self.connects != turn || self.active != hadStream) { return }
       self.lockedScreens.show(selected, at: self.answered, locked: away ? nil : self.macLocked)
     }
     if !away { Task { await passClock() } }
@@ -677,7 +688,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     var pressed: Date?
     while true {
       try? await Task.sleep(for: .milliseconds(200))
-      guard lockedScreens.open else { return }
+      guard lockedScreens.open, !macSession else { return }
       if lockedScreens.waits, macLocked, !hostAsks, pressed.map({ $0.timeIntervalSinceNow < -3 }) ?? true {
         pressed = Date()
         combo([106])
@@ -686,12 +697,16 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   /// Looks again and again, for as long as the caller waits.
   @MainActor func lookForSignIn() async {
+    #if UI_TEST
+    if signedOut { return }  // The sheet already has its answer.
+    #endif
     signedOut = false
-    guard let computer = selected, let access = LockedAccess.of(computer) else { return }
+    guard !active || lost, !takenOver, endedWhy == 0, !busyElsewhere, !mustPair, !forgotten,
+      let computer = selected, let access = LockedAccess.of(computer) else { return }
     var pause = 3.0
     while !Task.isCancelled {
       if await access.answers(computer.bares(answered)) {
-        if !Task.isCancelled { signedOut = true }
+        if !Task.isCancelled, selected?.id == computer.id, selected?.pinID == computer.pinID, !active || lost { signedOut = true }
         return
       }
       try? await Task.sleep(for: .seconds(pause))
@@ -1040,6 +1055,8 @@ final class Link: ObservableObject, @unchecked Sendable {
   @Published var retryAsking = false
   // The host said it is restarting (an install): keep dialling for 30 s.
   private var restarting: Date?
+  // A Mac may take a full minute to start the host after sign-in.
+  private var afterMacSignIn = false
   /// Nothing answered, or the code was wrong: the pairing page says which.
   static let unreached = T("Couldn’t connect. Check the address, and that Laminar is open there.")
   /// Another viewer has the host: offer Take over instead of retrying, so a
@@ -1054,7 +1071,10 @@ final class Link: ObservableObject, @unchecked Sendable {
   @Published var forgotten = false
   /// Pair this computer again (Pair Again): the list opens its pairing.
   @Published var pairRequest: Computer?
-  var lostAction: String { away ? T("Unlock here") : mustPair || forgotten ? T("Pair again") : busyElsewhere ? T("Take over") : T("Reconnect") }
+  var lostAction: String {
+    if away { return selected?.mac == true ? T("Sign in") : T("Unlock here") }
+    return mustPair || forgotten ? T("Pair again") : busyElsewhere ? T("Take over") : T("Reconnect")
+  }
   var forgottenText: String {
     T("\(hostName) no longer knows this device. Pair again to connect.")
   }
@@ -1068,7 +1088,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     #endif
   }
   var lostText: String {
-    if away { return T("Nobody is signed in there. Sign in from here to go on.") }
+    if away { return selected?.mac == true ? T("Sign in from here to continue.") : T("Nobody is signed in there. Sign in from here to go on.") }
     let s = Int(REDIAL_FOR_MS) / 1000
     if s == 60 { return T("The network dropped and didn’t come back within a minute. Your session stays open on \(hostName) for 5 minutes.") }
     return T("The network dropped and didn’t come back within \(HistoryText.length(Double(s))). Your session stays open on \(hostName) for 5 minutes.")
@@ -1081,6 +1101,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// Why a session is over, in the same words on every viewer (`lost` in
   /// clients/windows/src/hud.rs, Main.kt on Android): the title and the line under it.
   var lostTitle: String {
+    if away && selected?.mac == true { return T("No one is signed in to \(hostName)") }
     if endedWhy == 6 {
       #if os(tvOS)
       return T("This Apple TV can’t show the video")
@@ -1186,9 +1207,17 @@ final class Link: ObservableObject, @unchecked Sendable {
     guard desired, !suspended else { return }
     if reconnecting == nil { reconnecting = Date() }
     // The same patience on every viewer (REDIAL_FOR_MS in the core).
-    let patience = max(restarting.map { Date().timeIntervalSince($0) < 30 } == true ? 30 : 0,
+    let patience = max(afterMacSignIn ? 90 : 0, restarting.map { Date().timeIntervalSince($0) < 30 } == true ? 30 : 0,
                        TimeInterval(REDIAL_FOR_MS) / 1000)
     if Date().timeIntervalSince(reconnecting!) > patience {
+      let onList = afterMacSignIn && !active
+      afterMacSignIn = false
+      if onList {
+        reconnecting = nil
+        desired = false
+        status = Self.unreached
+        return
+      }
       lost = true
       return
     }
@@ -1212,6 +1241,10 @@ final class Link: ObservableObject, @unchecked Sendable {
     limit = choice.limit
     selected = computer
     waking = nil
+    afterMacSignIn = false
+    #if !os(tvOS)
+    signedOut = false
+    #endif
     others = computers.saved.filter { $0.id != computer.id && $0.paired && $0.rendezvous.isEmpty }
     saveComputer = { computers.save($0) }
     didConnect = { [weak self] computer in
@@ -1319,7 +1352,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     Self.asking = self
     #endif
     if waking == nil { status = T("Connecting…") }
-    let (waking, others) = (waking, others)
+    let (waking, others, afterMacSignIn) = (waking, others, afterMacSignIn)
     let computer = selected
     let choice = sessionChoice
     let maxBps = UInt32(clamping: limit) * 1_000_000
@@ -1480,7 +1513,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         s.refused = false
         let legacy = s.legacy
         // Automatic redials wake nothing: a computer that went to sleep may stay so.
-        let woken = takeover && beside == nil && waking == nil && meeting.isEmpty && s.paired && live_wake(s.handle, &s.settings, nil, nil) == 1
+        let woken = !afterMacSignIn && takeover && beside == nil && waking == nil && meeting.isEmpty && s.paired && live_wake(s.handle, &s.settings, nil, nil) == 1
         if woken {
           for other in others {
             if var by = other.pairing() { _ = live_wake(s.handle, &s.settings, other.destination, &by) }
@@ -1617,6 +1650,11 @@ final class Link: ObservableObject, @unchecked Sendable {
         if secret == newCode && (self.suspended || self.connects != turn) { return }
         #endif
         self.restarting = nil
+        self.afterMacSignIn = false
+        #if !os(tvOS)
+        self.signedOut = false
+        if mac { self.lockedScreens.stop() }
+        #endif
         #if os(iOS) || os(tvOS)
         self.watchMouseOnce()
         #endif
@@ -2133,6 +2171,10 @@ final class Link: ObservableObject, @unchecked Sendable {
     takenOver = false
     endedWhy = 0
     restarting = nil
+    afterMacSignIn = false
+    #if !os(tvOS)
+    signedOut = false
+    #endif
     busyElsewhere = false
     mustPair = false
     forgotten = false
@@ -3211,7 +3253,8 @@ struct ViewerContent: View {
             (link.takenOver, link.endedWhy, link.busyElsewhere, link.mustPair) = (why == "taken", why == "ended" ? 2 : why == "hevc" ? 6 : 0, why == "busy" || why == "old", why == "old")
             #if os(iOS)
             // After the look that a lost session starts by itself.
-            if why == "away" { Task { try? await Task.sleep(for: .seconds(1)); link.signedOut = true } }
+            if why == "mac-away" { link.selected?.mac = true }
+            if why == "away" || why == "mac-away" { Task { try? await Task.sleep(for: .seconds(1)); link.signedOut = true } }
             #endif
             link.lost = true
           }

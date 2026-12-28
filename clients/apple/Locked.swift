@@ -4,7 +4,7 @@ import LocalAuthentication
 import Network
 import SwiftUI
 
-// A Windows PC's lock screen, sign-in screen and permission prompts, over a
+// A Mac's login window or a Windows PC's locked screens, over a
 // connection of their own (core/live/src/locked.rs).
 // The Mac and the phones; an Apple TV has no key that asks for a person.
 
@@ -19,7 +19,7 @@ struct LockedAccess: Codable {
      kSecAttrAccount as String: id]
   }
   static func of(_ computer: Computer?) -> LockedAccess? {
-    guard let computer, computer.windows == true else { return nil }
+    guard let computer, computer.canSignIn else { return nil }
     let id = computer.id
     #if UI_TEST || (FIXTURE && targetEnvironment(simulator))
     return id.hasPrefix("locked-test") ? LockedAccess(key: Data(), pc: "") : nil
@@ -41,10 +41,11 @@ struct LockedAccess: Codable {
   }
   static func forget(_ id: String) { SecItemDelete(item(id) as CFDictionary) }
 
-  /// Whether the PC's second connection is there at all: its service runs from
-  /// the start, so it answers while nobody is signed in and the host can't.
-  /// Asks nobody for a face or finger.
+  /// The login window can answer before the host starts. No face or finger needed.
   func answers(_ hosts: [String]) async -> Bool {
+    #if UI_TEST
+    if pc.isEmpty { return true }
+    #endif
     struct Kept: Decodable { struct PC: Decodable { let port: UInt16 }; let pc: PC }
     guard let port = (try? JSONDecoder().decode(Kept.self, from: Data(pc.utf8)))?.pc.port,
       let port = NWEndpoint.Port(rawValue: port) else { return false }
@@ -68,7 +69,13 @@ struct LockedAccess: Codable {
     return false
   }
 
-  static var possible: Bool { SecureEnclave.isAvailable }
+  static var possible: Bool {
+    #if UI_TEST || (FIXTURE && targetEnvironment(simulator))
+    true
+    #else
+    SecureEnclave.isAvailable
+    #endif
+  }
   static func newKey() throws -> SecureEnclave.P256.Signing.PrivateKey {
     guard let rules = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
                                                       [.privateKeyUsage, .userPresence], nil)
@@ -78,6 +85,11 @@ struct LockedAccess: Codable {
 }
 
 extension Computer {
+  var canSignIn: Bool { mac == true || windows == true }
+  var reachTitle: String {
+    mac == true ? T("Sign in to \(title) remotely") : T("Reach \(title) when it’s locked")
+  }
+
   /// An address without its port, as the second connection has its own.
   static func bare(_ address: String) -> String {
     if address.hasPrefix("[") { return String(address.dropFirst().prefix { $0 != "]" }) }
@@ -257,6 +269,7 @@ private final class LockedRun: @unchecked Sendable {
   private(set) var name = ""
   /// The computer that `run` belongs to. No other one's page ever uses it.
   private(set) var place = ""
+  private var mac = false
   private var seen = false
   private var cleared = false
   /// The last page was a prompt, without a local password field.
@@ -279,17 +292,19 @@ private final class LockedRun: @unchecked Sendable {
   private var locked: Bool?
   /// The lock screen went and the PC is still locked: its clock is back.
   private var back = false
-  /// Asked for, and closed when Windows shows the desktop again.
+  /// The desktop is back or someone has signed in.
   var done: (() -> Void)?
 
   func show(_ computer: Computer, at answered: String, locked: Bool? = nil) {
-    if place != Self.place(of: computer) { stop() }
+    // The ordinary Mac host shows its own lock screen.
+    guard locked == nil || computer.windows == true && computer.mac != true else { return }
+    if place != Self.place(of: computer) || mac != (computer.mac == true) { stop() }
     if !open { (password, asked) = ("", kind == .prompt) }
     (says, open, self.locked) = ("", true, locked)
     guard run == nil else { return soon() }
     guard let access = LockedAccess.of(computer) else { return end(.refused) }
-    (name, place) = (computer.title, Self.place(of: computer))
-    let run = LockedRun(reason: T("Answer \(name) from here"))
+    (name, place, mac) = (computer.title, Self.place(of: computer), computer.mac == true)
+    let run = LockedRun(reason: mac ? T("Sign in") : T("Answer \(name) from here"))
     run.tell = { [weak self, weak run] in
       // One that was stopped has nothing more to say, also not about the next one.
       guard let self, let run, self.run === run else { return }
@@ -303,7 +318,7 @@ private final class LockedRun: @unchecked Sendable {
   /// The page goes, the place stays until the session ends or the PC says so.
   func close() {
     (open, password) = (false, "")
-    if !seated { stop() }
+    if mac || !seated { stop() }
   }
   func stop() {
     run?.stop()
@@ -318,8 +333,8 @@ private final class LockedRun: @unchecked Sendable {
     if !place.isEmpty, computer.map(Self.place) != place { stop() }
   }
   private func leave() {
-    clear()
-    open = false
+    if mac { stop() }
+    else { clear(); open = false }
     done?()
   }
   /// Nobody has a session, and there is no screen to sign in on either.
@@ -376,7 +391,7 @@ private final class LockedRun: @unchecked Sendable {
       case 3:
         (password, back) = ("", false)
         over(saying: T("\(name) can’t show this screen"), T("Someone at \(name) has to answer."))
-      case 2: says = T("Windows didn’t take that")
+      case 2: says = T("\(name) didn’t accept that")
       case 1 where kind == .prompt: says = T("Nothing was pressed")
       default: break
       }
@@ -393,7 +408,7 @@ private final class LockedRun: @unchecked Sendable {
     case .unreachable: over(saying: T("\(name) doesn’t answer"), T("It may be off, or on another network."))
     case .refused: over(saying: T("This \(Self.device) isn’t allowed any more"), T("Set it up again on \(name)."))
     case .busy: over(saying: T("Another device is answering"))
-    // Signed in: Windows takes this session's place away with its screen.
+    // The login window can disappear with its connection.
     case .lost where signingIn: done?()
     case .lost: over(saying: T("Lost \(name)"))
     default: break
@@ -429,7 +444,7 @@ private final class LockedRun: @unchecked Sendable {
     guard !ready, let kind else { return }
     ready = true
     // The clock lies over the password. A click beside everything takes it away.
-    if kind != .prompt && !cleared {
+    if !mac && kind != .prompt && !cleared {
       cleared = true
       click(CGPoint(x: size.width * 0.2, y: size.height * 0.4))
     }
@@ -544,10 +559,10 @@ struct LockedSays: View {
   @State private var allowed: Bool?
   var body: some View {
     Group {
-      if !locked.open {
+      if !link.macSession && !locked.open {
         if !locked.says.isEmpty {
           LockedNotice(text: locked.says, act: {}, dismiss: { locked.says = "" })
-        } else if link.macLocked && !hidden {
+        } else if link.windowsLocked && !hidden {
           let allowed = allowed ?? (LockedAccess.of(link.selected) != nil)
           LockedNotice(text: link.hostAsks ? link.permissionNotice(allowed ? .allowed : .connected) : T("\(link.hostName) is locked"),
                        action: !allowed ? nil : link.hostAsks ? T("Answer here") : T("Unlock here"),
@@ -558,10 +573,10 @@ struct LockedSays: View {
         }
       }
     }
-    .onChange(of: link.macLocked, initial: true) {
+    .onChange(of: link.windowsLocked, initial: true) {
       hidden = false
-      allowed = link.macLocked ? LockedAccess.of(link.selected) != nil : nil
-      if !link.macLocked { locked.says = "" }
+      allowed = link.windowsLocked ? LockedAccess.of(link.selected) != nil : nil
+      if !link.windowsLocked { locked.says = "" }
     }
     .onChange(of: link.hostAsks) { hidden = false }
     .onChange(of: link.adminFront) { hidden = false }
@@ -702,7 +717,7 @@ struct LockedPage: View {
           ZStack {
             Text(T("A new one, please look again"))
             Text(T("Nothing was pressed"))
-            Text(T("Windows didn’t take that"))
+            Text(T("\(name) didn’t accept that"))
           }.font(.subheadline)
         } else if !more.isEmpty { Text(more).font(.subheadline).foregroundStyle(Color.haze) }
       }
@@ -908,8 +923,8 @@ struct LockedRow: View {
   @State private var allowed = false
   @State private var setting = false
   var body: some View {
-    if computer.windows == true && LockedAccess.possible {
-      LabeledContent(T("Reach \(computer.title) when it’s locked")) {
+    if computer.canSignIn && LockedAccess.possible {
+      LabeledContent(computer.reachTitle) {
         if allowed {
           Menu(T("On")) {
             Button(T("Set up again")) { setting = true }
@@ -940,7 +955,7 @@ struct LockedSetup: View {
         }.font(.system(size: 52, weight: .semibold, design: .rounded)).monospacedDigit()
           .accessibilityElement().accessibilityLabel(joining.code.map(String.init).joined(separator: " "))
       }
-      Text(joining.text(computer.title)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Text(joining.text(computer)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       HStack {
         Spacer()
         if joining.end == .joined { Button(T("Done")) { dismiss() }.keyboardShortcut(.defaultAction) }
@@ -975,7 +990,7 @@ struct LockedSetup: View {
     stop()
     (code, end) = ("", nil)
     guard let host = computer.candidates.first else { end = .unreachable; return }
-    let run = LockedRun(reason: T("Reach \(computer.title) when it’s locked")) { [weak self] in
+    let run = LockedRun(reason: computer.reachTitle) { [weak self] in
       switch $0 {
       case .code(let digits): self?.code = digits
       case .over(var end, let kept):
@@ -1006,8 +1021,11 @@ struct LockedSetup: View {
     default: T("That didn’t work")
     }
   }
-  func text(_ pc: String) -> String {
-    switch end {
+  func text(_ computer: Computer) -> String {
+    let pc = computer.title
+    return switch end {
+    case .joined where computer.mac == true: T("You can now sign in to \(pc) from this \(LockedLink.device).")
+    case nil where computer.mac == true: T("At \(pc) itself, open Laminar, click Allow a device, and type this code.")
     case nil: T("At \(pc) itself, open Laminar, choose Let a device in when locked, and type these digits.")
     case .joined: T("You can answer its permission prompts and sign in from this \(LockedLink.device).")
     case .wrongCode: T("Get a new code and type it on \(pc).")

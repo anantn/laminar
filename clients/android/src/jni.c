@@ -21,7 +21,7 @@ void android_set(int what, int value);
 char *android_mark(void);
 char *android_state(void);
 char *android_pulse(void);
-void android_again(void);
+void android_again(bool signed_in);
 void android_stop(void);
 bool locked_load(JNIEnv *e);
 
@@ -125,9 +125,9 @@ static jstring pulse(JNIEnv *e, jobject o) {
     (void)o;
     return string(e, android_pulse());
 }
-static void again(JNIEnv *e, jobject o) {
+static void again(JNIEnv *e, jobject o, jboolean signed_in) {
     (void)e, (void)o;
-    android_again();
+    android_again(signed_in);
 }
 static void stop(JNIEnv *e, jobject o) {
     (void)e, (void)o;
@@ -153,7 +153,7 @@ int android_load(JavaVM *vm) {
         {"mark", "()Ljava/lang/String;", (void *)mark},
         {"state", "()Ljava/lang/String;", (void *)state},
         {"pulse", "()Ljava/lang/String;", (void *)pulse},
-        {"again", "()V", (void *)again},
+        {"again", "(Z)V", (void *)again},
         {"stop", "()V", (void *)stop},
     };
     JNIEnv *e;

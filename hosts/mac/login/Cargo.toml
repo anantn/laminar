@@ -1,0 +1,17 @@
+[package]
+name = "laminar-login"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+laminar-keeper = { path = "../../windows/locked" }
+laminar-locked = { path = "../../../core/locked" }
+libc = "0.2"
+zeroize = "1"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "alloc"] }

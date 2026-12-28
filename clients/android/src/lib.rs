@@ -250,6 +250,7 @@ struct Strip {
     /// Its sound doesn't play here.
     quiet: bool,
     mac: bool,
+    windows: bool,
     /// Whose menu it is, and the spots it has no keys for.
     menu: String,
     without: Vec<&'static str>,
@@ -306,8 +307,8 @@ enum Event {
     /// How much of the window's top the camera takes, and how much of its
     /// foot the keyboard covers.
     Covered(f32, f32),
-    /// The person's Reconnect or Take Over.
-    Again,
+    /// True after signing in from the login window.
+    Again(bool),
     Stop,
 }
 // The window is a counted reference that moves to the session's thread.
@@ -473,6 +474,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
     let (mut since, mut restarting) = (uptime(), f64::MIN);
     // It didn't answer the person's connect and was sent the packet that wakes it.
     let mut waking = false;
+    let mut after_mac_sign_in = false;
     // The route in use, the dials that failed since one worked, and why.
     let (mut route, mut failed, mut told) = (0, 0, String::new());
     let mut fresh = None;
@@ -525,6 +527,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 store(&r.dir, &list)?;
                 viewer.log_frames(&logs);
                 (person, streamed, failed, waking) = (false, true, 0, false);
+                after_mac_sign_in = false;
                 told.clear();
                 say(state, "streaming", computer.title());
                 // Silent for 15 s, it dials again beside this session, by every
@@ -616,7 +619,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         }
         let quick = now - restarting < 30.;
         let why = reason(&cause, streamed);
-        if person && !streamed && !waking && laminar_live::wake::silent(&cause) {
+        if !after_mac_sign_in && person && !streamed && !waking && laminar_live::wake::silent(&cause) {
             waking = laminar_live::wake::start(&computer.saved, None);
             if waking {
                 since = now;
@@ -626,6 +629,8 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
             }
         }
         let patience = match why {
+            // A Mac can take a full minute to start the ordinary host.
+            "unreachable" | "dropped" if after_mac_sign_in => 90.,
             "unreachable" if waking => laminar_live::wake::PATIENCE.as_secs_f64(),
             "busy" => laminar_live::BUSY_GRACE.as_secs_f64(),
             _ if quick => 30.,
@@ -645,6 +650,8 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
             // Asking retries just like a dropped connection. Only the words differ.
             let shown = if cause == laminar_live::ASKING { "asking" } else { why };
             (s.phase, s.why, s.streamed) = (phase, shown, streamed);
+            // The first dial may never reach the stream that fills these in.
+            (s.strip.mac, s.strip.windows) = (computer.mac, computer.windows);
             let title = computer.title();
             s.text = if title.is_empty() { &r.address } else { title }.into();
         }
@@ -654,7 +661,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 0.
             } else if quick || waking {
                 0.25
-            } else if why == "dropped" {
+            } else if after_mac_sign_in || why == "dropped" {
                 f64::from(laminar_live::REDIAL_MS) / 1000.
             } else {
                 0.25 * f64::from(1 << tries.min(5))
@@ -673,7 +680,8 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
             let was = held.plane.1.get();
             match held.take(e) {
                 Some(Event::Stop) => return Ok(()),
-                Some(Event::Again) => {
+                Some(Event::Again(signed_in)) => {
+                    after_mac_sign_in = signed_in && computer.mac;
                     (person, since, tries, failed, waking) = (true, uptime(), 0, 0, false);
                     let mut s = state.lock().unwrap();
                     s.phase = if streamed { "reconnecting" } else { "connecting" };
@@ -920,6 +928,7 @@ fn stream(
                 direct: touch.direct,
                 quiet: held.quiet,
                 mac: viewer.mac_host(),
+                windows: viewer.windows_host(),
                 menu: held.menu.clone(),
                 without: ["windows", "search", "dictate"].into_iter().filter(|&id| if id == "dictate" { !viewer.dictation() } else { !ring::has(id, viewer.mac_host(), viewer.windows_host()) }).collect(),
                 admin_front: s.admin_front != 0 && s.controlling != 0,
@@ -1307,8 +1316,8 @@ extern "C" fn android_pulse() -> *mut c_char {
     text(wait.unwrap().0.pop_front())
 }
 #[unsafe(no_mangle)]
-extern "C" fn android_again() {
-    send(Event::Again);
+extern "C" fn android_again(signed_in: bool) {
+    send(Event::Again(signed_in));
 }
 #[unsafe(no_mangle)]
 extern "C" fn android_stop() {

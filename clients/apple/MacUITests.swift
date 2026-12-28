@@ -720,6 +720,34 @@ private final class OffscreenWindow: NSWindow {
     precondition(!locked.open && locked.password.isEmpty, "with the session lost it doesn't wait for good")
     link.disconnect()
     print("The clock doesn't close a PC's lock screen")
+
+    var mac = pc("Workshop", "d")
+    mac.windows = false
+    precondition(!mac.canSignIn && LockedAccess.of(mac) == nil)
+    mac.mac = true
+    precondition(mac.canSignIn && mac.reachTitle == "Sign in to Workshop remotely")
+    link.selected = mac
+    (link.active, link.macLocked, link.hostAsks) = (true, true, true)
+    precondition(!link.windowsLocked)
+    link.showLocked()
+    locked.show(mac, at: "", locked: true)
+    precondition(!locked.open && locked.connection == nil)
+    link.lost = true
+    Task { await link.lookForSignIn() }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+    precondition(link.away && link.lostTitle == "No one is signed in to Workshop")
+    precondition(link.lostNote == "Sign in from here to continue." && link.lostAction == "Sign in")
+    link.lostChosen()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))
+    precondition(locked.connection != nil && !link.away)
+    var done = false
+    locked.done = { done = true }
+    locked.letIn()
+    locked.hears(.signIn)
+    precondition(locked.open)
+    locked.hears(nil)
+    precondition(done && !locked.open && locked.connection == nil)
+    link.disconnect()
   }
 
   /// Where the rest of a password goes when the page for it closes meanwhile.
@@ -907,6 +935,9 @@ private final class OffscreenWindow: NSWindow {
       scheme = each
       try snapshot("locked-setup", LockedSetup(computer: pc) {})
       try snapshot("locked-setup-sheet", LockedSetup(computer: pc) {}.background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 460, height: 260), settle: 0.4)
+      let mac = Computer(id: "mac", address: "192.168.1.20", name: "Workshop", pinID: "a", mac: true, lastConnected: Date())
+      try snapshot("locked-mac-page", ComputerList(computers: Computers(saved: [mac], nearby: [], reachable: [mac.destination: 1]), sessions: live,
+        size: .constant(0), scale: .constant(1), connect: { _, _, _ in }), size: CGSize(width: 860, height: 700))
       try snapshot("locked-page", ComputerList(computers: Computers(saved: [pc], nearby: [], reachable: [pc.destination: 1]), sessions: live,
         size: .constant(0), scale: .constant(1), connect: { _, _, _ in }), size: CGSize(width: 860, height: 700))
     }
@@ -962,11 +993,53 @@ private final class OffscreenWindow: NSWindow {
     try? names.write(toFile: out + "/names.txt", atomically: true, encoding: .utf8)
     print("cursor feed: \(shapes.count) shapes into \(out)")
   }
+  static func loginList() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let files = LoginFiles(engine: dir.appendingPathComponent("Host.app"), folder: dir)
+    let list = dir.appendingPathComponent("devices.json")
+    precondition(files.read() == [])
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    precondition(files.read() == nil)
+    for bad in ["{", "null", "[{}]", #"[{"id":1,"name":"A"},{"id":1,"name":"B"}]"#] {
+      try Data(bad.utf8).write(to: list)
+      precondition(files.read() == nil)
+    }
+    try Data("[]".utf8).write(to: list)
+    precondition(files.read() == [])
+    try Data(#"[{"id":0,"name":"Sam’s iPhone"},{"id":3,"name":"Mac"}]"#.utf8).write(to: list)
+    precondition(files.read()?.map(\.name) == ["Sam’s iPhone", "Mac"])
+    precondition(files.command(.remove(0)) == (files.installed, ["allow", "off", "0"]))
+    try Data(#"[{"id":3,"name":"Mac"}]"#.utf8).write(to: list)
+    precondition(files.command(.remove(0)).1 == ["allow", "off", "0"])
+    precondition(files.command(.remove(3)) == (files.installed, ["allow", "remove"]))
+  }
+
+  static func loginShots(_ switches: [String]) throws {
+    try loginList()
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let profile = ShareFiles(environment: ["LAMINAR_SHARE_HOME": home.path])
+    var ready = try JSONDecoder().decode(ShareStatus.self,
+      from: Data(contentsOf: URL(fileURLWithPath: "core/live/include/share-status.json")))
+    (ready.state, ready.viewer, ready.devices[0].live, ready.dictation) = ("ready", nil, false, ShareDictation())
+    for flag in switches {
+      let off = flag == "--ui-off-let-in"
+      let model = ShareModel(files: profile, preview: off ? nil : ready)
+      model.login.example(letIn: off || flag == "--ui-let-in", fileVault: flag == "--ui-filevault")
+      try snapshot("share-" + flag.dropFirst(5), SharePage(share: model), size: CGSize(width: 640, height: off ? 600 : 980))
+    }
+  }
+
   static func main() throws {
+    if CommandLine.arguments.contains("--locked-places") { return lockedPlaces() }
     Say.start()
     if sheet { FileManager.default.changeCurrentDirectoryPath(CommandLine.arguments[1] + "/..") } // started as an app
     _ = NSApplication.shared
     NSApp.setActivationPolicy(onscreen || sheet ? .regular : .prohibited)
+    // Draw just these without the tests that need a window.
+    let login = ["--ui-login", "--ui-let-in", "--ui-filevault", "--ui-off-let-in"]
+    let selected = login.filter { CommandLine.arguments.contains($0) }
+    if !selected.isEmpty { return try loginShots(selected) }
     UserDefaults.standard.register(defaults: ["hint.controls": true])
     if let dir = ProcessInfo.processInfo.environment["LAMINAR_LOCKED_DIR"] { return try lockedShots(dir) }
     if let feed = ProcessInfo.processInfo.environment["LAMINAR_CURSOR_FEED"] { return cursorFeed(feed) }
@@ -1255,7 +1328,8 @@ private final class OffscreenWindow: NSWindow {
     // The whole page, down to where viewers can reach this Mac.
     let tall = ShareModel(files: profile, preview: waiting)
     scheme = .light
-    try snapshot("share-all-set", SharePage(share: tall), size: CGSize(width: 640, height: 760))
+    try loginShots(login)
+    try snapshot("share-all-set", SharePage(share: tall), size: CGSize(width: 640, height: 900))
     tall.settings.page = true
     try snapshot("share-more", SharePage(share: tall, more: true), size: CGSize(width: 640, height: 940))
     // Apple renamed the permission to control a Mac twice.
@@ -1650,12 +1724,13 @@ private final class OffscreenWindow: NSWindow {
     if onscreen || sheet { try snapshot("lost", overlay(), size: size) }
     else { print("lost: alert sheet, on screen only (LAMINAR_ONSCREEN=1)") }
     guard sheet else { return }
-    for (name, why) in [("lost-away", { link.signedOut = true }), ("lost-taken", { link.takenOver = true }), ("lost-ended", { link.endedWhy = 2 }), ("lost-removed", { (link.endedWhy, link.forgotten) = (3, true) }),
+    for (name, why) in [("lost-away", { link.signedOut = true }), ("lost-mac-away", { link.selected?.mac = true; link.signedOut = true }), ("lost-taken", { link.takenOver = true }), ("lost-ended", { link.endedWhy = 2 }), ("lost-removed", { (link.endedWhy, link.forgotten) = (3, true) }),
                         ("lost-busy", { link.busyElsewhere = true }), ("lost-busy-old", { (link.busyElsewhere, link.mustPair) = (true, true) })] as [(String, () -> Void)] {
       (link.takenOver, link.endedWhy, link.busyElsewhere, link.mustPair, link.forgotten) = (false, 0, false, false, false)
       link.signedOut = false
       why()
       try snapshot(name, overlay(), size: size)
+      link.selected = mac
     }
     (link.busyElsewhere, link.mustPair, link.lost, link.reconnecting) = (false, false, false, nil)
     // The mark by how the link does, in the bar's corner and in the open bar.

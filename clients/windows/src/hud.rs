@@ -1525,13 +1525,16 @@ pub fn lost(
     // False before any stream ran: the host was never reached.
     streamed: bool,
     // It is there, and only waits for someone to sign in.
-    away: bool,
+    away: Option<super::locked::System>,
 ) -> Result<(FRect, FRect)> {
     let taken = cause == laminar_live::TAKEN_OVER;
     let disconnected = cause == laminar_live::DISCONNECTED;
     let removed = forgotten(cause);
     let in_use = busy(cause) && !taken;
-    let title = if away {
+    let mac = away == Some(super::locked::System::Mac);
+    let title = if mac {
+        tr!("No one is signed in to {name}", name = super::shell::short_name(host))
+    } else if away.is_some() {
         tr!("{name} is locked", name = super::shell::short_name(host))
     } else if taken {
         tr!("Another device took over").to_owned()
@@ -1549,7 +1552,9 @@ pub fn lost(
         tr!("Can’t reach {host}", host = host)
     };
     // The same words as the Mac and iPhone viewers' Lost sheet.
-    let (cause, more): (String, &str) = if away {
+    let (cause, more): (String, &str) = if mac {
+        (tr!("Sign in from here to continue.").to_owned(), "")
+    } else if away.is_some() {
         (tr!("Nobody is signed in there. Sign in from here to go on.").to_owned(), "")
     } else if taken {
         (tr!("Reconnect to take {host} back.", host = host), "")
@@ -1590,7 +1595,9 @@ pub fn lost(
     }
     let buttons = sheet.y + sheet.h - 28. - 84.;
     let again = FRect::new(sheet.x + 24., buttons, sheet.w - 48., 36.);
-    let label = if away {
+    let label = if mac {
+        tr!("Sign in")
+    } else if away.is_some() {
         tr!("Unlock here")
     } else if in_use {
         tr!("Take over")

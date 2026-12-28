@@ -10,14 +10,14 @@
 //!   (answers arrive in any order; probes run in parallel)
 //! - `{"op":"find","address"}` → `{"op":"find","address","found"}`: the address
 //!   to use for what someone typed (`viewer::find`)
-//! - `{"op":"choices","address"}` → `{"op":"choices","address","rows","locked"}`: its page's rows
+//! - `{"op":"choices","address"}` → `{"op":"choices","address","rows","locked","mac"}`: its page's rows
 //!   in order (`shell::rows`), each a `{"what","title","note"}` with `"on"` for a switch,
 //!   or `"all":[[name,value]],"now":place` for a list. `"ask":true` also asks the
 //!   computer what it can start in and show now, and replies again once it has answered
 //! - `{"op":"choose","address","what","name","value"}` → the new `choices`; a switch has
 //!   only a value, 0 or 1
-//! - `locked` in `choices` is for a Windows PC's locked screens (`super::locked`): 0 this
-//!   PC has no Windows Hello or that one isn't Windows, 1 it can be set up, 2 it is
+//! - locked in choices: 0 unavailable, 1 can be set up, 2 already set up.
+//!   mac means it reaches only the login window.
 //! - `{"op":"join","address"}` → `{"op":"join","address","code"}` with the 4 digits to type
 //!   there, and once `{"op":"join","address","end"}`: joined, wrong, unreachable, slow,
 //!   disagreed, stopped or lost. `{"op":"join-stop"}` ends it, `{"op":"unjoin","address"}`
@@ -55,6 +55,15 @@ fn list() -> Result<Value> {
     Ok(json!({"op": "list", "computers": computers}))
 }
 
+fn reach(system: locked::System, access: impl FnOnce() -> Option<bool>) -> u8 {
+    if !system.sign_in() { return 0 }
+    match access() {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    }
+}
+
 fn choices(set: &shell::Settings, address: &str) -> Value {
     let rows = shell::rows(set, address, mic::lacking(None)).into_iter().map(|r| {
         let mut row = json!({"what": r.what, "title": r.title, "note": r.note});
@@ -68,8 +77,9 @@ fn choices(set: &shell::Settings, address: &str) -> Value {
         }
         row
     });
-    let locked = if locked::allowed(address) { 2 } else { u8::from(set.windows.iter().any(|a| a == address) && locked::possible()) };
-    json!({"op": "choices", "address": address, "rows": rows.collect::<Vec<_>>(), "locked": locked})
+    let system = set.system(address);
+    let locked = reach(system, || locked::possible().then(|| locked::allowed(address)));
+    json!({"op": "choices", "address": address, "rows": rows.collect::<Vec<_>>(), "locked": locked, "mac": system == locked::System::Mac})
 }
 
 /// What a request asks for. A value can be a place in a list that has changed since:
@@ -204,7 +214,7 @@ pub fn run() -> Result<()> {
                 open.remove(&address);
                 let path = computers_path()?;
                 storage::computers(&path, |hosts| hosts.retain(|c| c.address != address))?;
-                let _ = locked::forget(&address);
+                shell::forget_access(&address);
                 send(list()?);
             }
             Some("import") => {
@@ -233,6 +243,26 @@ pub fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_mac_only_answers_before_sign_in() {
+    use locked::System;
+    let mut set: shell::Settings = serde_json::from_value(json!({"windows": ["pc"]})).unwrap();
+    let pc = set.system("pc");
+    assert!(pc.in_session() && pc.sign_in());
+    assert_eq!(reach(set.system("new"), || panic!()), 0);
+    set.set_system("pc", System::of(true, false));
+    let saved: shell::Settings = serde_json::from_value(serde_json::to_value(set).unwrap()).unwrap();
+    let mac = saved.system("pc");
+    assert_eq!(mac, System::Mac);
+    assert!(saved.windows.is_empty());
+    assert_eq!(choices(&saved, "pc")["mac"], true);
+    assert_eq!(reach(mac, || None), 0);
+    assert_eq!(reach(mac, || Some(false)), 1);
+    assert_eq!(reach(mac, || Some(true)), 2);
+    assert!(!mac.in_session() && mac.sign_in());
+    assert!(locked::signed_in(mac) > Instant::now() + std::time::Duration::from_secs(60));
 }
 
 #[test]

@@ -103,7 +103,7 @@ object Native {
     /** Waits up to a second for something to feel: `PULSES` in lib.rs. Not for the main thread. */
     external fun pulse(): String
     /** Connect again, or take over. */
-    external fun again()
+    external fun again(signedIn: Boolean = false)
     external fun stop()
 }
 
@@ -194,7 +194,14 @@ class Main : ComponentActivity() {
         // Without a page here, the PC would keep this phone's place from others.
         DisposableEffect(Unit) { onDispose { locked.stop() } }
         val close = { Native.stop(); locked.stop(); open = false }
-        val answer = { then: () -> Unit -> locked.show(target.address, state.getString("text"), target.routes, if (state.getString("phase") == "streaming") state.optInt("locked") else -1, then) }
+        val answer = { then: () -> Unit ->
+            val mac = state.optBoolean("mac")
+            val phase = state.optString("phase")
+            if (phase == "lost" || phase == "streaming" && !mac) {
+                val session = if (phase == "lost") -1 else state.optInt("locked")
+                locked.show(target.address, state.getString("text"), target.routes, mac, session, then)
+            }
+        }
         DisposableEffect(open) {
             val networks = getSystemService(ConnectivityManager::class.java)
             val moved = object : ConnectivityManager.NetworkCallback() {
@@ -297,7 +304,7 @@ class Main : ComponentActivity() {
         when (state.getString("phase")) {
             "streaming" -> {
                 Rings({ screen?.keyboard(covered == 0) }) { slot, strength, ms -> screen?.pads?.rumble(slot, strength, ms) }
-                LockedSays(state, target.address, state.getString("text"), locked, window) { answer {} }
+                if (!state.optBoolean("mac")) LockedSays(state, target.address, state.getString("text"), locked, window) { answer {} }
                 Controls(state, quick, window, Size(maxWidth.value, maxHeight.value), covered > 0, { screen?.keyboard(it) }, end)
                 Copies(state, window)
             }
@@ -327,7 +334,7 @@ class Main : ComponentActivity() {
         LaunchedEffect(locked.open) {
             while (locked.open) {
                 delay(200)
-                if (locked.waits && now.getString("phase") == "streaming" && now.optInt("locked") == 1) {
+                if (!now.optBoolean("mac") && locked.waits && now.getString("phase") == "streaming" && now.optInt("locked") == 1) {
                     Native.combo(intArrayOf(106))
                     delay(3000)
                 }
@@ -349,13 +356,18 @@ class Main : ComponentActivity() {
     ) {
         val host = state.getString("text")
         // It may be there with nobody signed in. Looks for as long as this shows.
-        var away by remember { mutableStateOf(false) }
-        LaunchedEffect(state.getString("why")) {
+        val mac = state.optBoolean("mac")
+        var away by remember(target.address, state.getString("why")) { mutableStateOf(false) }
+        LaunchedEffect(target.address, state.getString("why")) {
+            if (!mac && !state.optBoolean("windows")) return@LaunchedEffect
             if (state.getString("why") in listOf("taken", "ended", "removed", "busy")) return@LaunchedEffect
             val access = Access.of(this@Main, target.address) ?: return@LaunchedEffect
             while (!away) { away = access.answers(target.routes); delay(4000) }
         }
-        val (title, text) = if (away) F("{name} is locked", host) to T("Nobody is signed in there. Sign in from here to go on.") else when (state.getString("why")) {
+        val (title, text) = if (away) {
+            if (mac) F("No one is signed in to {name}", host) to T("Sign in from here to continue.")
+            else F("{name} is locked", host) to T("Nobody is signed in there. Sign in from here to go on.")
+        } else when (state.getString("why")) {
             "asking" -> F("{name} asks for permission", host) to F("Someone at {name} has to answer.", host)
             "taken" -> T("Another device took over") to F("Reconnect to take {name} back.", host)
             "ended" -> F("{name} ended the session", host) to T("Someone pressed Disconnect there.")
@@ -368,8 +380,13 @@ class Main : ComponentActivity() {
         Mark(0, 36f)
         Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Text(locked.says.ifEmpty { text }, Modifier.widthIn(max = 420.dp), color = haze, textAlign = TextAlign.Center)
-        val again = if (away) T("Unlock here") else when (state.getString("why")) { "removed" -> T("Pair again"); "busy" -> T("Take over"); else -> T("Reconnect") }
-        Button({ if (away) answer { Native.again() } else if (state.getString("why") == "removed") pair() else Native.again() }, Modifier.padding(top = 12.dp).widthIn(min = 260.dp)) { Text(again) }
+        val again = when {
+            away -> if (mac) T("Sign in") else T("Unlock here")
+            state.getString("why") == "removed" -> T("Pair again")
+            state.getString("why") == "busy" -> T("Take over")
+            else -> T("Reconnect")
+        }
+        Button({ if (away) answer { Native.again(signedIn = true) } else if (state.getString("why") == "removed") pair() else Native.again() }, Modifier.padding(top = 12.dp).widthIn(min = 260.dp)) { Text(again) }
         TextButton(back) { Text(T("Back to computers")) }
     }
 

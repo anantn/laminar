@@ -32,6 +32,9 @@ mac)
     [[ ! -e $f ]] || codesign --force --options runtime --timestamp --sign "$IDENTITY" "$f"
   done
   seal "$host/Contents/Resources/LaminarMic.driver" in.kix.laminar.mic
+  login="$host/Contents/Helpers/Laminar Login.bundle"
+  seal "$login/Contents/MacOS/laminar-door" "$APP_ID.host.door"
+  seal "$login" "$APP_ID.host"
   seal "$host" "$APP_ID.host"
   seal "$app" "$APP_ID" clients/apple/Mac.entitlements
   codesign --verify --strict --deep "$app"

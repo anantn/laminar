@@ -34,16 +34,7 @@ use windows::{
     core::{BOOL, HSTRING, PCWSTR, w},
 };
 
-/// What the window shows. An empty button isn't there.
-#[derive(Default)]
-pub struct Page {
-    pub head: String,
-    pub note: String,
-    pub digits: bool,
-    pub from: String,
-    pub no: &'static str,
-    pub yes: &'static str,
-}
+pub use laminar_keeper::join::Page;
 /// What somebody did in it.
 #[derive(Debug, PartialEq)]
 pub enum Did {

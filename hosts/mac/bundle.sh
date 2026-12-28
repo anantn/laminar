@@ -22,6 +22,7 @@ echo '"CFBundleDisplayName" = "Laminar"; "CFBundleName" = "Laminar";' > "$stage/
 cp core/apple/Laminar.icns hosts/mac/mono-glyph.png "$stage/Contents/Resources/"
 cp core/audio/hal/install.sh "$stage/Contents/Resources/install-mic.sh"
 ditto target/release/LaminarMic.driver "$stage/Contents/Resources/LaminarMic.driver"
+IDENTITY="$IDENTITY" bash hosts/mac/login/build.sh "$stage/Contents/Helpers/Laminar Login.bundle"
 cp target/release/laminar-host "$stage/Contents/MacOS/laminar-host"
 tools/strip.sh "$stage/Contents/MacOS/laminar-host"
 # Speech recognition for dictation, signed like the rest of the app.

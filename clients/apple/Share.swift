@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Security
 import SwiftUI
 
 // This Mac: the app's sharing page. Viewing never needs any of this; nothing
@@ -157,6 +158,175 @@ struct ShareSettings: Codable, Equatable {
   }
 }
 
+// MARK: Before anyone signs in
+
+struct LoginFiles: Sendable {
+  struct Device: Decodable, Identifiable, Equatable {
+    let id: UInt32
+    let name: String
+  }
+
+  let engine: URL
+  var folder = URL(fileURLWithPath: "/Library/Application Support/Laminar/Login", isDirectory: true) // English
+  private var helper: String { "Laminar Login.bundle/Contents/MacOS/laminar-login" } // English
+  var program: URL { engine.appendingPathComponent("Contents/Helpers/" + helper) }
+  var installed: URL { folder.appendingPathComponent(helper) }
+  var available: Bool { FileManager.default.isExecutableFile(atPath: program.path) }
+
+  // Only a missing folder means nobody. The private list may still be there.
+  func read() -> [Device]? {
+    var info = stat()
+    guard lstat(folder.path, &info) == 0 else { return errno == ENOENT ? [] : nil }
+    guard info.st_mode & S_IFMT == S_IFDIR,
+          let data = try? Data(contentsOf: folder.appendingPathComponent("devices.json")),
+          let devices = try? JSONDecoder().decode([Device].self, from: data),
+          Set(devices.map(\.id)).count == devices.count,
+          devices.allSatisfy({ !$0.name.isEmpty }) else { return nil }
+    return devices
+  }
+
+  static func trusted(_ program: URL) -> Bool {
+    var me: SecCode?, app: SecStaticCode?, info: CFDictionary?
+    guard SecCodeCopySelf([], &me) == errSecSuccess, let me,
+          SecCodeCheckValidity(me, [], nil) == errSecSuccess,
+          SecCodeCopyStaticCode(me, [], &app) == errSecSuccess, let app,
+          SecCodeCopySigningInformation(app, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+          let signature = info as? [String: Any],
+          let team = signature[kSecCodeInfoTeamIdentifier as String] as? String,
+          let id = signature[kSecCodeInfoIdentifier as String] as? String else { return false }
+    // Development builds have .live on the viewer only.
+    let host = id == "in.kix.laminar.live" ? "in.kix.laminar.host" : id + ".host"
+    let rule = "identifier \"\(host)\" and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+    let bundle = program.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    var requirement: SecRequirement?, helper: SecStaticCode?
+    guard SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement,
+          SecStaticCodeCreateWithPath(bundle as CFURL, [], &helper) == errSecSuccess, let helper else { return false }
+    let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSCheckAllArchitectures)
+    var error: Unmanaged<CFError>?
+    let status = SecStaticCodeCheckValidityWithErrors(helper, flags, requirement, &error)
+    error?.release()
+    // The host itself has the same identifier.
+    guard status == errSecSuccess, SecCodeCopySigningInformation(helper, [], &info) == errSecSuccess,
+          let executable = (info as? [String: Any])?[kSecCodeInfoMainExecutable as String] as? URL else { return false }
+    return executable.path == program.path
+  }
+
+  // Only the helper asks for an administrator.
+  static func run(_ program: URL, _ arguments: [String]) -> String? {
+    let task = Process(), output = Pipe()
+    task.executableURL = program
+    task.arguments = arguments
+    task.standardOutput = output
+    guard (try? task.run()) != nil else { return nil }
+    let bytes = output.fileHandleForReading.readDataToEndOfFile()
+    task.waitUntilExit()
+    guard task.terminationReason == .exit, task.terminationStatus == 0 else { return nil }
+    return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  func old() -> Bool {
+    func version(_ url: URL) -> Int { Int(Self.run(url, ["allow", "version"]) ?? "") ?? 0 }
+    return version(installed) < version(program)
+  }
+
+  enum Action: Sendable { case add, update, remove(UInt32), removeAll }
+
+  func command(_ action: Action) -> (URL, [String]) {
+    switch action {
+    case .add: return (program, ["allow", "let"])
+    case .update: return (program, ["allow", "install"])
+    case .remove, .removeAll:
+      // Another administrator may have changed the list since we drew the row.
+      let tool = available ? program : installed
+      if case .remove(let id) = action, read()?.map(\.id) != [id] {
+        return (tool, ["allow", "off", String(id)])
+      }
+      return (tool, ["allow", "remove"])
+    }
+  }
+}
+
+@MainActor final class LoginAccess: ObservableObject {
+  @Published private(set) var devices: [LoginFiles.Device]? = []
+  @Published private(set) var available = false
+  @Published private(set) var old = false
+  @Published private(set) var fileVault = false
+  @Published private(set) var busy = false
+  @Published private(set) var changed = false
+  @Published var still = false
+  private let files: LoginFiles?
+  private var checking: Task<Void, Never>?
+  private var ask = false
+
+  init(engine: URL) {
+    let args = CommandLine.arguments
+    #if !UI_TEST
+    if !args.contains(where: { $0 == "--ui" || $0.hasPrefix("--ui-") }) {
+      files = LoginFiles(engine: engine)
+      return
+    }
+    #endif
+    files = nil
+    available = true
+    example(letIn: args.contains("--ui-let-in"), fileVault: args.contains("--ui-filevault"))
+  }
+
+  func example(letIn: Bool, fileVault: Bool) {
+    devices = letIn ? [LoginFiles.Device(id: 1, name: "Sam’s iPhone")] : [] // English
+    self.fileVault = fileVault
+  }
+
+  func appear() {
+    guard files != nil else { return }
+    refresh()
+    Task {
+      fileVault = await Task.detached {
+        LoginFiles.run(URL(fileURLWithPath: "/usr/bin/fdesetup"), ["isactive"]) != nil
+      }.value
+    }
+  }
+
+  func refresh(afterUnpairing: Bool = false) {
+    if afterUnpairing { ask = true }
+    guard let files, !busy else { return }
+    checking?.cancel()
+    checking = Task {
+      let (list, here) = await Task.detached { (files.read(), files.available) }.value
+      guard !Task.isCancelled else { return }
+      devices = list
+      available = here
+      if ask {
+        ask = false
+        still = list?.isEmpty != true
+      }
+      // The names never wait for the two programs.
+      guard !changed, here, list?.isEmpty == false else { old = false; return }
+      let update = await Task.detached { files.old() }.value
+      if !Task.isCancelled { old = update }
+    }
+  }
+
+  func run(_ action: LoginFiles.Action, askAgain: Bool = false) {
+    guard let files, !busy else { return }
+    checking?.cancel()
+    busy = true
+    Task {
+      changed = await Task.detached {
+        let (tool, words) = files.command(action)
+        // The file can still change between this check and the run.
+        guard LoginFiles.trusted(tool) else { return true }
+        _ = LoginFiles.run(tool, words)
+        return false
+      }.value
+      busy = false
+      guard !changed else { return }
+      refresh(afterUnpairing: askAgain)
+    }
+  }
+}
+
+// MARK: Sharing
+
 @MainActor final class ShareModel: ObservableObject {
   static let shared = ShareModel()
   @Published var status: ShareStatus?
@@ -182,6 +352,7 @@ struct ShareSettings: Codable, Equatable {
   /// Switched off here. An engine that was still starting ends once it answers.
   private var off = false
   let files: ShareFiles
+  let login: LoginAccess
   private var client: OpaquePointer?
   private var retry: Timer?
   /// The way through System Settings, beside its window.
@@ -189,6 +360,7 @@ struct ShareSettings: Codable, Equatable {
 
   init(files: ShareFiles = ShareFiles(), preview: ShareStatus? = nil, quiet: Quiet? = nil) {
     self.files = files
+    login = LoginAccess(engine: files.engine)
     guide = PermissionGuide(app: files.engine)
     defer { guide.ask = { [weak self] in self?.ask($0) } }
     if preview?.state == "setup" { setup = preview } else { status = preview }
@@ -535,12 +707,13 @@ struct ThisMacRow: View {
 struct SharePage: View {
   @ObservedObject var share: ShareModel
   @ObservedObject var guide: PermissionGuide
+  @ObservedObject var login: LoginAccess
   @State private var removal: ShareDevice?
   @State private var width: CGFloat = 0
   /// The other addresses and the choice of network, behind More.
   @State var more: Bool
   init(share: ShareModel, more: Bool = false) {
-    (self.share, guide) = (share, share.guide)
+    (self.share, guide, login) = (share, share.guide, share.login)
     _more = State(initialValue: more)
   }
   private var on: Binding<Bool> {
@@ -556,18 +729,24 @@ struct SharePage: View {
           if !share.missing.isEmpty { Section { ForEach(share.missing) { row($0) } } }
           reach(status)
           devices(status)
-          Section(T("This Mac")) {
-            Toggle(T("Share sound"), isOn: Binding(get: { status.audio }) { share.send(["cmd": "audio", "on": $0]) })
-            ForEach(status.steps.filter { !$0.done && !share.missing.contains($0) }) { row($0) }
-            dictation(status.dictation)
-            ready(status.steps.filter(\.done))
-          }
         }.disabled(!share.sharing)  // nobody hears it while the engine restarts
       } else {
         off
       }
+      beforeSignIn
+      if let status = share.shown {
+        Section(T("This Mac")) {
+          Toggle(T("Share sound"), isOn: Binding(get: { status.audio }) { share.send(["cmd": "audio", "on": $0]) })
+          ForEach(status.steps.filter { !$0.done && !share.missing.contains($0) }) { row($0) }
+          dictation(status.dictation)
+          ready(status.steps.filter(\.done))
+        }.disabled(!share.sharing)
+      }
     }
     .formStyle(.grouped)
+    .onAppear { login.appear() }
+    .onChange(of: share.shown != nil) { login.refresh() }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in login.refresh() }
     .contentMargins(.horizontal, max(20, (width - 560) / 2), for: .scrollContent)
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     .scrollEdgeEffectStyle(.soft, for: .top)
@@ -576,15 +755,31 @@ struct SharePage: View {
       titleVisibility: .visible, presenting: removal
     ) { device in
       let added = device.added ?? []
-      Button(added.isEmpty ? T("Remove") : T("Remove all"), role: .destructive) { share.send(["cmd": "remove", "id": device.id]) }
+      Button(added.isEmpty ? T("Remove") : T("Remove all"), role: .destructive) { unpair(device) }
       if !added.isEmpty {
-        Button(T("Only \(device.name)"), role: .destructive) { share.send(["cmd": "remove", "id": device.id, "only": true]) }
+        Button(T("Only \(device.name)"), role: .destructive) { unpair(device, only: true) }
       }
     } message: { device in
       let added = device.added ?? []
       Text(added.isEmpty ? T("It’ll have to pair again to connect.")
         : T("\(device.name) let in \(added.formatted(.list(type: .and))). Remove all removes them too."))
     }
+    .alert(login.devices == nil ? T("Can’t read the list of allowed devices") : T("Still allowed to sign in to this Mac"),
+           isPresented: $login.still) {
+      Button(T("Remove all"), role: .destructive) { login.run(.removeAll, askAgain: true) }
+      Button(login.devices == nil ? T("Cancel") : T("Keep"), role: .cancel) {}
+    } message: {
+      if let devices = login.devices {
+        Text(T("This list is separate from paired devices. The device you removed may be listed below under another name.") + "\n\n" + devices.map(\.name).joined(separator: "\n"))
+      } else {
+        Text(T("The device you removed may still be allowed to sign in to this Mac."))
+      }
+    }
+  }
+
+  private func unpair(_ device: ShareDevice, only: Bool = false) {
+    share.send(["cmd": "remove", "id": device.id, "only": only])
+    login.refresh(afterUnpairing: true)
   }
 
   private var header: some View {
@@ -721,6 +916,44 @@ struct SharePage: View {
           }
         } label: { Text(device.name) }
       }
+    }
+  }
+
+  @ViewBuilder private var beforeSignIn: some View {
+    let add = share.shown != nil && login.available
+    if add || login.devices?.isEmpty != true || login.changed {
+      Section(T("Sign in to this Mac remotely")) {
+        if login.changed {
+          Text(T("Laminar’s files on this Mac were changed, so nothing was done. Install Laminar again.")).foregroundStyle(Color.lostText)
+        }
+        if add {
+          LabeledContent {
+            Button(T("Allow a device…")) { login.run(.add) }
+          } label: {
+            Text(T("Allowed devices"))
+            Text(login.fileVault
+              ? T("You need this only when no one is signed in. With FileVault on, someone must first type the password at this Mac after a restart.")
+              : T("You need this only when no one is signed in, such as after a restart. You must be at this Mac to allow a device."))
+          }
+        }
+        if login.old {
+          LabeledContent(T("An update is ready")) {
+            Button(T("Update")) { login.run(.update) }
+          }
+        }
+        if let devices = login.devices {
+          ForEach(devices) { device in
+            LabeledContent {
+              Button(T("Remove"), role: .destructive) { login.run(.remove(device.id)) }
+                .buttonStyle(.borderless).foregroundStyle(Color.lostText)
+            } label: { Text(device.name) }
+          }
+        } else {
+          LabeledContent(T("Can’t read the list of allowed devices")) {
+            Button(T("Remove all"), role: .destructive) { login.run(.removeAll) }
+          }
+        }
+      }.disabled(login.busy)
     }
   }
 

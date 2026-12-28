@@ -5,20 +5,19 @@ use crate::{
     screen::{self, Asker, Cards, Screen},
 };
 use laminar_keeper::{
-    KEY, LIST, win,
+    KEY, LIST, pipes, win,
     win::{Handle, Person, home, note, person},
 };
 use laminar_locked::{
     allow::List,
     door::Pass,
-    hand::{Do, Hand, RECORD},
+    hand::{Do, Hand},
     line::Key,
     say::Ask,
 };
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{Read, Write},
     os::windows::io::FromRawHandle,
     sync::mpsc,
     time::{Duration, Instant},
@@ -41,7 +40,7 @@ use windows::{
 const LOOK: Duration = Duration::from_millis(15);
 
 pub fn run(keeper: &str, from: &str, to: &str) -> i32 {
-    let (Some(mut from), Some(mut to)) = (take(keeper, from), take(keeper, to)) else { return 2 };
+    let (Some(from), Some(to)) = (take(keeper, from), take(keeper, to)) else { return 2 };
     let mut session = 0;
     // Safety: plain calls. The thread has no windows yet, so it can change desktops.
     let desk = unsafe {
@@ -76,36 +75,7 @@ pub fn run(keeper: &str, from: &str, to: &str) -> i32 {
     let hand = Hand::new(key, allowed);
     let names = list.devices().iter().map(|d| (d.id, d.name.clone())).collect();
 
-    // What goes out has a thread of its own, so a viewer that takes nothing
-    // can't stop the looking. It waits for a few pictures at most, see `pass`.
-    let (out, going) = mpsc::sync_channel::<Pass>(1024);
-    std::thread::spawn(move || {
-        for pass in going {
-            // The door has gone: the reading side ends this process.
-            let _ = to.write_all(&pass.write());
-        }
-    });
-    let (tell, told) = mpsc::sync_channel(64);
-    std::thread::spawn(move || {
-        let (mut got, mut buf) = (Vec::new(), [0; 4096]);
-        loop {
-            match from.read(&mut buf) {
-                Ok(0) | Err(_) => return,
-                Ok(n) => got.extend(&buf[..n]),
-            }
-            loop {
-                match Pass::read(&mut got, RECORD) {
-                    Ok(Some(pass)) => {
-                        if tell.send(pass).is_err() {
-                            return;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(_) => return,
-                }
-            }
-        }
-    });
+    let (out, told) = pipes::connect(from, to);
     let mut arm = Arm { hand, out, names, desk, session, person, screen: None, cards: Cards::default(), blind: None, which: None, seated: false, start: Instant::now() };
     let mut ticked = Instant::now();
     loop {
@@ -117,11 +87,7 @@ pub fn run(keeper: &str, from: &str, to: &str) -> i32 {
                     arm.hand.unsent(screen.waiting());
                 }
                 let now = arm.now();
-                let out = match pass {
-                    Pass::Opened(conn) => arm.hand.opened(conn, now),
-                    Pass::Record(conn, record) => arm.hand.came(conn, &record, now),
-                    Pass::Closed(conn, _) => arm.hand.closed(conn),
-                };
+                let out = pipes::hear(&mut arm.hand, pass, now);
                 arm.carry(out);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}

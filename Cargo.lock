@@ -1177,6 +1177,7 @@ dependencies = [
 name = "laminar-keeper"
 version = "0.14.0"
 dependencies = [
+ "if-addrs",
  "jpeg-decoder",
  "jpeg-encoder",
  "laminar-code",
@@ -1248,6 +1249,17 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "snow",
+ "zeroize",
+]
+
+[[package]]
+name = "laminar-login"
+version = "0.14.0"
+dependencies = [
+ "laminar-keeper",
+ "laminar-locked",
+ "libc",
+ "p256",
  "zeroize",
 ]
 

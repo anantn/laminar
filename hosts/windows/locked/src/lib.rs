@@ -40,7 +40,9 @@ pub fn listen(port: u16) -> std::io::Result<std::net::TcpListener> {
     std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
 }
 
+pub mod join;
 pub mod parts;
+pub mod pipes;
 pub mod typed;
 #[cfg(windows)]
 pub mod win;

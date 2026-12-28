@@ -92,7 +92,7 @@ impl App {
         let settings = super::shell::settings();
         let address = super::shell::CURRENT.lock().unwrap().clone();
         let menu_of = super::shell::bar_of(&settings, &address);
-        let mut locked = super::locked::Locked::new(&creator, &self.v1_address, &self.v1_host);
+        let mut locked = super::locked::Locked::new(&creator, &self.v1_address, &self.v1_host, self.v1_system);
         hud.sound = !settings.quiet.contains(&address);
         // A fixed picture size doesn't follow the window.
         #[cfg(windows)]
@@ -876,14 +876,16 @@ impl App {
             }
             if stepped {
                 self.pads.poll(viewer, self.parent.front && input.focused, now, &mut next_poll);
-                let was = locked.open;
-                input.dirty |= locked.poll(Some(s.locked));
-                input.dirty |= locked.admin_front(s.admin_front != 0 && s.controlling != 0 && s.locked == 0, now);
-                if locked.clock() {
-                    viewer.combo(&[super::locked::NO_KEY]);
-                }
-                if deck && was && !locked.open {
-                    self.sdl.mouse().show_cursor(false);
+                if self.v1_system.in_session() {
+                    let was = locked.open;
+                    input.dirty |= locked.poll(Some(s.locked));
+                    input.dirty |= locked.admin_front(s.admin_front != 0 && s.controlling != 0 && s.locked == 0, now);
+                    if locked.clock() {
+                        viewer.combo(&[super::locked::NO_KEY]);
+                    }
+                    if deck && was && !locked.open {
+                        self.sdl.mouse().show_cursor(false);
+                    }
                 }
                 let state = (s.locked, s.controlling);
                 if let Some(pixels) = base.pixels()

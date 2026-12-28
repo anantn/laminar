@@ -1,6 +1,5 @@
-//! A Windows PC's lock screen, sign-in screen and permission prompts, over a
-//! connection of their own (the rules are in
-//! core/locked/src/view.rs). The key that lets this device in is Windows
+//! A Mac's login window or a Windows PC's locked screens, over a connection
+//! of their own (core/live/src/locked.rs). The key that lets this device in is Windows
 //! Hello's, so Linux and the Deck show the notice only.
 use super::{
     hud,
@@ -27,6 +26,25 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    Mac,
+    Windows,
+    Other,
+}
+impl System {
+    pub fn of(mac: bool, windows: bool) -> Self {
+        if mac { Self::Mac } else if windows { Self::Windows } else { Self::Other }
+    }
+    pub fn sign_in(self) -> bool {
+        matches!(self, Self::Mac | Self::Windows)
+    }
+    // The ordinary Mac host shows its own lock screen.
+    pub fn in_session(self) -> bool {
+        self == Self::Windows
+    }
+}
 
 /// Kinds of screen (`kind` of LockedWhat::Begin).
 pub const PROMPT: i32 = 1;
@@ -151,7 +169,7 @@ fn keep(all: &BTreeMap<String, Kept>) -> Result<()> {
     Ok(())
 }
 pub fn allowed(address: &str) -> bool {
-    possible() && kept().contains_key(address)
+    kept().contains_key(address)
 }
 pub fn forget(address: &str) -> Result<()> {
     let _lock = super::storage::lock(&path()?)?;
@@ -218,15 +236,17 @@ fn sign(name: &str, show: &LockedShow, out: &mut [u8]) -> usize {
     }
 }
 
-/// Looks every few seconds whether the PC is there with nobody signed in: its
-/// service runs from the start, and the host only after a sign-in.
+/// A login window can answer before the ordinary host starts.
 pub struct Look {
     link: Arc<core::Locked>,
     found: Receiver<()>,
     pub there: bool,
 }
 impl Look {
-    pub fn start(address: &str) -> Option<Self> {
+    pub fn start(address: &str, system: System) -> Option<Self> {
+        if !system.sign_in() {
+            return None;
+        }
         let pc = possible().then(kept)?.remove(address)?.pc;
         let (link, host) = (Arc::new(core::Locked::default()), bare(address).to_owned());
         let (tell, found) = channel();
@@ -395,6 +415,7 @@ pub struct Locked<'a> {
     creator: &'a TextureCreator<WindowContext>,
     address: String,
     name: String,
+    system: System,
     allowed: bool,
     link: Option<(Arc<core::Locked>, Receiver<Heard>)>,
     /// Its page covers the picture.
@@ -437,7 +458,7 @@ pub struct Locked<'a> {
     since: Instant,
 }
 impl<'a> Locked<'a> {
-    pub fn new(creator: &'a TextureCreator<WindowContext>, address: &str, name: &str) -> Self {
+    pub fn new(creator: &'a TextureCreator<WindowContext>, address: &str, name: &str, system: System) -> Self {
         // Connecting takes a while, and the fingers may not have stopped since.
         if let Some(last) = CLOSED.lock().unwrap().as_mut().filter(|last| last.elapsed() < Duration::from_secs(60)) {
             *last = Instant::now();
@@ -446,7 +467,8 @@ impl<'a> Locked<'a> {
             creator,
             address: address.into(),
             name: short_name(name),
-            allowed: allowed(address),
+            system,
+            allowed: system.in_session() && possible() && allowed(address),
             link: None,
             open: false,
             seated: false,
@@ -527,7 +549,7 @@ impl<'a> Locked<'a> {
     fn close(&mut self) {
         self.shut();
         self.password.wipe();
-        if !self.seated {
+        if self.system == System::Mac || !self.seated {
             self.stop();
         }
     }
@@ -615,7 +637,7 @@ impl<'a> Locked<'a> {
                     self.back = false;
                     self.says = format!("{}\n{}", tr!("{name} can’t show this screen", name = self.name), tr!("Someone at {name} has to answer.", name = self.name));
                 }
-                Heard::Nothing(2) => self.says = tr!("Windows didn’t take that").into(),
+                Heard::Nothing(2) => self.says = tr!("{name} didn’t accept that", name = self.name),
                 Heard::Nothing(1) if self.kind == PROMPT => self.says = tr!("Nothing was pressed").into(),
                 Heard::Nothing(_) => {}
                 Heard::Over(end) => self.over(end),
@@ -630,7 +652,7 @@ impl<'a> Locked<'a> {
         if self.kind != 0 && !self.ready && self.seen && self.act(|l| core::live_locked_ready(l)) == 1 {
             (self.ready, fresh) = (true, true);
             // The clock lies over the password. A click beside everything takes it away.
-            if self.kind != PROMPT && !self.cleared {
+            if self.system == System::Windows && self.kind != PROMPT && !self.cleared {
                 self.cleared = true;
                 let (x, y) = (self.size.0 / 5, self.size.1 * 2 / 5);
                 self.act(|l| core::live_locked_click(l, x as u16, y as u16, 0, 0));
@@ -661,7 +683,7 @@ impl<'a> Locked<'a> {
             End::Unreachable => format!("{}\n{}", tr!("{name} doesn’t answer", name = name), tr!("It may be off, or on another network.")),
             End::Refused => format!("{}\n{}", tr!("This PC isn’t allowed any more"), tr!("Set it up again on {name}.", name = name)),
             End::Busy => tr!("Another device is answering").into(),
-            // Signed in: Windows takes this session's place away with its screen.
+            // The login window can disappear with its connection.
             End::Lost if signing_in => {
                 self.done = true;
                 return;
@@ -1047,8 +1069,8 @@ fn notice_words(name: &str, is: u32, allowed: bool) -> (String, Option<&'static 
 
 /// How long to go on dialling after someone signed in from here: the host
 /// starts with their desktop.
-pub fn signed_in() -> Instant {
-    Instant::now() + Duration::from_secs(60)
+pub fn signed_in(system: System) -> Instant {
+    Instant::now() + Duration::from_secs(if system == System::Mac { 90 } else { 60 })
 }
 
 #[test]

@@ -34,24 +34,20 @@ mod window;
 #[cfg(windows)]
 mod setup {
     use laminar_keeper::{
-        JOIN, KEY, LIST, PORT, SERVICE, VERSION, listen, near,
-        typed::{DECLINED, typed},
+        JOIN, KEY, LIST, PORT, SERVICE, VERSION,
+        join::{self, Done, Now},
         win::{Handle, Rights, home, owner, system32},
     };
-    use laminar_locked::{
-        allow::{List, Pc, RECORD, Request},
-        line::{Key, frame, unframe},
-    };
+    use laminar_locked::{allow::List, line::Key};
     use crate::window::{self, Did, Page, Window};
     use std::{
         fs,
-        io::{BufRead, BufReader, Read, Write},
-        net::{IpAddr, TcpStream},
+        io::{BufRead, BufReader, Write},
         os::windows::{io::FromRawHandle, process::CommandExt},
         path::{Path, PathBuf},
         process::{Command, Stdio},
         sync::mpsc::{Receiver, RecvTimeoutError, channel},
-        time::{Duration, Instant},
+        time::Duration,
     };
     use windows::{
         Win32::{
@@ -73,10 +69,8 @@ mod setup {
         core::{HSTRING, PWSTR},
     };
 
-    type Done<T = ()> = Result<T, Box<dyn std::error::Error>>;
     const LOCK: &str = "allowed.lock";
     const NOTES: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\LaminarKeeper";
-    const WRONG: &str = "the code was wrong";
     const PROGRAMS: [&str; 3] = ["laminar-keeper.exe", "laminar-door.exe", "laminar-allow.exe"];
     /// What the setup writes, as it was built, in the copy that comes with the app.
     /// Never the files beside that copy: every program of the person can write there,
@@ -178,30 +172,17 @@ mod setup {
                 Err(RecvTimeoutError::Disconnected) => break Err("Try again".into()),
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(line) => {
-                    let (what, more) = line.split_once('\t').unwrap_or((&line, ""));
-                    let (more, from) = more.split_once('\t').unwrap_or((more, ""));
+                    let (what, more, from) = Page::read(&line);
                     (asked, answered) = (what == "asks", false);
                     if asked {
                         kind = more.into();
                     }
-                    let page = match what {
-                        "waits" | "again" => Page {
-                            head: if more.is_empty() { "Waiting for the other device" } else { more }.into(),
-                            note: format!("Open Laminar on it and set up “Reach {pc} when it’s locked”."),
-                            no: "Cancel",
-                            ..Page::default()
-                        },
-                        "asks" => Page {
-                            head: format!("{more} wants to use this PC when it’s locked"),
-                            note: "Type the 4 digits on its screen.".into(),
-                            digits: true,
-                            from: from.into(),
-                            no: "Decline",
-                            yes: "Let in",
-                        },
-                        "agrees" => Page { head: "Confirm on the other device".into(), no: "Cancel", ..Page::default() },
-                        "in" => break Ok(()),
-                        _ => break Err(more.into()),
+                    if what == "in" {
+                        break Ok(());
+                    }
+                    let page = match Page::show(what, more, from, &pc, false) {
+                        Ok(page) => page,
+                        Err(e) => break Err(e),
                     };
                     // Nobody meant the page that comes now with what they did before.
                     while let Ok(d) = did.try_recv() {
@@ -232,7 +213,7 @@ mod setup {
         // Also when somebody pressed Cancel at that moment: nobody gets in unseen.
         if ids().iter().any(|id| !before.contains(id)) {
             while did.try_recv().is_ok() {}
-            window.show(Page { head: format!("{kind} can now use this PC when it’s locked"), yes: "Done", ..Page::default() });
+            window.show(Page::show("in", &kind, "", &pc, false)?);
             let _ = did.recv();
             return Ok(());
         }
@@ -424,33 +405,6 @@ mod setup {
         })
     }
 
-    /// One limit for the whole record, however slowly it comes.
-    fn take(stream: &mut TcpStream, got: &mut Vec<u8>, most: u64) -> Done<Vec<u8>> {
-        let until = Instant::now() + Duration::from_secs(most);
-        let mut buf = [0; 4096];
-        loop {
-            if let Some(record) = unframe(got, RECORD).map_err(|_| "not a Laminar device")? {
-                return Ok(record);
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err("the device took too long".into());
-            }
-            stream.set_read_timeout(Some(left))?;
-            match stream.read(&mut buf)? {
-                0 => return Err("the device went away".into()),
-                n => got.extend(&buf[..n]),
-            }
-        }
-    }
-    /// What happens while a device is let in.
-    enum Now<'a> {
-        Waits,
-        Again(&'a str),
-        Asks(&'a str, IpAddr),
-        Agrees,
-        In(&'a str),
-    }
     /// At a console.
     pub fn add() -> Done {
         let (said, words) = channel();
@@ -480,15 +434,7 @@ mod setup {
             // The window has gone, and nobody would see what we ask.
             std::process::exit(0);
         });
-        let done = wait(&words, |now| match now {
-            Now::Waits => println!("waits"),
-            Now::Again(why) if why == DECLINED => println!("waits"),
-            Now::Again(why) if why == WRONG => println!("again\tThe digits didn’t match"),
-            Now::Again(_) => println!("again\tThat didn’t work"),
-            Now::Asks(kind, from) => println!("asks\t{kind}\t{from} · {}", way(from)),
-            Now::Agrees => println!("agrees"),
-            Now::In(kind) => println!("in\t{kind}"),
-        });
+        let done = wait(&words, |now| println!("{}", now.line("This PC")));
         if let Err(e) = &done {
             println!("error\t{e}");
         }
@@ -501,61 +447,14 @@ mod setup {
         unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, Some(PWSTR(text.as_mut_ptr())), &mut n)? };
         Ok(String::from_utf16_lossy(&text[..n as usize]))
     }
-    fn way(from: IpAddr) -> &'static str {
-        match from {
-            IpAddr::V4(ip) if ip.is_loopback() => "This PC",
-            IpAddr::V4(ip) if ip.octets()[0] == 100 => "Tailscale",
-            _ => "This network",
-        }
-    }
-    /// Waits for a device, asks for its code, and writes it down.
     fn wait(words: &Receiver<String>, tell: impl Fn(Now)) -> Done {
         // The one whose session this is, not the administrator who allowed it.
         // Safety: it only reads a number.
         let person = owner(unsafe { WTSGetActiveConsoleSessionId() }).ok_or("Nobody is signed in on this PC's screen")?;
         let key = Key::load(&fs::read(programs()?.join(KEY))?).map_err(|_| "The key can't be read")?;
-        let listener = listen(JOIN).map_err(|e| match e.raw_os_error() {
-            Some(10048 | 10013) => format!("Another window like this one is open, or a program uses port {JOIN}"),
-            _ => format!("Port {JOIN} can't be used ({e})"),
-        })?;
-        let mut wrong = 0;
-        tell(Now::Waits);
-        loop {
-            let (mut stream, from) = listener.accept()?;
-            if !near(from.ip()) {
-                continue;
-            }
-            stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-            match one(&mut stream, from.ip().to_canonical(), &key, &person, words, &tell) {
-                Ok(name) => {
-                    tell(Now::In(&name));
-                    return Ok(());
-                }
-                Err(e) => {
-                    // Each try is one guess at the code, for somebody who isn't who they say.
-                    wrong += e.to_string().contains(WRONG) as u32;
-                    if wrong == 5 {
-                        return Err("Five wrong codes. Start this again to go on".into());
-                    }
-                    tell(Now::Again(&e.to_string()));
-                }
-            }
-        }
-    }
-    fn one(stream: &mut TcpStream, from: IpAddr, key: &Key, person: &str, words: &Receiver<String>, tell: &impl Fn(Now)) -> Done<String> {
-        let mut got = vec![];
-        let asked = Request::read(&take(stream, &mut got, 5)?).map_err(|_| "not a Laminar device")?;
-        // Its own words may be the digits it wants typed, so none of them is shown.
-        let kind = laminar_code::kind(&asked.name);
-        let code = typed(stream, words, || tell(Now::Asks(kind, from)))?;
-        let (answered, half) = asked.typed(code.trim()).map_err(|_| "that isn't a code of 4 digits")?;
-        stream.write_all(&frame(&half))?;
-        // Its person has to agree there first.
-        tell(Now::Agrees);
-        let joined = answered.keys(&take(stream, &mut got, 90)?).map_err(|_| WRONG)?;
-        change(|list| Ok(list.add(&joined, person).map_err(|_| "the list is full, take a device off first")?))?;
-        let pc = Pc { key: key.public, name: name()?, port: PORT };
-        stream.write_all(&frame(&joined.done(&pc).map_err(|_| "no answer")?))?;
-        Ok(kind.into())
+        join::wait(&key, words, tell, |joined| {
+            change(|list| join::add(list, joined, &person))?;
+            name()
+        })
     }
 }

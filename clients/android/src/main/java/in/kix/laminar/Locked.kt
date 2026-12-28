@@ -90,7 +90,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-// A Windows PC's lock screen, sign-in screen and permission prompts, over a
+// A Mac's login window or a Windows PC's locked screens, over a
 // connection of their own (core/live/src/locked.rs), as in
 // clients/apple/Locked.swift.
 
@@ -171,10 +171,7 @@ class Access(val key: String, val pc: String) {
         }
     }
 
-    /**
-     * Whether the PC's second connection is there: its service runs from the start,
-     * so it answers while nobody is signed in. Asks nobody for a finger.
-     */
+    /** The login window can answer before the host starts. No face or finger needed. */
     suspend fun answers(hosts: List<String>) = withContext(Dispatchers.IO) {
         val port = runCatching { JSONObject(pc).getJSONObject("pc").getInt("port") }.getOrNull()
         port != null && hosts.map(::bare).distinct().any { host -> runCatching { Socket().use { it.connect(InetSocketAddress(host, port), 2000) } }.isSuccess }
@@ -369,12 +366,16 @@ class LockedLink(private val context: Context) {
     private var place = ""
     private var seen = false
     private var cleared = false
-    /** Asked for, and closed when Windows shows the desktop again. */
+    var mac = false
+        private set
+    /** The desktop is back or someone has signed in. */
     private var done = {}
 
     /** `session` as in `told`. */
-    fun show(computer: String, title: String, hosts: List<String>, session: Int, then: () -> Unit) {
-        if (computer != place) stop()
+    fun show(computer: String, title: String, hosts: List<String>, mac: Boolean, session: Int, then: () -> Unit) {
+        if (mac && session >= 0) return
+        if (computer != place || mac != this.mac) stop()
+        this.mac = mac
         place = computer
         says = ""
         if (!open) asked = kind == 1
@@ -384,7 +385,7 @@ class LockedLink(private val context: Context) {
         this.session = session
         if (run != null) return soon()
         val access = Access.of(context, computer) ?: return end(End.Refused)
-        run = Run(context, F("Answer {name} from here", title)).also {
+        run = Run(context, if (mac) T("Sign in") else F("Answer {name} from here", title)).also {
             it.ready = {
                 seated = true
                 // The desktop came back while the phone still asked for a finger.
@@ -418,7 +419,7 @@ class LockedLink(private val context: Context) {
                     back = false
                     over(F("{name} can’t show this screen", name) + "\n" + F("Someone at {name} has to answer.", name))
                 }
-                if (why == 2) says = T("Windows didn’t take that")
+                if (why == 2) says = F("{name} didn’t accept that", name)
                 if (why == 1 && kind == 1) says = T("Nothing was pressed")
             }
             it.open(access, hosts.map(::bare).distinct(), ::end)
@@ -430,8 +431,10 @@ class LockedLink(private val context: Context) {
         Handler(Looper.getMainLooper()).postDelayed({ if (run === mine && session < 0 && waits) leave() }, 6000)
     }
     private fun leave() {
-        shut()
-        clear()
+        if (mac) stop() else {
+            shut()
+            clear()
+        }
         done()
     }
     /** With the desktop back, there is nothing to wait for. A second later, as a
@@ -448,7 +451,7 @@ class LockedLink(private val context: Context) {
     fun close() {
         shut()
         password = ""
-        if (!seated) stop()
+        if (mac || !seated) stop()
     }
     fun stop() {
         run?.stop()
@@ -471,7 +474,7 @@ class LockedLink(private val context: Context) {
             End.Unreachable -> over(F("{name} doesn’t answer", name) + "\n" + T("It may be off, or on another network."))
             End.Refused -> over(T("This phone isn’t allowed any more") + "\n" + F("Set it up again on {name}.", name))
             End.Busy -> over(T("Another device is answering"))
-            // Signed in: Windows takes this session's place away with its screen.
+            // The login window can disappear with its connection.
             End.Lost -> if (signingIn) done() else over(F("Lost {name}", name))
             else -> {}
         }
@@ -497,7 +500,7 @@ class LockedLink(private val context: Context) {
     private fun nowReady() {
         ready = true
         // The clock lies over the password. A click beside everything takes it away.
-        if (kind != 1 && !cleared) {
+        if (!mac && kind != 1 && !cleared) {
             cleared = true
             click(size.width * 0.2f, size.height * 0.4f)
         }
@@ -694,7 +697,7 @@ private fun LockedMark(link: LockedLink, modifier: Modifier, reserve: Boolean = 
             if (reserve) Box {
                 Text(T("A new one, please look again"), fontSize = 14.sp)
                 Text(T("Nothing was pressed"), fontSize = 14.sp)
-                Text(T("Windows didn’t take that"), fontSize = 14.sp)
+                Text(F("{name} didn’t accept that", link.name), fontSize = 14.sp)
             } else if (more.isNotEmpty()) Text(more, color = haze, fontSize = 14.sp)
         }
         IconButton({ link.close() }, Modifier.semantics { contentDescription = T("Close") }) { Icon("xmark", haze) }
@@ -768,7 +771,7 @@ private fun LockedPicture(link: LockedLink, picture: Bitmap, clearance: Int? = n
     var scale by remember(w, h, wide, high, top, prompt == null) { mutableFloatStateOf(start) }
     var at by remember(w, h, wide, high, top, prompt == null) {
         // Windows puts the name and the password a little below the middle.
-        val middle = prompt?.center ?: Offset(w / 2, if (link.kind == 1) h / 2 else h * 0.55f)
+        val middle = prompt?.center ?: Offset(w / 2, if (asks || link.mac) h / 2 else h * 0.55f)
         mutableStateOf(held(Offset(wide / 2, top + room / 2) - middle * start, start))
     }
     androidx.compose.foundation.Canvas(
@@ -796,24 +799,25 @@ private fun LockedPicture(link: LockedLink, picture: Bitmap, clearance: Int? = n
 
 /** On that PC's page: let this phone in, or stop using it from here. */
 @Composable
-fun LockedRow(computer: String, title: String, addresses: List<String>, end: @Composable (String) -> Unit) {
+fun LockedRow(computer: String, title: String, addresses: List<String>, mac: Boolean, end: @Composable (String) -> Unit) {
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(Access.of(context, computer) != null) }
     var setting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    Row({ if (allowed) menu = true else setting = true }, F("Reach {name} when it’s locked", title)) {
+    val reach = if (mac) F("Reach {name} before anyone signs in", title) else F("Reach {name} when it’s locked", title)
+    Row({ if (allowed) menu = true else setting = true }, reach) {
         end(if (allowed) T("On") else T("Set up"))
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem({ Text(T("Set up again")) }, { menu = false; setting = true })
             DropdownMenuItem({ Text(T("Turn off"), color = coral) }, { menu = false; Access.forget(context, computer); allowed = false })
         }
     }
-    if (setting) LockedSetup(computer, title, addresses) { setting = false; allowed = Access.of(context, computer) != null }
+    if (setting) LockedSetup(computer, title, addresses, mac, reach) { setting = false; allowed = Access.of(context, computer) != null }
 }
 
 /** Letting this phone in, once for each PC: the digits here, typed there. */
 @Composable
-private fun LockedSetup(computer: String, pc: String, addresses: List<String>, close: () -> Unit) {
+private fun LockedSetup(computer: String, pc: String, addresses: List<String>, mac: Boolean, reach: String, close: () -> Unit) {
     val context = LocalContext.current
     var code by remember { mutableStateOf("") }
     var end by remember { mutableStateOf<End?>(null) }
@@ -822,7 +826,7 @@ private fun LockedSetup(computer: String, pc: String, addresses: List<String>, c
     DisposableEffect(tries) {
         code = ""
         end = null
-        val run = if (lock) Run(context, F("Reach {name} when it’s locked", pc)) else null
+        val run = if (lock) Run(context, reach) else null
         run?.code = { code = it }
         run?.join(bare(addresses.first()), context.device) { how, access ->
             end = if (access == null || Access.save(context, computer, access)) how else End.Lost
@@ -836,6 +840,8 @@ private fun LockedSetup(computer: String, pc: String, addresses: List<String>, c
     }
     val (title, text) = when {
         !lock -> T("Set a screen lock first") to F("This phone has to check that it’s you before it opens {name}.", pc)
+        mac && end == End.Joined -> F("{name} is ready", pc) to F("You can now sign in to {name} from this phone.", pc)
+        mac && end == null -> F("Type this on {name}", pc) to F("At {name} itself, open Laminar, click Allow a device, and type this code.", pc)
         end == null -> F("Type this on {name}", pc) to F("At {name} itself, open Laminar, choose Let a device in when locked, and type these digits.", pc)
         end == End.Joined -> F("{name} is ready", pc) to T("You can answer its permission prompts and sign in from this phone.")
         end == End.WrongCode -> T("Those weren’t the digits") to F("Get a new code and type it on {name}.", pc)

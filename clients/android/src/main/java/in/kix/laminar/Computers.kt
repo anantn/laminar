@@ -393,7 +393,8 @@ private fun Computer(
             T("Bandwidth"), listOf(0 to T("Automatic")) + listOf(50, 30, 20, 10, 5, 2).map { it to F("Up to {mbps} Mb/s", it) }, limit,
         ) { set("limit", it) }
         Switch(T("Larger text"), null, larger) { larger = it }
-        if (c.optBoolean("mac") && LocalConfiguration.current.keyboard == Configuration.KEYBOARD_QWERTY)
+        val mac = c.optBoolean("mac")
+        if (mac && LocalConfiguration.current.keyboard == Configuration.KEYBOARD_QWERTY)
             Switch(T("Ctrl as Command"), null, !c.optBoolean("control")) { set("control", !it) }
         Row({ naming = c.optString("nickname") }, T("Name")) { Value(name) }
         Row(sessions, T("Sessions")) {
@@ -403,7 +404,7 @@ private fun Computer(
             }
             Value(last)
         }
-        if (c.optBoolean("windows")) LockedRow(address, name, routes) { Value(it) }
+        if (mac || c.optBoolean("windows")) LockedRow(address, name, routes, mac) { Value(it) }
         Row({ asking = true }, F("Forget {name}…", name), color = coral) {}
     }
     naming?.let { typed ->

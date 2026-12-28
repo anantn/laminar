@@ -116,10 +116,11 @@ struct App {
     v1_host: String,
     /// The address being dialled, for plain words when it can't be reached.
     v1_address: String,
+    v1_system: locked::System,
     v1_toasted: bool,
     /// A line to show when the next stream starts.
     v1_notice: Option<String>,
-    /// When the link went quiet; Lost after 10 s.
+    /// When the link went quiet.
     v1_since: Option<std::time::Instant>,
     /// The computer didn't answer and was sent the packet that wakes it.
     v1_waking: bool,
@@ -177,11 +178,16 @@ fn over_shot(app: &mut App, what: &str, out: &str) -> Result<()> {
         app.v1_code = Some(Code { digits: "4827".into(), until, again: kind == "-again", ssh: kind == "-ssh", copied: None, buttons: vec![] });
         return app.v1_show_code();
     }
-    if ["taken", "ended", "removed", "busy", "away"].contains(&what) {
+    if ["taken", "ended", "removed", "busy", "away", "mac-away"].contains(&what) {
+        let away = match what {
+            "away" => Some(locked::System::Windows),
+            "mac-away" => Some(locked::System::Mac),
+            _ => None,
+        };
         let creator = app.canvas.texture_creator();
         let mut p = ui::Painter::new(&creator, ui_scale(app.canvas.window()));
         let (w, h) = app.v1_frame(&mut p)?;
-        hud::lost(&mut app.canvas, &mut p, w, h, &app.v1_host, &app.v1_address, cause, true, what == "away")?;
+        hud::lost(&mut app.canvas, &mut p, w, h, &app.v1_host, &app.v1_address, cause, true, away)?;
         ensure!(present(&mut app.canvas), "SDL present failed");
         return Ok(());
     }
@@ -260,7 +266,7 @@ fn bar_shot(app: &mut App, out: &str) -> Result<()> {
     }
     // --ui-locked=asks|locked|says|prompt|again|signin, and the PC's own
     // screen as a JPEG for the last three.
-    let mut locked = locked::Locked::new(&creator, "gamepc:49761", "gamepc");
+    let mut locked = locked::Locked::new(&creator, "gamepc:49761", "gamepc", locked::System::Windows);
     if std::env::args().any(|a| a == "--ui-admin") {
         locked.example("admin", None)?;
     } else if let Some(what) = std::env::args().find_map(|a| a.strip_prefix("--ui-locked=").map(str::to_owned)) {
@@ -576,6 +582,7 @@ fn connect(
     path: &std::path::Path,
 ) -> Result<()> {
     ui.borrow_mut().v1_address = host.address.clone();
+    ui.borrow_mut().v1_system = shell::settings().system(&host.address);
     let full = ui.borrow_mut().place(Some(&host.address));
     // A direct launch also needs the window to show a placement error.
     if cfg!(windows) && session().is_none() && !screenshot() {
@@ -586,6 +593,7 @@ fn connect(
     let result = dial(ui, host, code, hosts, path, full?);
     let mut app = ui.borrow_mut();
     app.remember(true);
+    app.v1_look = None;
     app.placement = None;
     result
 }
@@ -648,7 +656,7 @@ fn dial(
             if app.v1_since.is_none() {
                 app.v1_waking = false;
             }
-            if person && !connected && !app.v1_waking && laminar_live::wake::silent(&last) {
+            if person && !connected && !app.v1_waking && !app.waiting_for_mac() && laminar_live::wake::silent(&last) {
                 app.v1_waking = laminar_live::wake::start(&host.saved, None);
                 if app.v1_waking {
                     for by in hosts.iter().filter(|h| h.address != host.address && !h.saved.is_empty()) {
@@ -828,11 +836,10 @@ fn dial(
             Err(e) => return Err(e),
         };
         host.name = viewer.name().into();
+        let system = locked::System::of(viewer.mac_host(), viewer.windows_host());
+        ui.borrow_mut().v1_system = system;
         if beside().is_none() {
-            shell::heard(&host.address, viewer.screens(), viewer.launchers(), viewer.monitors());
-        }
-        if viewer.windows_host() != shell::settings().windows.contains(&host.address) {
-            shell::flag(|s| &mut s.windows, &host.address, viewer.windows_host());
+            shell::heard(&host.address, system, viewer.screens(), viewer.launchers(), viewer.monitors());
         }
         // Also show in another window: not from one of those, nor on the Deck, which shows one.
         shell::can_show(if beside().is_some() || deck() { &[] } else { viewer.further() });
@@ -1185,6 +1192,7 @@ fn run() -> Result<()> {
         keys: Keys::load()?,
         v1_host: String::new(),
         v1_address: String::new(),
+        v1_system: locked::System::Other,
         v1_toasted: false,
         v1_notice: IGNORED.get().cloned(),
         v1_since: None,
@@ -1300,10 +1308,11 @@ impl App {
         let (w, h) = self.v1_frame(&mut p)?;
         let host = self.v1_host.clone();
         let secs = self.v1_since.map_or(0., |t| t.elapsed().as_secs_f64());
-        if secs >= self.v1_patience(again).as_secs_f64() {
+        let mac_away = self.v1_system == locked::System::Mac && self.v1_look.as_ref().is_some_and(|l| l.there);
+        if mac_away || secs >= self.v1_patience(again).as_secs_f64() {
             // Retrying behind the Lost sheet: keep it up while this attempt runs.
             let address = self.v1_address.clone();
-            hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, again, false)?;
+            hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, again, mac_away.then_some(self.v1_system))?;
         } else if again {
             hud::chip(&mut self.canvas, &mut p, w, h, &host, secs, cause)?;
         } else {
@@ -1314,9 +1323,19 @@ impl App {
         Ok(())
     }
 
+    fn waiting_for_mac(&self) -> bool {
+        self.v1_system == locked::System::Mac && self.v1_signed.is_some_and(|until| std::time::Instant::now() < until)
+    }
+
     /// How long before Can't reach shows.
     fn v1_patience(&self, streamed: bool) -> Duration {
-        if self.v1_waking && !streamed { laminar_live::wake::PATIENCE } else { hud::lost_after(streamed) }
+        if self.waiting_for_mac() {
+            Duration::MAX
+        } else if self.v1_waking && !streamed {
+            laminar_live::wake::PATIENCE
+        } else {
+            hud::lost_after(streamed)
+        }
     }
 
     fn v1_connecting_mark(&mut self, p: &mut ui::Painter, w: f32, h: f32, host: &str) -> Result<()> {
@@ -1438,7 +1457,7 @@ impl App {
         Ok(())
     }
 
-    /// Reconnecting chip (Connecting before any stream ran), then after ~10 s
+    /// Reconnecting chip (Connecting before any stream ran), then
     /// the Lost sheet, which stays up through the retries behind it until
     /// Reconnect or Back. Returns false to go back to the computers; true to
     /// try again (now or after `delay`).
@@ -1460,17 +1479,21 @@ impl App {
         let patience = self.v1_patience(streamed);
         let lost = |since: std::time::Instant| taken || since.elapsed() >= patience;
         let address = self.v1_address.clone();
-        if !taken && !hud::forgotten(cause) && self.v1_look.is_none() {
-            self.v1_look = locked::Look::start(&address);
+        if !taken && !hud::forgotten(cause) && !self.waiting_for_mac() && self.v1_look.is_none() {
+            self.v1_look = locked::Look::start(&address, self.v1_system);
         }
-        let mut page = locked::Locked::new(&creator, &address, &host);
+        let mut page = locked::Locked::new(&creator, &address, &host, self.v1_system);
         while taken || page.open || start.elapsed() < delay {
             // It answers, but no host does: nobody is signed in there.
             let away = !taken && self.v1_look.as_mut().is_some_and(|l| l.poll());
             page.poll(None);
             if page.done {
                 self.v1_since = None;
-                self.v1_signed = Some(locked::signed_in());
+                self.v1_signed = Some(locked::signed_in(self.v1_system));
+                if self.v1_system == locked::System::Mac {
+                    self.v1_look = None;
+                    emit(serde_json::json!({"event": "signed-in"}));
+                }
                 return Ok(true);
             }
             while let Some(e) = self.event() {
@@ -1545,7 +1568,7 @@ impl App {
                     self.canvas.window().set_title(&host)?;
                     self.canvas.window_mut().show();
                 }
-                buttons = Some(hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, streamed, away)?);
+                buttons = Some(hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, streamed, away.then_some(self.v1_system))?);
             }
             page.notice(&mut self.canvas, &mut p, (w, h), FRect::new(0., 0., 0., 0.))?;
             // LAMINAR_WAIT_SHOT=PREFIX: save PREFIX-wait.bmp and PREFIX-lost.bmp once each (Deck screenshots).
