@@ -121,15 +121,17 @@ def gets():
         tv,
         choice("deck", "Steam Deck", icons.DECK, "Viewer", "Install the Flatpak in Desktop Mode.<br>It’s also the viewer for other Linux computers.",
                "{{file flatpak}}", "Get Flatpak"),
-        choice("browser", "Browser", icons.BROWSER, "Viewer",
-               "Use <a href='https://tailscale.com'>Tailscale</a> on both devices.",
-               BROWSER, "Browser setup"),
     ]
+    # Below the desktop apps where there are two columns, last of all where there is one: home.css joins it to the panel above it.
+    browser = choice("browser", "Browser", icons.BROWSER, "Viewer",
+                     "Use <a href='https://tailscale.com'>Tailscale</a> on both devices.",
+                     BROWSER, "Browser setup")
+
     def group(title, rows):
         return f'<div><h3 class="groupname">{title}</h3><ul class="gets">{"".join(rows)}</ul></div>'
 
     return ('<div class="platformlist">' + group("Desktop apps", computers)
-            + group("Other viewers", viewers) + "</div>")
+            + group("Other viewers", viewers) + f'<div class="joined"><ul class="gets">{browser}</ul></div></div>')
 
 
 def ld():
