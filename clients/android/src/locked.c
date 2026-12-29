@@ -105,6 +105,10 @@ static jint type(JNIEnv *e, jobject o, jlong l, jbyteArray words) {
     gone(e, words, s);
     return sent;
 }
+static jint press(JNIEnv *e, jobject o, jlong l, jint key) {
+    (void)e, (void)o;
+    return live_locked_key((struct Locked *)l, (uint8_t)key);
+}
 static jint click(JNIEnv *e, jobject o, jlong l, jint x, jint y) {
     (void)e, (void)o;
     return live_locked_click((struct Locked *)l, (uint16_t)x, (uint16_t)y, 0, 0);
@@ -120,6 +124,7 @@ bool locked_load(JNIEnv *e) {
         {"ready", "(J)Z", (void *)ready},
         {"answer", "(JZ)V", (void *)answer},
         {"type", "(J[B)I", (void *)type},
+        {"press", "(JI)I", (void *)press},
         {"click", "(JII)I", (void *)click},
     };
     jclass c = (*e)->FindClass(e, "in/kix/laminar/LockedCore");

@@ -111,6 +111,7 @@ object LockedCore {
     external fun ready(run: Long): Boolean
     external fun answer(run: Long, yes: Boolean)
     external fun type(run: Long, text: ByteArray): Int
+    external fun press(run: Long, key: Int): Int
     external fun click(run: Long, x: Int, y: Int): Int
 }
 
@@ -122,8 +123,8 @@ enum class Login { Off, Paired, Changed }
 fun loginChanged(name: String) = F("{name} looks like a different computer. Remove it here and pair again.", name)
 private fun loginOff(name: String) = F("Turn on “Sign in remotely” on {name}, then connect once.", name)
 
-fun login(context: Context, computer: String, mac: Boolean, prompt: Boolean = false): Login {
-    val status = LockedCore.login(0, context.filesDir.path.utf8, computer.utf8, !mac && prompt, null, null)
+fun login(context: Context, computer: String, greeterOnly: Boolean, prompt: Boolean = false): Login {
+    val status = LockedCore.login(0, context.filesDir.path.utf8, computer.utf8, !greeterOnly && prompt, null, null)
     return when (status) {
         1 -> Login.Paired
         -1 -> Login.Changed
@@ -201,7 +202,7 @@ private val String.utf8 get() = toByteArray()
 /** One run of `open`, on a thread of its own. What it hears is told on the main thread, in order. */
 private class Run(private val context: Context, private val reason: String) : Hears {
     var ready: () -> Unit = {}
-    var begin: (kind: Int, IntSize) -> Unit = { _, _ -> }
+    var begin: (Int, IntSize, String) -> Unit = { _, _, _ -> }
     var picture: (Int, Bitmap, Rect?) -> Unit = { _, _, _ -> }
     var gone: () -> Unit = {}
     var nothing: (Int) -> Unit = {}
@@ -227,8 +228,8 @@ private class Run(private val context: Context, private val reason: String) : He
     }.start()
 
     /** Tries the addresses in turn until one answers. */
-    fun open(computer: String, mac: Boolean, prompt: Boolean, hosts: List<String>, over: (End) -> Unit) = start(over) {
-        val route = login(context, computer, mac, prompt)
+    fun open(computer: String, greeterOnly: Boolean, prompt: Boolean, hosts: List<String>, over: (End) -> Unit) = start(over) {
+        val route = login(context, computer, greeterOnly, prompt)
         if (route == Login.Changed) return@start End.Changed.ordinal
         if (route != Login.Paired) return@start End.Refused.ordinal
         var end = End.Unreachable.ordinal
@@ -268,7 +269,7 @@ private class Run(private val context: Context, private val reason: String) : He
                 canvas = Bitmap.createBitmap(about[3], about[4], Bitmap.Config.ARGB_8888)
                 val size = IntSize(about[3], about[4])
                 val it = kind
-                say { begin(it, size) }
+                say { begin(it, size, bytes?.decodeToString().orEmpty()) }
             }
             4 -> {
                 val canvas = canvas ?: return null
@@ -331,7 +332,9 @@ class LockedLink(private val context: Context) {
         closed = if (rest) now else 0
         return rest
     }
-    /** 1 a prompt, 2 the lock screen, 3 the sign-in screen. */
+    var layout by mutableStateOf("")
+        private set
+    /** 1 a prompt, 2 the lock screen, 3 sign-in, 4 keyboard-only sign-in. */
     var kind by mutableIntStateOf(0)
         private set
     var size by mutableStateOf(IntSize.Zero)
@@ -369,18 +372,18 @@ class LockedLink(private val context: Context) {
     private var seen = false
     private var cleared = false
     private var prompting = false
-    var mac = false
+    var greeterOnly = false
         private set
     /** The desktop is back or someone has signed in. */
     private var done = {}
 
     /** `session` as in `told`. */
-    fun show(computer: String, title: String, hosts: List<String>, mac: Boolean, session: Int, then: () -> Unit) {
-        if (mac && session >= 0) return
-        if (computer != place || mac != this.mac || prompting != (session == 2) ||
-            run != null && login(context, computer, mac, session == 2) != Login.Paired) stop()
+    fun show(computer: String, title: String, hosts: List<String>, greeterOnly: Boolean, session: Int, then: () -> Unit) {
+        if (greeterOnly && session >= 0) return
+        if (computer != place || greeterOnly != this.greeterOnly || prompting != (session == 2) ||
+            run != null && login(context, computer, greeterOnly, session == 2) != Login.Paired) stop()
         prompting = session == 2
-        this.mac = mac
+        this.greeterOnly = greeterOnly
         place = computer
         says = ""
         if (!open) asked = kind == 1
@@ -389,14 +392,15 @@ class LockedLink(private val context: Context) {
         done = then
         this.session = session
         if (run != null) return soon()
-        run = Run(context, if (mac) T("Sign in") else F("Unlock {name} or answer its prompts", title)).also {
+        run = Run(context, if (greeterOnly) T("Sign in") else F("Unlock {name} or answer its prompts", title)).also {
             it.ready = {
                 seated = true
                 // The desktop came back while the phone still asked for a finger.
                 if (this.session == 0 && waits) leave()
                 soon()
             }
-            it.begin = { kind, size ->
+            it.begin = { kind, size, layout ->
+                this.layout = layout
                 // What was typed for the screen before could go to another one. The
                 // lock screen is the same one after its clock.
                 if (!back || kind != 2) password = ""
@@ -423,10 +427,12 @@ class LockedLink(private val context: Context) {
                     back = false
                     over(F("{name} can’t show this screen", name) + "\n" + F("Someone needs to respond at {name}.", name))
                 }
+                if (why == 4) says = T("This keyboard can’t type that text.")
+                if (why == 5) says = T("Caps Lock is on.")
                 if (why == 2) says = F("{name} didn’t accept that", name)
                 if (why == 1 && kind == 1) says = T("Nothing was pressed")
             }
-            it.open(computer, mac, session == 2, hosts.map(::bare).distinct(), ::end)
+            it.open(computer, greeterOnly, session == 2, hosts.map(::bare).distinct(), ::end)
         }
     }
     /** Nobody has a session, and there is no screen to sign in on either. */
@@ -462,7 +468,7 @@ class LockedLink(private val context: Context) {
     }
     private fun end(end: End) {
         run = null
-        val (shown, signingIn) = open to (kind == 3)
+        val (shown, signingIn) = open to (kind == 3 || kind == 4)
         shut()
         clear()
         seated = false
@@ -497,7 +503,7 @@ class LockedLink(private val context: Context) {
     private fun nowReady() {
         ready = true
         // The clock lies over the password. A click beside everything takes it away.
-        if (!mac && kind != 1 && !cleared) {
+        if (!greeterOnly && kind != 1 && kind != 4 && !cleared) {
             cleared = true
             click(size.width * 0.2f, size.height * 0.4f)
         }
@@ -518,7 +524,11 @@ class LockedLink(private val context: Context) {
             if (it < 0) says = T("Can’t type this password remotely")
         }
     }
+    fun press(key: Int) {
+        if (kind == 4 && ready) run?.act({ LockedCore.press(it, key) })
+    }
     fun click(x: Float, y: Float) {
+        if (kind == 4) return
         if (x < 0 || y < 0 || x >= size.width || y >= size.height) return
         val before = reports
         run?.act({ LockedCore.click(it, x.toInt(), y.toInt()) }) { sent ->
@@ -686,7 +696,14 @@ fun LockedPage(link: LockedLink) {
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds(), Alignment.Center) {
                 link.picture?.let { LockedPicture(link, it) } ?: Mark(1, 20f)
             }
-            if (link.kind != 0) Box(Modifier.padding(20.dp, 14.dp).widthIn(max = 460.dp)) { if (asks) Answers(link) else Password(link) }
+            if (link.kind != 0) Box(Modifier.padding(20.dp, 14.dp).widthIn(max = 460.dp)) { if (asks) Answers(link) else Column {
+                if (link.kind == 4) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    for ((label, key) in listOf("Esc" to 4, "Tab" to 2, "←" to 7, "↑" to 9, "↓" to 10, "→" to 8, "⌫" to 5, "⌦" to 6, "↵" to 1)) { // English
+                        Text(label, Modifier.clickable(enabled = link.ready) { link.press(key) }.padding(6.dp), color = mist)
+                    }
+                }
+                Password(link)
+            } }
         }
     }
 }
@@ -698,6 +715,7 @@ private fun LockedMark(link: LockedLink, modifier: Modifier, reserve: Boolean = 
         Icon("shield", flow, if (asks) 19f else 24f)
         Column(Modifier.weight(1f, fill = !asks)) {
             Text(if (link.kind == 0) F("Waiting for {name}…", link.name) else if (asks) F("{name}’s real permission prompt", link.name) else F("{name}’s real sign-in screen", link.name), color = mist, fontWeight = FontWeight.SemiBold, fontSize = if (asks) 14.sp else 17.sp, maxLines = 2)
+            if (link.kind == 4) Text(F("Keyboard layout · {name}", link.layout), color = haze, fontSize = 14.sp)
             val more = if (link.again && !link.ready) T("Check the prompt again before you answer.") else link.says
             if (reserve) Box {
                 Text(T("Check the prompt again before you answer."), fontSize = 14.sp)
@@ -729,11 +747,12 @@ private fun Password(link: LockedLink) {
         keys?.show()
     }
     val shape = RoundedCornerShape(18.dp)
+    val what = if (link.kind == 4) T("Username or password") else F("Password for {name}", link.name)
     Row(Modifier.fillMaxWidth().background(Color(0xFF0C1833), shape).border(2.dp, flow, shape).padding(start = 16.dp, end = 6.dp).height(50.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
-            if (link.password.isEmpty()) Text(F("Password for {name}", link.name), color = haze, maxLines = 1)
+            if (link.password.isEmpty()) Text(what, color = haze, maxLines = 1)
             BasicTextField(
-                link.password, { link.password = it }, Modifier.fillMaxWidth().focusRequester(field).semantics { contentDescription = F("Password for {name}", link.name) },
+                link.password, { link.password = it }, Modifier.fillMaxWidth().focusRequester(field).semantics { contentDescription = what },
                 singleLine = true, textStyle = TextStyle(mist, 16.sp), cursorBrush = SolidColor(flow), visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions { link.send() },
@@ -776,7 +795,7 @@ private fun LockedPicture(link: LockedLink, picture: Bitmap, clearance: Int? = n
     var scale by remember(w, h, wide, high, top, prompt == null) { mutableFloatStateOf(start) }
     var at by remember(w, h, wide, high, top, prompt == null) {
         // Windows puts the name and the password a little below the middle.
-        val middle = prompt?.center ?: Offset(w / 2, if (asks || link.mac) h / 2 else h * 0.55f)
+        val middle = prompt?.center ?: Offset(w / 2, if (asks || link.greeterOnly) h / 2 else h * 0.55f)
         mutableStateOf(held(Offset(wide / 2, top + room / 2) - middle * start, start))
     }
     androidx.compose.foundation.Canvas(

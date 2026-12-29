@@ -11,7 +11,7 @@ use std::{
     sync::{Mutex, atomic::{AtomicBool, Ordering}},
 };
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos",target_os = "linux"))]
 use std::{fs::OpenOptions, os::unix::fs::{MetadataExt, OpenOptionsExt}};
 
 #[cfg(windows)]
@@ -21,11 +21,17 @@ use pc::account;
 #[cfg(windows)]
 pub(crate) use pc::{offer, prompts};
 
+#[cfg(target_os = "linux")]
+const LOGIN: &str = "/var/lib/laminar/login";
+#[cfg(target_os = "linux")]
+const OFFER: &str = "linux.json";
+#[cfg(target_os = "macos")]
+const OFFER: &str = "mac.json";
 #[cfg(target_os = "macos")]
 const LOGIN: &str = "/Library/Application Support/Laminar/Login";
 static CONTROL: AtomicBool = AtomicBool::new(false);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos",target_os = "linux"))]
 fn checked(root: &Path, dir: &Path, owner: u32) -> Result<()> {
     let count = dir.strip_prefix(root)?.components().count();
     for at in dir.ancestors().take(count + 1).collect::<Vec<_>>().into_iter().rev() {
@@ -35,27 +41,27 @@ fn checked(root: &Path, dir: &Path, owner: u32) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn mac(root: &Path, dir: &Path, owner: u32) -> Result<Value> {
+#[cfg(any(target_os = "macos",target_os = "linux"))]
+fn read_offer(root: &Path, dir: &Path, owner: u32) -> Result<Value> {
     checked(root, dir, owner)?;
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join("mac.json"))?;
-    read_mac(file, owner)
+        .open(dir.join(OFFER))?;
+    read_public(file, owner)
 }
 
-#[cfg(target_os = "macos")]
-fn read_mac(file: fs::File, owner: u32) -> Result<Value> {
+#[cfg(any(target_os = "macos",target_os = "linux"))]
+fn read_public(file: fs::File, owner: u32) -> Result<Value> {
     let m = file.metadata()?;
-    ensure!(m.is_file() && m.uid() == owner && m.mode() & 0o022 == 0 && m.nlink() == 1 && m.len() <= 1024, "unsafe mac.json");
+    ensure!(m.is_file() && m.uid() == owner && m.mode() & 0o022 == 0 && m.nlink() == 1 && m.len() <= 1024, "unsafe login offer");
     let mut bytes = vec![];
     file.take(1025).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 1024, "large mac.json");
+    ensure!(bytes.len() <= 1024, "large login offer");
     let mac: locked::LoginOffer = serde_json::from_slice(&bytes)?;
-    ensure!(mac.public().is_some(), "invalid mac.json");
+    ensure!(mac.public().is_some(), "invalid login offer");
     Ok(serde_json::to_value(mac)?)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos",target_os = "linux"))]
 fn account() -> Result<PathBuf> {
     let paired = Path::new(LOGIN).join("Paired");
     checked(Path::new("/"), &paired, 0)?;
@@ -66,11 +72,11 @@ fn account() -> Result<PathBuf> {
     Ok(dir)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos",target_os = "linux"))]
 pub(crate) fn offer() -> Option<Value> {
     if !CONTROL.load(Ordering::Acquire) { return None; }
     account().ok()?;
-    mac(Path::new("/"), Path::new(LOGIN), 0).ok()
+    read_offer(Path::new("/"), Path::new(LOGIN), 0).ok()
 }
 
 #[derive(Default)]
@@ -114,7 +120,7 @@ impl Published {
             use std::os::windows::fs::MetadataExt;
             path.symlink_metadata().ok().map(|m| (m.creation_time(), m.last_write_time() as i64, m.file_size() as i64))
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos",target_os = "linux"))]
         let stamp = || path.symlink_metadata().ok().map(|m| (m.ino(), m.ctime(), m.ctime_nsec()));
         // The switch can recreate the folder without changing a single pairing.
         if self.file.is_none() || self.file != stamp() || self.bytes != bytes {
@@ -160,7 +166,7 @@ pub unsafe extern "C" fn live_login_sync(settings: &Settings, control: bool, out
     })
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos",target_os = "linux")))]
 mod tests {
     use super::*;
     use base64ct::{Base64, Encoding};
@@ -171,16 +177,16 @@ mod tests {
         let root = tempfile::tempdir()?;
         let root = root.path();
         let dir = root.join("Login");
-        let path = dir.join("mac.json");
+        let path = dir.join(OFFER);
         let uid = unsafe { libc::geteuid() };
-        let read = || mac(root, &dir, uid);
+        let read = || read_offer(root, &dir, uid);
         fs::create_dir(&dir)?;
         let key = Base64::encode_string(&laminar_locked::line::Key::new().public);
         let good = json!({"key": key, "port": 8795});
         fs::write(&path, good.to_string())?;
         assert_eq!(read()?, good);
-        assert!(mac(root, &dir, uid + 1).is_err());
-        assert!(read_mac(fs::File::open(&path)?, uid + 1).is_err());
+        assert!(read_offer(root, &dir, uid + 1).is_err());
+        assert!(read_public(fs::File::open(&path)?, uid + 1).is_err());
         for at in [root, &dir, &path] {
             let mode = at.metadata()?.permissions().mode();
             for write in [0o002, 0o020] {

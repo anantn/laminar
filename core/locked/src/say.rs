@@ -106,6 +106,8 @@ pub enum Kind {
     Lock,
     /// Nobody is signed in.
     SignIn,
+    /// A graphical greeter with keys only.
+    Keyboard,
 }
 /// Why nothing happens.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -117,6 +119,8 @@ pub enum Why {
     Refused,
     /// Something is there, but this PC can't make a picture of it.
     Unseen,
+    Layout,
+    CapsLock,
 }
 /// The hand to the viewer.
 #[derive(Clone, PartialEq, Debug)]
@@ -126,7 +130,7 @@ pub enum Tell {
     /// Another allowed device has it.
     Busy,
     /// A new screen begins. Everything about the one before is over.
-    Begin { screen: Screen, kind: Kind, width: u16, height: u16 },
+    Begin { screen: Screen, kind: Kind, width: u16, height: u16, layout: String },
     /// A part of a picture, as JPEG. The picture is whole after its last part.
     Part { screen: Screen, picture: Picture, x: u16, y: u16, last: bool, jpeg: Vec<u8> },
     /// The ordinary desktop is back: today's host has it.
@@ -271,15 +275,25 @@ pub fn typable(text: &str) -> bool {
 
 /// The largest JPEG in one [Tell::Part].
 pub const JPEG: usize = crate::line::MOST - 16 - 16;
+fn layout_name(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-+".contains(&b))
+}
 impl Tell {
     pub fn write(&self) -> Result<Vec<u8>> {
         let out = |kind| Out(Vec::new()).u8(kind);
         Ok(match self {
             Tell::Ready => out(1),
             Tell::Busy => out(2),
-            Tell::Begin { screen, kind, width, height } => {
+            Tell::Begin { screen, kind, width, height, layout } => {
                 sure(sized(*width, *height))?;
-                out(3).u32(*screen).u8(*kind as u8).u16(*width).u16(*height)
+                let begin = out(3).u32(*screen).u8(*kind as u8).u16(*width).u16(*height);
+                if *kind == Kind::Keyboard {
+                    sure(layout_name(layout))?;
+                    begin.long(layout.as_bytes())
+                } else {
+                    sure(layout.is_empty())?;
+                    begin
+                }
             }
             Tell::Part { screen, picture, x, y, last, jpeg } => {
                 sure(jpeg.len() <= JPEG && *x < SIDE && *y < SIDE)?;
@@ -302,11 +316,17 @@ impl Tell {
                     1 => Kind::Prompt,
                     2 => Kind::Lock,
                     3 => Kind::SignIn,
+                    4 => Kind::Keyboard,
                     _ => return Err(Bad),
                 };
                 let (width, height) = (from.u16()?, from.u16()?);
                 sure(sized(width, height))?;
-                Tell::Begin { screen, kind, width, height }
+                let layout = if kind == Kind::Keyboard {
+                    let name = std::str::from_utf8(from.long(64)?).map_err(|_| Bad)?;
+                    sure(layout_name(name))?;
+                    name.to_owned()
+                } else { String::new() };
+                Tell::Begin { screen, kind, width, height, layout }
             }
             4 => Tell::Part {
                 screen: from.u32()?,
@@ -321,6 +341,8 @@ impl Tell {
                 1 => Why::Late,
                 2 => Why::Refused,
                 3 => Why::Unseen,
+                4 => Why::Layout,
+                5 => Why::CapsLock,
                 _ => return Err(Bad),
             }),
             7 => Tell::Still,
@@ -356,7 +378,10 @@ pub(crate) mod tests {
         vec![
             Tell::Ready,
             Tell::Busy,
-            Tell::Begin { screen: 1, kind: Kind::SignIn, width: 3840, height: 2160 },
+            Tell::Begin { screen: 1, kind: Kind::SignIn, width: 3840, height: 2160, layout: String::new() },
+            Tell::Begin { screen: 1, kind: Kind::Keyboard, width: 1280, height: 720, layout: "de+nodeadkeys".into() },
+            Tell::Nothing(Why::Layout),
+            Tell::Nothing(Why::CapsLock),
             Tell::Part { screen: 1, picture: 2, x: 0, y: 256, last: true, jpeg: vec![7; JPEG] },
             Tell::Gone,
             Tell::Nothing(Why::Late),
@@ -402,7 +427,7 @@ pub(crate) mod tests {
         }
         assert!(wrote > 0x2f00);
         for (width, height) in [(0, 1), (1, 0), (SIDE, SIDE), (SIDE, 1), (7680, 4320), (u16::MAX, 1)] {
-            let tell = Tell::Begin { screen: 1, kind: Kind::Lock, width, height };
+            let tell = Tell::Begin { screen: 1, kind: Kind::Lock, width, height, layout: String::new() };
             assert_eq!(tell.write().is_ok(), matches!((width, height), (SIDE, 1) | (7680, 4320)));
             assert!(tell.write().is_err() || Tell::read(&tell.write().unwrap()) == Ok(tell));
         }

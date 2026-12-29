@@ -32,8 +32,8 @@ pub struct PairedDevice {
     pub key: Public,
 }
 
-/// A paired key for the Mac login window.
-#[cfg(all(target_os = "macos", feature = "mac-login"))]
+/// A paired key for the Mac login window or Linux greeter.
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "mac-login"))]
 #[derive(Clone, PartialEq)]
 pub struct LoginDevice {
     pub id: u32,
@@ -44,7 +44,7 @@ pub struct LoginDevice {
 enum Entry {
     Prompt(crate::allow::Prompt),
     Paired(PairedDevice),
-    #[cfg(all(target_os = "macos", feature = "mac-login"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "mac-login"))]
     Login(LoginDevice),
 }
 impl Entry {
@@ -52,7 +52,7 @@ impl Entry {
         match self {
             Self::Prompt(d) => d.id,
             Self::Paired(_) => 0,
-            #[cfg(all(target_os = "macos", feature = "mac-login"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "mac-login"))]
             Self::Login(d) => d.id,
         }
     }
@@ -60,7 +60,7 @@ impl Entry {
         match self {
             Self::Prompt(d) => d.key,
             Self::Paired(d) => d.key,
-            #[cfg(all(target_os = "macos", feature = "mac-login"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "mac-login"))]
             Self::Login(d) => d.key,
         }
     }
@@ -102,13 +102,14 @@ pub struct Hand {
     open: BTreeMap<Conn, One>,
     stage: Stage,
     there: Option<(Kind, u64)>,
+    layout: String,
     size: (u16, u16),
     /// Since when neither anything was there nor anyone newly agreed.
     idle: u64,
 }
 impl Hand {
     pub fn new(key: Key) -> Hand {
-        Hand { key, devices: vec![], open: BTreeMap::new(), stage: Stage::default(), there: None, size: (1, 1), idle: 0 }
+        Hand { key, devices: vec![], open: BTreeMap::new(), stage: Stage::default(), there: None, layout: String::new(), size: (1, 1), idle: 0 }
     }
     fn seat(&self) -> Option<(Conn, u32)> {
         self.open
@@ -150,7 +151,7 @@ impl Hand {
             .collect();
         late.into_iter().flat_map(|(conn, blame)| self.close(conn, blame)).collect()
     }
-    #[cfg(all(target_os = "macos", feature = "mac-login"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "mac-login"))]
     pub fn allow_login(&mut self, paired: Vec<LoginDevice>) -> Vec<Do> {
         self.replace(paired.into_iter().map(Entry::Login).collect())
     }
@@ -208,7 +209,7 @@ impl Hand {
                 }
                 if !matches!(request, Ok(Ask::Here)) { return blame; }
                 if matches!(one.device, Some(Entry::Paired(_))) { return blame; }
-                #[cfg(all(target_os = "macos", feature = "mac-login"))]
+                #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "mac-login"))]
                 if let Some(device @ Entry::Login(_)) = one.device {
                     return self.admit(conn, device, line, now);
                 }
@@ -249,6 +250,9 @@ impl Hand {
                 };
                 self.open.insert(conn, One { step: Step::Seated(line), until: now + SILENT, ..one });
                 let (w, h) = self.size;
+                if matches!(self.there, Some((Kind::Keyboard, _))) && matches!(ask, Ask::Click { .. } | Ask::Turn { .. }) {
+                    return vec![];
+                }
                 let outside = matches!(&ask, Ask::Click { at, .. } | Ask::Turn { at, .. } if at.x >= w || at.y >= h);
                 if self.paired() && matches!(ask, Ask::Answer(..)) {
                     return self.refused();
@@ -297,15 +301,23 @@ impl Hand {
         }
         let there = there.filter(|(kind, _)| !self.paired() || matches!(kind, Kind::Lock | Kind::SignIn));
         let there = there.filter(|(kind, _)| self.prompt().is_none() || *kind == Kind::Prompt);
+        if !matches!(there, Some((Kind::Keyboard, _))) {
+            self.layout.clear();
+        }
         let grown = size != self.size;
         (self.there, self.size) = (there, size);
         self.begin(switched || grown)
+    }
+    pub fn keyboard(&mut self, layout: &str, size: (u16, u16), output: u32, now: u64) -> Vec<Do> {
+        let changed = self.layout != layout;
+        if changed { self.layout = layout.to_owned(); }
+        self.look(Some((Kind::Keyboard, output.into())), size, changed, now)
     }
     fn begin(&mut self, anew: bool) -> Vec<Do> {
         let before = self.stage.shows();
         match (self.stage.look(self.there, anew), self.there) {
             (Some(screen), Some((kind, _))) => {
-                self.tell(&Tell::Begin { screen, kind, width: self.size.0, height: self.size.1 })
+                self.tell(&Tell::Begin { screen, kind, width: self.size.0, height: self.size.1, layout: self.layout.clone() })
             }
             _ if before && self.there.is_none() => self.tell(&Tell::Gone),
             _ => vec![],
@@ -334,6 +346,9 @@ impl Hand {
             .enumerate()
             .flat_map(|(i, (Rect(x, y, ..), jpeg))| self.tell(&Tell::Part { screen, picture, x, y, last: i == last, jpeg }))
             .collect()
+    }
+    pub fn nothing(&mut self, why: Why) -> Vec<Do> {
+        self.tell(&Tell::Nothing(why))
     }
     /// Windows didn't take an input.
     pub fn refused(&mut self) -> Vec<Do> {
@@ -541,7 +556,7 @@ pub(crate) mod tests {
         assert_eq!(hand.wants(), None);
         let done = v.sit(&mut hand, 5, 0);
         assert_eq!(done[0], Do::Seated(1));
-        let Tell::Begin { screen, kind: Kind::Prompt, width: 1280, height: 800 } = v.told[1] else { panic!("{:?}", v.told) };
+        let Tell::Begin { screen, kind: Kind::Prompt, width: 1280, height: 800, .. } = v.told[1] else { panic!("{:?}", v.told) };
         assert_eq!(v.told[0], Tell::Ready);
 
         assert_eq!(hand.wants(), Some(screen));

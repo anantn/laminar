@@ -447,6 +447,42 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn old_lists_are_ignored_and_removed_even_when_unreadable() -> Done {
+        use crate::paired::Paired;
+        use laminar_locked::{allow::login, hand::{Do, Hand}, view::View};
+        let dir = std::env::current_dir()?.join(format!("test-old-{}", std::process::id()));
+        let root = dir.join("Paired");
+        fs::create_dir_all(&root)?;
+        let key = Key::new();
+        let mac = Key::new();
+        let (_, first) = View::login(&key, &mac.public, 0).unwrap();
+        let mut hand = Hand::new(mac);
+        let mut paired = Paired::default();
+        let uid = unsafe { libc::geteuid() };
+        let old = dir.join(OLD_LIST);
+        let names = dir.join(DEVICES);
+        let rsa = include_bytes!("../../../../core/locked/tests/rsa.der");
+        let legacy = format!(
+            r#"{{"next":1,"devices":[{{"id":0,"name":"Phone","key":{:?},"person":{{"kind":"Rsa","public":{rsa:?}}},"owner":"501"}}]}}"#,
+            key.public,
+        );
+        for bytes in [legacy.as_bytes(), &[0xff]] {
+            assert!(login::read(bytes).is_err());
+            fs::write(&old, bytes)?;
+            fs::write(&names, bytes)?;
+            paired.scan(&root, uid, Some, |_| panic!());
+            assert!(!paired.any());
+            hand.allow_login(paired.devices());
+            hand.opened(1, 0);
+            assert_eq!(hand.came(1, &first, 0), [Do::Close { conn: 1, blame: true }]);
+            clear_old(&dir)?;
+            assert!(!old.exists() && !names.exists());
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn immutable_entries_cannot_keep_login_on() {
         let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("login-off-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();

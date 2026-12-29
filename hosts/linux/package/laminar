@@ -12,6 +12,8 @@ Laminar shares this computer's screen with your devices.
   laminar ask             ask Wayland for permission again, then turn sharing on
   laminar --dictation     show whether dictation is on
                           add on or off to change it, or remove to delete the speech model
+  laminar sign-in [on|off]  show or change whether paired devices can sign in remotely
+                            only on virtual computers with virtio graphics for now
   laminar off             turn sharing off
   laminar status          show sharing status
   laminar viewers         list paired devices
@@ -105,6 +107,27 @@ case ${1:-} in
       if "$here/laminar-host" --pair "$code"; then echo "Device paired."; break; fi
     done
     newer ;;
+  sign-in)
+    [ "$#" -le 2 ] || { usage >&2; exit 1; }
+    case ${2:-} in
+      "")
+        login=/var/lib/laminar/login uid=$(id -u)
+        if [ ! -e "$login/off-$uid" ] && [ -d "$login/Paired/$uid" ] && [ -f "$login/linux.json" ]; then
+          echo "Sign in remotely is on for this account."
+        else
+          echo "Sign in remotely is off for this account."
+        fi ;;
+      on|off)
+        if [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
+          pkexec /usr/libexec/laminar/laminar-login allow "$2"
+          result=$?
+          [ "$result" != 126 ] || exit 2
+          [ "$result" = 0 ] || exit 1
+          exit 0
+        fi
+        exec sudo /usr/libexec/laminar/laminar-login allow "$2" ;;
+      *) usage >&2; exit 1 ;;
+    esac ;;
   on) on ;;
   off) systemctl --user disable --now laminar.service ;;
   status) systemctl --user --no-pager status laminar.service; said=$?

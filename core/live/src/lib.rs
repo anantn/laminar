@@ -645,7 +645,7 @@ mod client;
 mod deskpad;
 mod dictate;
 mod ffi;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod login;
 
 /// How the network by itself does, as Sessions names it among the reasons

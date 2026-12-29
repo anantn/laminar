@@ -28,11 +28,17 @@ Install [Tailscale](https://tailscale.com) on both the host and the viewer, sign
 
 ## If no one is signed in to the Mac
 
-After a restart, or after someone signed out, a Mac shows its login window, and sharing hasn't started yet. To sign in there from a paired device, first open *This Mac* in Laminar on the Mac, turn on *Sign in remotely* and answer macOS’s administrator question. Connect once from each device while someone is signed in. This works from Mac, iPhone, iPad, Android, and Windows viewers.
+After a restart, or after someone signed out, a Mac shows its login window, and sharing hasn't started yet. To sign in there from a paired device, first open *This Mac* in Laminar on the Mac, turn on *Sign in remotely* and answer macOS’s administrator question. Connect once from each device while someone is signed in. This works from Mac, iPhone, iPad, Android, Windows, Linux and Steam Deck viewers.
 
 If FileVault is on, someone first has to type the password at the Mac after a restart. Until then the disk is locked, and Laminar can't run.
 
-Before deleting Laminar, turn off *Sign in remotely* in every account that uses it. Check that the switch stays off. Deleting the app alone leaves the login helper and its list of devices on the Mac.
+Before deleting Laminar, turn off *Sign in remotely* in every account that uses it. Check that the switch stays off. Deleting the app alone leaves the login helper and enabled accounts on the Mac.
+
+## If no one is signed in to a Linux computer
+
+On the [Linux host](linux-login.md), run `laminar sign-in on` and connect once from each paired device with control. When the sign-in screen is available, choose *Sign in*. Check the keyboard layout shown above the picture before typing.
+
+On a Steam Deck, press A on the password field to open Steam’s keyboard. Steam + X also opens it. Use the D-pad to move between the field, Send, the row of keys and Close. Press A to choose or B to close. After signing in to a Mac or Linux computer, Laminar keeps trying to reach the desktop for 90 seconds.
 
 ## In a browser
 

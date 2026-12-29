@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <action id="in.kix.laminar.login">
+    <description>Sign in remotely with Laminar</description>
+    <message>Allow Laminar to change whether paired devices can sign in remotely?</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/laminar/laminar-login</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">allow</annotate>
+  </action>
+</policyconfig>

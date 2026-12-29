@@ -29,6 +29,11 @@ check_files() {
     [[ -f $f && $(owner "$f") == "$name" ]] || { echo "Missing or wrong owner: $f"; exit 1; }
   done <"$tmp/files"
   test -x /usr/bin/laminar-viewer
+  test -x /usr/libexec/laminar/laminar-login && test -x /usr/libexec/laminar/laminar-fetch
+  test -f /usr/lib/systemd/system/laminar-login.service
+  grep -Fx 'disable laminar-login.service' /usr/lib/systemd/system-preset/50-laminar-login.preset
+  laminar sign-in | grep 'off for this account'
+  test "$(id -u laminar-hand)" != "$(id -u laminar-fetch)"
   grep -Fx 'disable laminar.service' /usr/lib/systemd/user-preset/50-laminar.preset
   grep -Fx 'Name=Share this computer with Laminar' /usr/share/applications/com.dreambard.laminar.host.desktop
   grep -Fx 'Terminal=true' /usr/share/applications/com.dreambard.laminar.host.desktop

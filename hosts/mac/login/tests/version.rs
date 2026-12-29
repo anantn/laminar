@@ -3,13 +3,13 @@
 mod common;
 use std::{fs, path::Path};
 
-const KNOWN: (i32, u64) = (4, 0x2b5e69386d539483);
+const KNOWN: (i32, u64) = (4, 0xe9bd07d7ef2c8216);
 
 #[test]
 fn a_change_of_the_helper_has_a_number() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut hash = 0xcbf2_9ce4_8422_2325;
-    for folder in ["src", "../../windows/locked/src", "../../../core/locked/src"] {
+    for folder in ["src", "../../login", "../../windows/locked/src", "../../../core/locked/src"] {
         common::add(&mut hash, &root.join(folder));
     }
     let mut files: Vec<_> = fs::read_dir(root).unwrap().map(|f| f.unwrap().path()).collect();

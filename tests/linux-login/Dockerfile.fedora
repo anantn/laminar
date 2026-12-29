@@ -1,0 +1,13 @@
+FROM registry.fedoraproject.org/fedora:45
+# Pairing uses Xvfb and opens the real OpenH264 library at run time.
+RUN dnf -y --setopt='*.pkg_gpgcheck=True' --setopt=install_weak_deps=False --enable-repo=fedora-cisco-openh264 install --allowerasing \
+    kernel-core kernel-modules-core kernel-modules dracut kmod systemd systemd-udev systemd-sysusers \
+    systemd-pam pam authselect-libs accountsservice \
+    selinux-policy-targeted policycoreutils libselinux-utils audit dbus-broker \
+    gdm gnome-shell gnome-session gnome-session-wayland-session gtk3-devel dconf \
+    xorg-x11-server-Xvfb xorg-x11-server-Xwayland openh264 libXtst pulseaudio-libs \
+    libdrm mesa-dri-drivers mesa-libEGL mesa-libGL libxkbcommon xkeyboard-config \
+    kbd kbd-misc glibc-langpack-en dejavu-sans-fonts polkit util-linux sudo procps-ng \
+    shadow-utils python3 python3-pillow gcc pkgconf-pkg-config binutils tar xz zstd \
+    e2fsprogs dbus-daemon qemu-system-x86-core qemu-device-display-virtio-gpu-pci qemu-ui-dbus qemu-ui-opengl && \
+    dnf clean all

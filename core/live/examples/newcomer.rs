@@ -6,10 +6,12 @@
 //!     newcomer login-row FILE        prints on, off or changed for Mac sign-in
 //!     newcomer login-key FILE KIND OUT  copies FILE with a new Mac pin (other-mac)
 //!                                    or device key pair (other-mine)
-//!     newcomer login HOST FILE S STEP...  watches the Mac login window for S seconds
+//!     newcomer login HOST FILE S STEP...  watches the sign-in screen for S seconds
 //!                                    HOST needs no port. Steps: wait SECONDS, click X Y
 //!                                    (picture pixels), letters TEXT, enter, tab, escape,
-//!                                    backspace (also keys tab,enter), keep FILE (whole PPM on Mac).
+//!                                    backspace (also keys tab,enter), keep FILE (whole PPM).
+//!                                    In the disposable guest, race sends x repeatedly after Enter.
+//!                                    held waits for the guest to stop the hand and sends one x.
 //!                                    Needs a picture to succeed, or refused-ok to accept refusal
 //!     newcomer prompt HOST FILE S STEP...  the same at a Windows PC's permission prompt, also with
 //!                                    yes and no. With LAMINAR_CHIP=KEYFILE and the feature chip-test it is
@@ -124,6 +126,8 @@ enum LoginStep<'a> {
     Letters(CString),
     Key(Press),
     Answer(bool),
+    Race,
+    Held,
 }
 impl LoginStep<'_> {
     // None until the picture or the input is ready.
@@ -140,6 +144,23 @@ impl LoginStep<'_> {
             Self::Click(x, y) => locked::live_locked_click(link, *x, *y, 0, 0) == 1,
             Self::Letters(text) => unsafe { locked::live_locked_type(link, text.as_ptr(), 0) == 1 },
             Self::Key(key) => link.press(*key),
+            Self::Held => {
+                let mut go = String::new();
+                ensure!(std::io::stdin().read_line(&mut go)? == 3 && go == "go\n", "missing test signal");
+                ensure!(unsafe { locked::live_locked_type(link, c"x".as_ptr(), 0) } == 1, "key not sent");
+                println!("key sent while stopped");
+                std::io::Write::flush(&mut std::io::stdout())?;
+                return Ok(Some(Duration::ZERO));
+            }
+            Self::Race => {
+                let mut sent = 0;
+                while sent < 200 && unsafe { locked::live_locked_type(link, c"x".as_ptr(), 0) } == 1 {
+                    sent += 1;
+                    sleep(Duration::from_millis(10));
+                }
+                println!("{sent} keys after Enter");
+                return Ok(Some(Duration::ZERO));
+            }
             Self::Answer(yes) => locked::live_locked_answer(link, *yes as i32) == 1,
         };
         ensure!(sent, "login input not sent");
@@ -153,6 +174,8 @@ fn login_steps<'a>(words: &[&'a str]) -> Result<(Vec<LoginStep<'a>>, bool)> {
         let mut word = || words.next().context("missing login step argument");
         match step {
             "refused-ok" => refused_ok = true,
+            "race" if matches!(steps.last(), Some(LoginStep::Key(Press::Enter))) => steps.push(LoginStep::Race),
+            "held" => steps.push(LoginStep::Held),
             "yes" | "no" => steps.push(LoginStep::Answer(step == "yes")),
             "wait" => steps.push(LoginStep::Wait(Duration::try_from_secs_f64(word()?.parse()?)?)),
             "keep" => steps.push(LoginStep::Keep(word()?)),
@@ -205,8 +228,17 @@ fn login_part(show: &LockedShow, width: usize, rgb: &mut [u8]) -> Result<()> {
     })
 }
 #[cfg(not(target_os = "macos"))]
-fn login_part(_: &LockedShow, _: usize, _: &mut [u8]) -> Result<()> {
-    bail!("keeping a login picture needs a Mac")
+fn login_part(show: &LockedShow, width: usize, rgb: &mut [u8]) -> Result<()> {
+    let mut decoder = jpeg_decoder::Decoder::new(show.bytes());
+    let data = decoder.decode()?;
+    let info = decoder.info().context("login JPEG")?;
+    let (x,y,w,h) = (show.x as usize,show.y as usize,info.width as usize,info.height as usize);
+    ensure!(info.pixel_format == jpeg_decoder::PixelFormat::RGB24 && x+w<=width && (y+h)*width*3<=rgb.len(), "login JPEG");
+    for row in 0..h {
+        let start = ((y+row)*width+x)*3;
+        rgb[start..start+w*3].copy_from_slice(&data[row*w*3..(row+1)*w*3]);
+    }
+    Ok(())
 }
 
 #[cfg(feature = "chip-test")]
@@ -238,6 +270,10 @@ fn login(host: &str, file: &str, seconds: u64, words: &[&str], prompt: bool) -> 
         false => mac_login(&saved)?.context("Signing in remotely is off")?,
     };
     let (steps, refused_ok) = login_steps(words)?;
+    if steps.iter().any(|step| matches!(step, LoginStep::Race | LoginStep::Held)) {
+        ensure!(!prompt && host == "127.0.0.1" && std::env::var("LAMINAR_TRIAL").as_deref() == Ok("linux-login"),
+                "needs the Linux sign-in test guest");
+    }
     let keep = steps.iter().any(|step| matches!(step, LoginStep::Keep(_)));
     let host = match host.split_once(':') {
         Some((name, port)) if !port.contains(':') => name,
@@ -259,6 +295,7 @@ fn login(host: &str, file: &str, seconds: u64, words: &[&str], prompt: bool) -> 
                     LockedWhat::Begin => {
                         let (w, h) = (show.width as usize, show.height as usize);
                         println!("{} ms: Begin {w}x{h} kind {}", ms(), show.kind);
+                        if show.kind == 4 { println!("Keyboard {}", String::from_utf8_lossy(show.bytes())); }
                         *whole.lock().unwrap() = None;
                         if keep {
                             width = w;
@@ -280,6 +317,7 @@ fn login(host: &str, file: &str, seconds: u64, words: &[&str], prompt: bool) -> 
                             }
                             seen = true;
                             println!("{} ms: whole picture {}", ms(), show.picture);
+                            let _ = std::io::Write::flush(&mut std::io::stdout());
                             locked::live_locked_shown(&link, show.picture);
                         }
                     }
@@ -311,7 +349,9 @@ fn login(host: &str, file: &str, seconds: u64, words: &[&str], prompt: bool) -> 
                 match step.run(&link, &whole) {
                     Ok(Some(delay)) => {
                         remaining = rest;
-                        next = start.elapsed().saturating_add(delay);
+                        next = if matches!(rest.first(), Some(LoginStep::Race)) {
+                            Duration::ZERO
+                        } else { start.elapsed().saturating_add(delay) };
                     }
                     Ok(None) => {}
                     Err(e) => break Err(e),

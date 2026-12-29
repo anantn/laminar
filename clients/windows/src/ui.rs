@@ -238,10 +238,11 @@ impl<'a> Painter<'a> {
         let mut v: Vec<Vertex> = outer.iter().map(vert).collect();
         v.extend(inner.iter().map(vert));
         let m = outer.len() as u32;
-        let idx: Vec<u32> = (0..m).flat_map(|i| {
-            let j = (i + 1) % m;
-            [i, j, m + i, j, m + j, m + i]
-        }).collect();
+        // One triangle of each piece, then the other: SDL 3.4.2 without a graphics
+        // card crashes on two in a row that form a rectangle and have no texture.
+        let next = |i| (i + 1) % m;
+        let outside = (0..m).flat_map(|i| [i, next(i), m + i]);
+        let idx: Vec<u32> = outside.chain((0..m).flat_map(|i| [next(i), m + next(i), m + i])).collect();
         c.set_blend_mode(BlendMode::Blend);
         c.render_geometry(&v, None, VertexIndices::U32(&idx))?;
         Ok(())

@@ -231,11 +231,32 @@ fn a_mac_only_answers_before_sign_in() {
     set.set_system("pc", System::of(true, false));
     let saved: shell::Settings = serde_json::from_value(serde_json::to_value(set).unwrap()).unwrap();
     let mac = saved.system("pc");
-    assert_eq!(mac, System::Mac);
+    assert_eq!(mac, System::Greeter);
     assert!(saved.windows.is_empty());
     assert!(choices(&saved, "pc")["login"].is_object());
     assert!(!mac.in_session() && mac.sign_in());
     assert!(locked::signed_in(mac) > Instant::now() + std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn a_linux_greeter_is_known_by_its_paired_login_key() {
+    let system = shell::Settings::default().system("linux");
+    assert_eq!(system.with_login(b"{}"), System::Other);
+    let mut saved = json!({
+        "pin": "linux", "cert": [], "secret": [], "key": [],
+        "login": {"mine": "", "changed": false, "mac": {"key": "first", "port": 8795}}
+    });
+    let greeter = system.with_login(&serde_json::to_vec(&saved).unwrap());
+    assert_eq!(greeter, System::Greeter);
+    assert!(greeter.sign_in() && !greeter.in_session());
+    let wait = std::time::Duration::from_secs(90);
+    let before = Instant::now();
+    let until = locked::signed_in(greeter);
+    assert!((before + wait..=Instant::now() + wait).contains(&until));
+    saved["login"]["changed"] = true.into();
+    assert_eq!(system.with_login(&serde_json::to_vec(&saved).unwrap()), greeter);
+    saved["login"]["windows"] = true.into();
+    assert_eq!(system.with_login(&serde_json::to_vec(&saved).unwrap()), System::Other);
 }
 
 #[test]
@@ -259,7 +280,7 @@ fn sign_in_on_the_computers_page() {
     }
     saved["login"]["prompts"] = "Changed".into(); // English
     assert_eq!(row(System::Windows, &saved), ("On", "Can’t answer permission prompts. Remove desk here and pair again.".into())); // English
-    for system in [System::Windows, System::Mac, System::Other] {
+    for system in [System::Windows, System::Greeter, System::Other] {
         if system != System::Windows { assert_eq!(row(system, &saved), on); }
         saved["login"]["off"] = true.into();
         assert_eq!(row(system, &saved), off);

@@ -1,0 +1,18 @@
+[package]
+name = "laminar-linux-login"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "laminar-login"
+path = "src/main.rs"
+
+[dependencies]
+laminar-keeper = { path = "../../windows/locked" }
+laminar-locked = { path = "../../../core/locked", features = ["mac-login"] }
+libc = "0.2"
+zeroize = "1"
+
+[build-dependencies]
+cc = "1"

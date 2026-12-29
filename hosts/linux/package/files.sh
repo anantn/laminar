@@ -5,7 +5,13 @@ set -euo pipefail
 here=hosts/linux/package root=$1
 install -Dm755 target/linux/laminar "$root/usr/lib/laminar/laminar-host"
 install -Dm755 target/linux/wayland/laminar-wayland "$root/usr/lib/laminar/laminar-wayland"
-strip --strip-unneeded "$root"/usr/lib/laminar/laminar-*
+install -Dm755 target/release/laminar-{login,fetch} -t "$root/usr/libexec/laminar"
+install -Dm644 hosts/linux/login/laminar-login.service "$root/usr/lib/systemd/system/laminar-login.service"
+install -Dm644 hosts/linux/login/laminar-login.conf "$root/usr/lib/sysusers.d/laminar-login.conf"
+install -Dm644 hosts/linux/login/in.kix.laminar.login.policy "$root/usr/share/polkit-1/actions/in.kix.laminar.login.policy"
+printf 'disable laminar-login.service\n' | install -Dm644 /dev/stdin "$root/usr/lib/systemd/system-preset/50-laminar-login.preset"
+printf 'uinput\n' | install -Dm644 /dev/stdin "$root/usr/lib/modules-load.d/laminar-login.conf"
+strip --strip-unneeded "$root"/usr/{lib,libexec}/laminar/laminar-*
 install -Dm755 $here/laminar "$root/usr/bin/laminar"
 # Only the release's own package looks for a newer one (docs/updates.md).
 if [ "${UPDATES:-}" = 1 ] && [ -s tools/updates/public.key ]; then

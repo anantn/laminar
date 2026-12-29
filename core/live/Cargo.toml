@@ -68,6 +68,7 @@ png = "0.18"
 laminar-locked = { path = "../locked", features = ["win-login"] }
 
 [dev-dependencies]
+jpeg-decoder = { version = "0.3", default-features = false }
 laminar-harness = { path = "../../tests/harness" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3"

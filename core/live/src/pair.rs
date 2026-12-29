@@ -1574,7 +1574,9 @@ impl Pair {
         // Only the authenticated contact may change its own login credentials.
         let mut proof = None;
         let login_changed = if let Some(mut mine) = login {
-            if remote.windows != remote.mac && (remote.mac || cfg!(any(windows, target_os = "android", target_os = "ios", target_os = "macos", target_os = "linux", target_os = "tvos"))) {
+            // A non-Windows offer is answered only at the graphical sign-in screen.
+            let greeter = !remote.windows && (remote.mac || remote.login.is_some());
+            if greeter || remote.windows && !remote.mac && (cfg!(any(windows, target_os = "android", target_os = "ios", target_os = "macos", target_os = "linux", target_os = "tvos"))) {
                 if remote.windows {
                     let ip = (!internet).then(|| tcp.peer_addr().ok().map(|a| a.ip())).flatten();
                     proof = mine.windows(remote.login.as_ref(), ip);
@@ -1588,7 +1590,7 @@ impl Pair {
             } else {
                 false
             }
-        } else if hello.windows || hello.mac && hello.login.is_some() {
+        } else if hello.windows || hello.login.is_some() {
             let changed = vault.remember_login(&remote, hello.windows);
             // Loopback tests supply their own reply and never consult an installed service.
             #[cfg(all(windows, not(test)))]
@@ -1897,6 +1899,24 @@ mod tests {
             assert_eq!(paired.current.person, if windows { person.clone() } else { Offer::Pending });
             assert!(crate::locked::prompts(&client?.saved)?.is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn linux_login_is_pinned_without_a_mac_or_windows_flag() -> Result<()> {
+        use base64ct::{Base64, Encoding};
+        let offer = || Hello {
+            login: Some(serde_json::json!({"key": Base64::encode_string(&laminar_locked::line::Key::new().public), "port":8795})),
+            ..Default::default()
+        };
+        let (host,viewer) = attempt_with(&[],&[],"12345678",offer());
+        let (host,viewer) = (host?,viewer?);
+        assert!(crate::locked::greeter_only(&viewer));
+        assert!(crate::locked::mac_login(&viewer)?.is_some());
+        assert!(crate::locked::prompts(&viewer)?.is_none());
+        let (host,viewer) = attempt_with(&host,&viewer,"",offer());
+        host?;
+        assert!(crate::locked::mac_login(&viewer?).is_err());
         Ok(())
     }
 

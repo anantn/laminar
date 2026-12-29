@@ -2076,7 +2076,7 @@ impl Live {
             // A host that takes no input opens nothing either.
             if self.adapter.inject.is_some() && !self.gate.alone {
                 hello.launchers = self.launch.offer();
-                #[cfg(any(target_os = "macos", windows))]
+                #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                 { hello.login = crate::login::offer(); }
             }
             hello.width = self.w;

@@ -1273,7 +1273,7 @@ struct ComputerList: View {
   }
   @ViewBuilder private var messages: some View {
     if link.away && !link.active && !busy && editor == nil {
-      if link.selected?.mac == true {
+      if link.selected?.greeterOnly == true {
         Text(link.lostTitle)
         Text(link.lostNote)
       } else {

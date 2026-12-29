@@ -54,7 +54,8 @@ pub enum LockedWhat {
     /// The PC has let this device in.
     Ready,
     /// `kind` 1 a permission prompt, 2 locked, 3 nobody is signed in; `width`
-    /// and `height`. Everything of the screen before is over. Empty the
+    /// and `height`. Kind 4 is keyboard-only sign-in with the XKB layout in `bytes`.
+    /// Everything of the screen before is over. Empty the
     /// password field: what was typed for the lock screen could go to a prompt
     /// that came in between.
     Begin,
@@ -64,7 +65,8 @@ pub enum LockedWhat {
     /// The ordinary desktop is back.
     Gone,
     /// The last input did nothing. `kind` 1: something new came before it, 2:
-    /// Windows refused it. 3: the PC can't make a picture of what is there.
+    /// Windows refused it. 3: the PC can't show the screen. 4: character
+    /// outside the keyboard layout. 5: Caps Lock is on.
     Nothing,
 }
 #[repr(C)]
@@ -273,6 +275,13 @@ impl Drop for Kept {
 
 pub type LoginCredential = Zeroizing<String>;
 
+/// This pairing's second port answers only at a graphical sign-in screen.
+/// A changed key still needs the warning on the computer's page.
+pub fn greeter_only(saved: &[u8]) -> bool {
+    serde_json::from_slice::<crate::pair::Vault>(saved).ok().and_then(|v| v.current.login)
+        .is_some_and(|l| !l.windows && l.pinned.is_some())
+}
+
 /// Ok(None) if unavailable, Err if the pinned login key changed.
 pub fn mac_login(saved: &[u8]) -> Result<Option<LoginCredential>> {
     let Ok(vault) = serde_json::from_slice::<crate::pair::Vault>(saved) else { return Ok(None) };
@@ -434,9 +443,9 @@ impl Locked {
                     end = LockedEnd::Lost;
                     call(&LockedShow::new(LockedWhat::Ready, &[]), &mut []);
                 }
-                Some(Show::Begin { kind, width, height }) => {
+                Some(Show::Begin { kind, width, height, layout }) => {
                     let (width, height) = (width.into(), height.into());
-                    let begin = LockedShow::new(LockedWhat::Begin, &[]);
+                    let begin = LockedShow::new(LockedWhat::Begin, layout.as_bytes());
                     call(&LockedShow { kind: kind as i32, width, height, ..begin }, &mut []);
                 }
                 Some(Show::Part { picture, x, y, last, jpeg }) => {
@@ -605,6 +614,11 @@ pub unsafe extern "C" fn live_locked_type(l: &Locked, text: *const c_char, enter
         return -1;
     }
     act(l, Act::Type(Text(text.into()), enter != 0))
+}
+/// One non-character key. The numbers are those of laminar_locked::say::Key.
+#[unsafe(no_mangle)]
+pub extern "C" fn live_locked_key(l: &Locked, key: u8) -> i32 {
+    laminar_locked::say::Key::read(key).is_ok_and(|k| l.press(k)).into()
 }
 /// In the picture's pixels.
 #[unsafe(no_mangle)]

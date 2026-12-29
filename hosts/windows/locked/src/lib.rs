@@ -19,6 +19,7 @@ pub const TAKEN: u32 = 3;
 pub const SERVICE: &str = "LaminarKeeper";
 pub type Done<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// Used only to remove the previous service's files.
+#[cfg(any(windows, target_os = "macos", test))]
 pub const OLD_LIST: &str = "allowed.json";
 
 pub fn remove_file(path: &std::path::Path) -> std::io::Result<()> {
@@ -52,6 +53,7 @@ pub fn listen(port: u16) -> std::io::Result<std::net::TcpListener> {
     std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
 }
 
+pub mod door;
 pub mod parts;
 pub mod pipes;
 #[cfg(windows)]

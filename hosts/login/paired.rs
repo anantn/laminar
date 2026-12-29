@@ -10,6 +10,11 @@ use std::{
     path::Path,
 };
 
+#[cfg(target_os = "macos")]
+const NO_LINKS: i32 = libc::O_NOFOLLOW_ANY;
+#[cfg(target_os = "linux")]
+const NO_LINKS: i32 = libc::O_NOFOLLOW;
+
 pub fn account(uid: u32) -> bool {
     // We only need to know whether this account still exists.
     uid > 0 && uid < u32::MAX - 1 && unsafe { !libc::getpwuid(uid).is_null() }
@@ -19,7 +24,17 @@ fn open(parent: &File, name: &str, directory: bool) -> io::Result<File> {
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
     let name = CString::new(name)?;
     // Safety: one component, relative to a directory we still hold.
-    let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags | if directory { libc::O_DIRECTORY } else { 0 }) };
+    let flags = flags | if directory { libc::O_DIRECTORY } else { 0 };
+    #[cfg(target_os = "macos")]
+    let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
+    // Don't enter a user mount, even to stat a purported list.
+    #[cfg(target_os = "linux")]
+    let fd = unsafe {
+        let mut how: libc::open_how = std::mem::zeroed();
+        how.flags = flags as u64;
+        how.resolve = libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_SYMLINKS;
+        libc::syscall(libc::SYS_openat2, parent.as_raw_fd(), name.as_ptr(), &how, std::mem::size_of_val(&how)) as i32
+    };
     if fd < 0 { return Err(io::Error::last_os_error()); }
     Ok(unsafe { File::from_raw_fd(fd) })
 }
@@ -59,6 +74,7 @@ impl Paired {
     pub fn devices(&self) -> Vec<LoginDevice> {
         self.devices.iter().map(|(&key, &(id, _))| LoginDevice { key, id }).collect()
     }
+    #[cfg(target_os = "macos")]
     pub fn name(&self, id: u32) -> Option<&str> {
         self.devices.values().find(|d| d.0 == id).map(|d| d.1.as_str())
     }
@@ -68,11 +84,11 @@ impl Paired {
     pub fn refresh(&mut self) -> bool {
         self.scan(&crate::files::folder().join("Paired"), 0, |uid| account(uid).then_some(uid), crate::note)
     }
-    fn scan(&mut self, path: &Path, owner: u32, account: impl Fn(u32) -> Option<u32>, log: impl Fn(&str)) -> bool {
+    pub(crate) fn scan(&mut self, path: &Path, owner: u32, account: impl Fn(u32) -> Option<u32>, log: impl Fn(&str)) -> bool {
         let mut found = BTreeMap::new();
         let mut bad = BTreeSet::new();
         let mut scan = || -> Done {
-            let root = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW_ANY | libc::O_DIRECTORY).open(path) {
+            let root = match OpenOptions::new().read(true).custom_flags(NO_LINKS | libc::O_DIRECTORY).open(path) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
                 file => file?,
             };
@@ -99,7 +115,11 @@ impl Paired {
             }
             Ok(())
         };
-        if scan().is_err() { bad.insert("Paired".into()); }
+        if scan().is_err() {
+            #[cfg(target_os = "linux")]
+            found.clear();
+            bad.insert("Paired".into());
+        }
         for name in bad.difference(&self.bad) {
             log(&format!("Ignoring unreadable device list ({name})"));
         }
@@ -115,41 +135,6 @@ mod tests {
     use super::*;
     use laminar_locked::{hand::{Do, Hand}, line::Key, view::View};
     use std::{cell::Cell, fs::Permissions, os::unix::{ffi::OsStrExt, fs::{PermissionsExt, symlink}}};
-
-    #[test]
-    fn old_lists_are_ignored_and_removed_even_when_unreadable() -> Done {
-        use laminar_keeper::OLD_LIST;
-        let dir = std::env::current_dir()?.join(format!("test-old-{}", std::process::id()));
-        let root = dir.join("Paired");
-        fs::create_dir_all(&root)?;
-        let key = Key::new();
-        let mac = Key::new();
-        let (_, first) = View::login(&key, &mac.public, 0).unwrap();
-        let mut hand = Hand::new(mac);
-        let mut paired = Paired::default();
-        let uid = unsafe { libc::geteuid() };
-        let old = dir.join(OLD_LIST);
-        let names = dir.join("devices.json");
-        let rsa = include_bytes!("../../../../core/locked/tests/rsa.der");
-        let legacy = format!(
-            r#"{{"next":1,"devices":[{{"id":0,"name":"Phone","key":{:?},"person":{{"kind":"Rsa","public":{rsa:?}}},"owner":"501"}}]}}"#,
-            key.public,
-        );
-        for bytes in [legacy.as_bytes(), &[0xff]] {
-            assert!(login::read(bytes).is_err());
-            fs::write(&old, bytes)?;
-            fs::write(&names, bytes)?;
-            paired.scan(&root, uid, Some, |_| panic!());
-            assert!(!paired.any());
-            hand.allow_login(paired.devices());
-            hand.opened(1, 0);
-            assert_eq!(hand.came(1, &first, 0), [Do::Close { conn: 1, blame: true }]);
-            crate::files::clear_old(&dir)?;
-            assert!(!old.exists() && !names.exists());
-        }
-        fs::remove_dir_all(dir)?;
-        Ok(())
-    }
 
     #[test]
     fn one_bad_list_never_disables_another_account() {

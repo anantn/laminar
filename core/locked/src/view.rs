@@ -29,7 +29,7 @@ pub enum Show {
     Ready,
     Busy,
     /// Forget the screen before. Show this one when its first picture is whole.
-    Begin { kind: Kind, width: u16, height: u16 },
+    Begin { kind: Kind, width: u16, height: u16, layout: String },
     /// Draw it over what is there. After the last part call [View::shown] with
     /// this picture, once it is on the screen.
     Part { picture: Picture, x: u16, y: u16, last: bool, jpeg: Vec<u8> },
@@ -70,7 +70,7 @@ struct Up {
 }
 #[derive(Clone, Copy)]
 enum Access {
-    Mac,
+    Login,
     Windows,
     Prompt { sign: bool },
 }
@@ -91,8 +91,8 @@ impl View {
         let step = Step::Dialing(dial, now + ANSWER);
         Ok((View { step, access, up: None, last: None, said: now, asked: now, heard: now }, first.to_vec()))
     }
-    pub fn login(key: &Key, mac: &Public, now: u64) -> Result<(View, Vec<u8>)> {
-        Self::new(key, mac, now, Access::Mac)
+    pub fn login(key: &Key, host: &Public, now: u64) -> Result<(View, Vec<u8>)> {
+        Self::new(key, host, now, Access::Login)
     }
     pub fn paired(key: &Key, pc: &Public, now: u64) -> Result<(View, Vec<u8>)> {
         Self::new(key, pc, now, Access::Windows)
@@ -150,15 +150,15 @@ impl View {
         let show = match tell {
             Tell::Ready | Tell::Busy => return Err(Bad),
             Tell::Still => return Ok((None, None)),
-            Tell::Begin { screen, kind, width, height } => {
+            Tell::Begin { screen, kind, width, height, layout } => {
                 sure(match self.access {
                     Access::Prompt { .. } => kind == Kind::Prompt,
-                    Access::Mac => kind == Kind::SignIn,
+                    Access::Login => matches!(kind, Kind::SignIn | Kind::Keyboard),
                     Access::Windows => matches!(kind, Kind::Lock | Kind::SignIn),
                 })?;
                 let size = (width, height);
                 self.up = Some(Up { screen, kind, size, coming: None, whole: None, shown: None, since: 0, next_click: 0 });
-                Show::Begin { kind, width, height }
+                Show::Begin { kind, width, height, layout }
             }
             Tell::Part { screen, picture, x, y, last, jpeg } => {
                 let up = self.up.as_mut().filter(|up| up.screen == screen).ok_or(Bad)?;
@@ -221,6 +221,7 @@ impl View {
         let (screen, picture) = (up.screen, up.shown.ok_or(Bad)?);
         let ((w, h), prompt) = (up.size, up.kind == Kind::Prompt);
         let ask = match act {
+            Act::Click { .. } | Act::Turn { .. } if up.kind == Kind::Keyboard => return Ok(None),
             Act::Answer(_) if !prompt => return Ok(None),
             Act::Click { x, y, .. } | Act::Turn { x, y, .. } if x >= w || y >= h => return Ok(None),
             Act::Turn { steps: 0, .. } => return Ok(None),
@@ -356,12 +357,12 @@ pub(crate) mod tests {
     fn each_paired_request_accepts_only_its_own_screens() {
         let (mine, pc) = (Key::new(), Key::new());
         for (access, request, sign, allowed) in [
-            (Access::Mac, Ask::Here, false, vec![Kind::SignIn]),
+            (Access::Login, Ask::Here, false, vec![Kind::SignIn, Kind::Keyboard]),
             (Access::Windows, Ask::Paired, false, vec![Kind::Lock, Kind::SignIn]),
             (Access::Prompt { sign: false }, Ask::Here, false, vec![Kind::Prompt]),
             (Access::Prompt { sign: true }, Ask::Here, true, vec![Kind::Prompt]),
         ] {
-            for kind in [Kind::Lock, Kind::SignIn, Kind::Prompt] {
+            for kind in [Kind::Lock, Kind::SignIn, Kind::Prompt, Kind::Keyboard] {
                 let (mut view, first) = View::new(&mine, &pc.public, 0, access).unwrap();
                 let (_, answer, mut line, mark) = line::answer(&first, &pc, &[mine.public]).unwrap();
                 let (record, ask) = view.hear(&answer, 0).unwrap();
@@ -377,7 +378,8 @@ pub(crate) mod tests {
                 }
                 let mut pair = (view, line);
                 assert_eq!(tell(&mut pair, Tell::Ready), Ok(Some(Show::Ready)));
-                let begin = Tell::Begin { screen: 1, kind, width: 640, height: 400 };
+                let layout = if kind == Kind::Keyboard { "de" } else { "" };
+                let begin = Tell::Begin { screen: 1, kind, width: 640, height: 400, layout: layout.into() };
                 assert_eq!(tell(&mut pair, begin).is_ok(), allowed.contains(&kind));
             }
         }
@@ -389,7 +391,7 @@ pub(crate) mod tests {
         p.agree();
         assert_eq!(p.shows, [Show::Ready]);
         p.look(Some((Kind::Prompt, 7)));
-        assert_eq!(p.shows.pop(), Some(Show::Begin { kind: Kind::Prompt, width: 1280, height: 800 }));
+        assert_eq!(p.shows.pop(), Some(Show::Begin { kind: Kind::Prompt, width: 1280, height: 800, layout: String::new() }));
         let picture = p.paint();
         p.now += 10_000;
         // It came, but isn't on the screen yet: no time counts.
@@ -530,7 +532,7 @@ pub(crate) mod tests {
         view.hear(&sealed, 0).map(|(_, show)| show)
     }
     fn begin(screen: Screen) -> Tell {
-        Tell::Begin { screen, kind: Kind::Prompt, width: 640, height: 400 }
+        Tell::Begin { screen, kind: Kind::Prompt, width: 640, height: 400, layout: String::new() }
     }
     fn part(screen: Screen, picture: Picture, (x, y, w, h): (u16, u16, u16, u16), last: bool) -> Tell {
         Tell::Part { screen, picture, x, y, last, jpeg: jpeg(w, h) }

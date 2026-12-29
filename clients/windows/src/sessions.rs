@@ -930,7 +930,9 @@ fn trace(c: &mut WindowCanvas, k: f32, r: FRect, all: &[Column], value: impl Fn(
             color,
             tex_coord: FPoint::new(0., 0.),
         });
-        let index: Vec<u32> = (0..quads.len() as u32).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|i| q * 4 + i)).collect();
+        // In this order for SDL 3.4.2 (Painter::ring).
+        let index: Vec<u32> = [[0, 1, 2], [0, 2, 3]].into_iter()
+            .flat_map(|t| (0..quads.len() as u32).flat_map(move |q| t.map(|i| q * 4 + i))).collect();
         c.set_blend_mode(BlendMode::Blend);
         let _ = c.render_geometry(&points.collect::<Vec<_>>(), None, VertexIndices::U32(&index));
     }

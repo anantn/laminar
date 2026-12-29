@@ -367,7 +367,7 @@ impl App {
                     hud.pad = false;
                 }
                 // The press that closes the menu never reaches the game.
-                self.pads.2 = hud.open() && hud.pad || self.pads.2 && held != 0;
+                self.pads.2 = deck && locked.open || hud.open() && hud.pad || self.pads.2 && held != 0;
             }
             for event in hud.rested(now) {
                 for a in input.actions(Some(event), now) {
@@ -717,12 +717,8 @@ impl App {
                 }
                 let done = event.is_none();
                 #[cfg(target_os = "linux")]
-                if std::mem::take(&mut input.keyboard) && super::deck() {
-                    let _ = std::process::Command::new("xdg-open")
-                        .arg("steam://open/keyboard")
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
+                if std::mem::take(&mut input.keyboard) {
+                    super::steam_keyboard();
                 }
                 if done && fell {
                     let (files, clicked) = std::mem::take(&mut self.dropped);

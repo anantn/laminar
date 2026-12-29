@@ -4,6 +4,7 @@
 mod door;
 mod files;
 mod hand;
+#[path = "../../../login/paired.rs"]
 mod paired;
 
 type Done<T = ()> = Result<T, Box<dyn std::error::Error>>;

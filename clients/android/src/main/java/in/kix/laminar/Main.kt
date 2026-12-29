@@ -196,11 +196,11 @@ class Main : ComponentActivity() {
         DisposableEffect(Unit) { onDispose { locked.stop() } }
         val close = { Native.stop(); locked.stop(); open = false }
         val answer = { then: () -> Unit ->
-            val mac = state.optBoolean("mac")
+            val greeter = state.optBoolean("greeter", state.optBoolean("mac"))
             val phase = state.optString("phase")
-            if (phase == "lost" || phase == "streaming" && !mac) {
+            if (phase == "lost" || phase == "streaming" && state.optBoolean("windows")) {
                 val session = if (phase == "lost") { if (state.optString("why") == "asking") 2 else -1 } else state.optInt("locked")
-                locked.show(target.address, state.getString("text"), target.routes, mac, session, then)
+                locked.show(target.address, state.getString("text"), target.routes, greeter, session, then)
             }
         }
         DisposableEffect(open) {
@@ -234,7 +234,7 @@ class Main : ComponentActivity() {
         // One look beside each redial. A slow one can span several turns.
         val seek = state.optLong("seek")
         if (open && seek != 0L) LaunchedEffect(target, seek) {
-            val route = login(this@Main, target.address, state.optBoolean("mac"))
+            val route = login(this@Main, target.address, state.optBoolean("greeter", state.optBoolean("mac")))
             if (route != Login.Paired) return@LaunchedEffect
             snapshotFlow { state.optInt("turn") }.first {
                 loginAnswers(target.routes)
@@ -367,14 +367,14 @@ class Main : ComponentActivity() {
     ) {
         val host = state.getString("text")
         // It may be there with nobody signed in. Looks for as long as this shows.
-        val mac = state.optBoolean("mac")
+        val greeter = state.optBoolean("greeter", state.optBoolean("mac"))
         var changed by remember(target.address, state.getString("why")) { mutableStateOf(false) }
         var away by remember(target.address, state.getString("why")) { mutableStateOf(state.getString("why") == "signedOut") }
         LaunchedEffect(target.address, state.getString("why")) {
-            if (!mac && !state.optBoolean("windows")) return@LaunchedEffect
+            if (!greeter && !state.optBoolean("windows")) return@LaunchedEffect
             if (state.getString("why") in listOf("taken", "ended", "removed", "busy")) return@LaunchedEffect
             while (!away) {
-                val route = login(this@Main, target.address, mac, state.optString("why") == "asking")
+                val route = login(this@Main, target.address, greeter, state.optString("why") == "asking")
                 changed = route == Login.Changed
                 if (changed || route == Login.Off) return@LaunchedEffect
                 away = loginAnswers(target.routes)
@@ -382,7 +382,7 @@ class Main : ComponentActivity() {
             }
         }
         val (title, text) = if (away) {
-            if (mac) F("No one is signed in to {name}", host) to T("Sign in from here to continue.")
+            if (greeter) F("No one is signed in to {name}", host) to T("Sign in from here to continue.")
             else F("{name} is locked", host) to T("No one is signed in. Sign in from here to continue.")
         } else when (state.getString("why")) {
             "asking" -> F("{name} is asking for permission", host) to F("Someone needs to respond at {name}.", host)
@@ -398,7 +398,7 @@ class Main : ComponentActivity() {
         Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Text(if (changed) loginChanged(host) else locked.says.ifEmpty { text }, Modifier.widthIn(max = 420.dp), color = haze, textAlign = TextAlign.Center)
         val again = when {
-            away -> if (mac) T("Sign in") else T("Unlock here")
+            away -> if (greeter) T("Sign in") else T("Unlock here")
             state.getString("why") == "removed" -> T("Pair again")
             state.getString("why") == "busy" -> T("Take over")
             else -> T("Reconnect")

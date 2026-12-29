@@ -870,7 +870,7 @@ private final class OffscreenWindow: NSWindow {
     func picture(_ name: String) -> CGImage {
       NSImage(contentsOfFile: "\(dir)/\(name).png")!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
     }
-    let (prompt, signin) = (picture("prompt"), picture("signin"))
+    let (prompt, signin, linux) = (picture("prompt"), picture("signin"), picture("linux"))
     let live = Sessions()
     let link = live.link("locked-test")
     var pc = Computer(id: "locked-test", address: "192.168.1.30", name: "Office PC", pinID: "b", lastConnected: Date())
@@ -948,6 +948,8 @@ private final class OffscreenWindow: NSWindow {
       try snapshot("locked-again" + name, over(), size: size)
       locked.preview(.lock, signin, name: "Office PC", password: "abcdefghij")
       try snapshot("locked-signin" + name, over(), size: size)
+      locked.preview(.keyboard, linux, name: "Office PC")
+      try snapshot("locked-linux" + name, over(), size: size)
       locked.stop()
       link.macLocked = false
       link.reconnecting = Date()

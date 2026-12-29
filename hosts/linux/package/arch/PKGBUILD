@@ -10,7 +10,7 @@ url=https://github.com/anantn/laminar
 license=(Apache-2.0)
 _speech=transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz
 makedepends=(git cargo python cmake ninja pkgconf ffmpeg ffnvcodec-headers libdrm)
-depends=(glibc gcc-libs libx11 libxext libxfixes libxtst libxdamage libxres libpulse libva libglvnd
+depends=(libdrm polkit sudo xkeyboard-config glibc gcc-libs libx11 libxext libxfixes libxtst libxdamage libxres libpulse libva libglvnd
   libxkbcommon libpipewire libei systemd-libs wayland vulkan-icd-loader hicolor-icon-theme
   bash coreutils gawk grep sed tar gzip util-linux systemd iproute2 curl xorg-xrandr libxcvt
   'sdl3>=3.4' libavcodec.so libavutil.so libswscale.so libxcb)
@@ -60,6 +60,7 @@ prepare() {
 
 build() {
   cd laminar
+  bash hosts/linux/login/build.sh
   bash hosts/linux/build.sh
   bash hosts/linux/wayland/build.sh
   cargo build --locked --release -p laminar-desktop

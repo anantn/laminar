@@ -1194,6 +1194,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "laminar-linux-login"
+version = "0.15.0"
+dependencies = [
+ "cc",
+ "laminar-keeper",
+ "laminar-locked",
+ "libc",
+ "zeroize",
+]
+
+[[package]]
 name = "laminar-live"
 version = "0.15.0"
 dependencies = [
@@ -1204,6 +1215,7 @@ dependencies = [
  "crc32fast",
  "hkdf 0.12.4",
  "if-addrs",
+ "jpeg-decoder",
  "laminar-code",
  "laminar-harness",
  "laminar-laminar",

@@ -52,6 +52,9 @@ enum Report {
     Waking,
     Reconnecting,
     Connected,
+    Login,
+    #[serde(rename = "signed-in")]
+    SignedIn,
     Code { code: String, seconds: u32 },
     Front,
     Behind,
@@ -274,6 +277,8 @@ impl List {
 
     fn line(&mut self, address: String, event: Report) -> Option<Change> {
         match event {
+            // The session verified the PC's first login key after connecting.
+            Report::Login => return Some(Change::Refresh),
             Report::Front => {
                 if self.order.last() == Some(&address) { return None; }
                 if self.releasing.is_none() && let Some(prev) = self.order.last() {
@@ -303,7 +308,8 @@ impl List {
                 let live = self.live.get_mut(&address)?;
                 live.state = match other {
                     Report::Connecting | Report::Reconnecting if live.state == State::Waking => State::Waking,
-                    Report::Connecting => State::Connecting,
+                    // The greeter answered. The computer is already awake.
+                    Report::Connecting | Report::SignedIn => State::Connecting,
                     Report::Reconnecting => State::Reconnecting,
                     Report::Waking => State::Waking,
                     Report::Code { code, seconds } => State::Code(code, Instant::now() + Duration::from_secs(seconds.into())),
@@ -358,6 +364,12 @@ impl List {
 }
 
 #[test]
+fn a_verified_login_key_refreshes_the_computer_page() {
+    let event = serde_json::from_str(r#"{"event":"login","address":"pc"}"#).unwrap();
+    assert!(matches!(List::default().line("pc".into(), event), Some(Change::Refresh)));
+}
+
+#[test]
 fn focus_and_retries_follow_the_lines_from_each_process() {
     let mut list = List::default();
     let mut add = |a: &str| {
@@ -374,6 +386,7 @@ fn focus_and_retries_follow_the_lines_from_each_process() {
     line("a", r#"{"event":"connecting"}"#);
     let waking = line("a", r#"{"event":"waking"}"#);
     assert_eq!(line("a", r#"{"event":"reconnecting","cause":"silent"}"#), waking);
+    assert_eq!(line("a", r#"{"event":"signed-in"}"#), tr!("Connecting…"));
     assert_eq!(line("a", r#"{"event":"connected","name":"a"}"#), "Connected"); // English
     line("a", r#"{"event":"front"}"#);
     for (old, next) in [("a", "b"), ("b", "a"), ("a", "c")] {

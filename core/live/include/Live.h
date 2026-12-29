@@ -170,7 +170,8 @@ enum LockedWhat
   LockedWhat_Ready,
   /**
    * `kind` 1 a permission prompt, 2 locked, 3 nobody is signed in; `width`
-   * and `height`. Everything of the screen before is over. Empty the
+   * and `height`. Kind 4 is keyboard-only sign-in with the XKB layout in `bytes`.
+   * Everything of the screen before is over. Empty the
    * password field: what was typed for the lock screen could go to a prompt
    * that came in between.
    */
@@ -186,7 +187,8 @@ enum LockedWhat
   LockedWhat_Gone,
   /**
    * The last input did nothing. `kind` 1: something new came before it, 2:
-   * Windows refused it. 3: the PC can't make a picture of what is there.
+   * Windows refused it. 3: the PC can't show the screen. 4: character
+   * outside the keyboard layout. 5: Caps Lock is on.
    */
   LockedWhat_Nothing,
 };
@@ -987,6 +989,11 @@ int32_t live_locked_answer(const struct Locked *l, int32_t yes);
  * it can never be sent: over 400 bytes, or with a character that is a key.
  */
 int32_t live_locked_type(const struct Locked *l, const char *text, int32_t enter);
+
+/**
+ * One non-character key. The numbers are those of laminar_locked::say::Key.
+ */
+int32_t live_locked_key(const struct Locked *l, uint8_t key);
 
 /**
  * In the picture's pixels.
@@ -2044,12 +2051,15 @@ void live_touch_desktop(double width,
  */
 int32_t live_desktop_scale(struct Live *l, int32_t scale);
 
-#if (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) || defined(_WIN32))
+#if (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) || defined(__linux__) || defined(_WIN32))
 /**
  * Main host only. Sync the account's list and return pending names as JSON.
  * Call on startup, on pairing changes and while watching the switch.
  */
-int32_t live_login_sync(const struct Settings *settings, bool control, char *out, size_t room);
+int32_t live_login_sync(const struct Settings *settings,
+                        bool control,
+                        char *out,
+                        size_t room);
 #endif
 
 /**

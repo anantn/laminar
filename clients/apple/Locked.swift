@@ -6,7 +6,7 @@ import LocalAuthentication
 import Network
 import SwiftUI
 
-// A Mac's login window or a Windows PC's locked screens, over a
+// The Mac login window, Linux greeter or Windows locked screens, over a
 // connection of their own (core/live/src/locked.rs).
 // The Mac and the phones; an Apple TV has no key that asks for a person.
 
@@ -150,7 +150,12 @@ enum LockedAccess {
 }
 
 extension Computer {
-  var canSignIn: Bool { mac == true || windows == true }
+  var greeterOnly: Bool {
+    if mac == true { return true }
+    guard windows != true else { return false }
+    return LockedAccess.withMac(self) { status, _ in status == 1 || status == -1 }
+  }
+  var canSignIn: Bool { windows == true || greeterOnly }
   var loginChanged: String {
     T("\(title) looks like a different computer. Remove it here and pair again.")
   }
@@ -188,7 +193,7 @@ enum LockedOver {
 /// What it hears goes to `tell` on the main thread, in order.
 private final class LockedRun: @unchecked Sendable {
   enum Heard {
-    case ready, begin(kind: Int32, CGSize), picture(UInt32, CGImage), gone, nothing(Int32)
+    case ready, begin(kind: Int32, CGSize, String), picture(UInt32, CGImage), gone, nothing(Int32)
     case over(LockedOver)
   }
   private let live = live_locked_new()!
@@ -290,7 +295,7 @@ private final class LockedRun: @unchecked Sendable {
       canvas = CGContext(data: nil, width: Int(show.width), height: Int(show.height), bitsPerComponent: 8, bytesPerRow: 0,
                          space: CGColorSpace(name: CGColorSpace.sRGB)!,
                          bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-      say(.begin(kind: show.kind, CGSize(width: Int(show.width), height: Int(show.height))))
+      say(.begin(kind: show.kind, CGSize(width: Int(show.width), height: Int(show.height)), String(decoding: bytes, as: UTF8.self)))
     case LockedWhat_Part.rawValue:
       if let canvas, let source = CGImageSourceCreateWithData(bytes as CFData, nil),
         let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
@@ -309,12 +314,13 @@ private final class LockedRun: @unchecked Sendable {
 
 /// The connection to one PC's locked screens, and what is on it now.
 @MainActor final class LockedLink: ObservableObject {
-  enum Kind: Int32 { case prompt = 1, lock, signIn }
+  enum Kind: Int32 { case prompt = 1, lock, signIn, keyboard }
   nonisolated init() {}
   /// Its page is on the screen, from the press on the notice until it's closed.
   @Published private(set) var open = false {
     didSet { if oldValue && !open && !asked { closed = Date() } }
   }
+  @Published private(set) var layout = ""
   @Published private(set) var kind: Kind?
   @Published private(set) var size = CGSize.zero
   private(set) var prompt: CGRect?
@@ -342,7 +348,7 @@ private final class LockedRun: @unchecked Sendable {
   private(set) var name = ""
   /// The computer that `run` belongs to. No other one's page ever uses it.
   private(set) var place = ""
-  private var mac = false
+  private var greeterOnly = false
   private(set) var prompting = false
   private var seen = false
   private var cleared = false
@@ -375,20 +381,20 @@ private final class LockedRun: @unchecked Sendable {
     let route = LockedAccess.route(computer, prompt: prompt)
     if route != .paired || prompting != prompt { stop() }
     prompting = prompt
-    if place != Self.place(of: computer) || mac != (computer.mac == true) { stop() }
+    if place != Self.place(of: computer) || greeterOnly != computer.greeterOnly { stop() }
     if !open { (password, asked) = ("", kind == .prompt) }
     (says, open, self.locked) = ("", true, locked)
     guard run == nil else { return soon() }
-    (name, place, mac) = (computer.title, Self.place(of: computer), computer.mac == true)
+    (name, place, greeterOnly) = (computer.title, Self.place(of: computer), computer.greeterOnly)
     switch route {
     case .off: return end(.refused)
     case .changed: return end(.changed)
     default: break
     }
     #if os(macOS)  // macOS puts "Laminar is trying to" before it.
-    let run = LockedRun(reason: mac ? T("sign in") : T("unlock \(name) or answer its prompts"))
+    let run = LockedRun(reason: greeterOnly ? T("sign in") : T("unlock \(name) or answer its prompts"))
     #else
-    let run = LockedRun(reason: mac ? T("Sign in") : T("Unlock \(name) or answer its prompts"))
+    let run = LockedRun(reason: greeterOnly ? T("Sign in") : T("Unlock \(name) or answer its prompts"))
     #endif
     run.tell = { [weak self, weak run] in
       // One that was stopped has nothing more to say, also not about the next one.
@@ -449,7 +455,8 @@ private final class LockedRun: @unchecked Sendable {
       // The desktop came back while the device still asked for a face.
       if locked == false && waits { leave() }
       soon()
-    case .begin(let kind, let size):
+    case .begin(let kind, let size, let layout):
+      self.layout = layout
       buttons.removeAll()
       // What was typed for the screen before could go to another one.
       // The lock screen is the same one after its clock.
@@ -470,6 +477,8 @@ private final class LockedRun: @unchecked Sendable {
       case 3:
         (password, back) = ("", false)
         over(saying: T("\(name) can’t show this screen"), T("Someone needs to respond at \(name)."))
+      case 4: says = T("This keyboard can’t type that text.")
+      case 5: says = T("Caps Lock is on.")
       case 2: says = T("\(name) didn’t accept that")
       case 1 where kind == .prompt: says = T("Nothing was pressed")
       default: break
@@ -479,7 +488,7 @@ private final class LockedRun: @unchecked Sendable {
   }
   private func end(_ end: LockedOver) {
     run = nil
-    let (shown, signingIn) = (open, kind == .signIn)
+    let (shown, signingIn) = (open, kind == .signIn || kind == .keyboard)
     clear()
     (open, seated) = (false, false)
     guard shown else { return }
@@ -527,7 +536,7 @@ private final class LockedRun: @unchecked Sendable {
     guard !ready, let kind else { return }
     ready = true
     // The clock lies over the password. A click beside everything takes it away.
-    if !mac && kind != .prompt && !cleared {
+    if !greeterOnly && kind != .keyboard && kind != .prompt && !cleared {
       cleared = true
       click(CGPoint(x: size.width * 0.2, y: size.height * 0.4))
     }
@@ -535,6 +544,10 @@ private final class LockedRun: @unchecked Sendable {
   func answer(_ yes: Bool) {
     says = ""
     run?.act({ live_locked_answer($0, yes ? 1 : 0) })
+  }
+  func press(_ key: UInt8) {
+    guard ready, kind == .keyboard else { return }
+    run?.act({ live_locked_key($0, key) })
   }
   func sendPassword() {
     let text = password
@@ -555,20 +568,20 @@ private final class LockedRun: @unchecked Sendable {
   func began(right: Bool) -> Bool { buttons.remove(right) != nil }
 
   func click(_ at: CGPoint, right: Bool = false, twice: Bool = false) {
-    guard inside(at) else { return }
+    guard kind != .keyboard, inside(at) else { return }
     let before = report
     run?.act({ live_locked_click($0, UInt16(at.x), UInt16(at.y), right ? 1 : 0, twice ? 1 : 0) }) { [weak self] sent in
       if let self, sent == 1, self.kind == .prompt, self.report == before { self.says = "" }
     }
   }
   func turn(_ at: CGPoint, _ steps: Int) {
-    guard at.x >= 0, at.y >= 0, at.x < size.width, at.y < size.height, steps != 0 else { return }
+    guard kind != .keyboard, at.x >= 0, at.y >= 0, at.x < size.width, at.y < size.height, steps != 0 else { return }
     run?.act({ live_locked_turn($0, UInt16(at.x), UInt16(at.y), Int8(clamping: steps)) })
   }
 
   #if UI_TEST
   /// The PC shows one of its screens, or it has gone again.
-  func hears(_ kind: Kind?) { heard(kind != nil ? .begin(kind: kind!.rawValue, CGSize(width: 8, height: 8)) : .gone) }
+  func hears(_ kind: Kind?) { heard(kind != nil ? .begin(kind: kind!.rawValue, CGSize(width: 8, height: 8), "") : .gone) }
   func letIn() { heard(.ready) }
   func late() { heard(.nothing(1)) }
   func lose() { end(.lost) }
@@ -579,6 +592,7 @@ private final class LockedRun: @unchecked Sendable {
   #endif
   #if UI_TEST || FIXTURE
   func preview(_ kind: Kind, _ picture: CGImage, name: String, ready: Bool = true, again: Bool = false, password: String = "") {
+    if kind == .keyboard { layout = "us" }  // English
     (self.kind, self.picture, self.name, self.ready, self.again, self.password) = (kind, picture, name, ready, again, password)
     (size, open, seated) = (CGSize(width: picture.width, height: picture.height), true, true)
   }
@@ -769,7 +783,16 @@ struct LockedPage: View {
         VStack(spacing: 0) {
           mark().padding(.horizontal, 20).padding(.vertical, 12)
           picture
-          Group { if locked.kind != nil { field } }.padding(.horizontal, 20).padding(.vertical, 14)
+          VStack(spacing: 6) {
+            if locked.kind == .keyboard {
+              HStack(spacing: 12) {
+                ForEach(Array(["Esc", "Tab", "←", "↑", "↓", "→", "⌫", "⌦", "↵"].enumerated()), id: \.offset) { i, label in // English
+                  Button(label) { locked.press([4, 2, 7, 9, 10, 8, 5, 6, 1][i]) }
+                }
+              }.disabled(!locked.ready)
+            }
+            if locked.kind != nil { field }
+          }.padding(.horizontal, 20).padding(.vertical, 14)
         }
       }
     }
@@ -801,6 +824,7 @@ struct LockedPage: View {
       VStack(alignment: .leading, spacing: 1) {
         Text(locked.kind == nil ? T("Waiting for \(name)…") : asks ? T("\(name)’s real permission prompt") : T("\(name)’s real sign-in screen"))
           .font(asks ? .subheadline.weight(.semibold) : .headline).lineLimit(2).minimumScaleFactor(0.8)
+        if locked.kind == .keyboard { Text(T("Keyboard layout · \(locked.layout)")).font(.subheadline) }
         let more = locked.again && !locked.ready ? T("Check the prompt again before you answer.") : locked.says
         if reserve {
           ZStack {
@@ -818,8 +842,9 @@ struct LockedPage: View {
     }
   }
   private var field: some View {
-    HStack(spacing: 8) {
-      SecureField(T("Password for \(name)"), text: $locked.password, prompt: Text(T("Password for \(name)")).foregroundStyle(Color.haze))
+    let what = locked.kind == .keyboard ? T("Username or password") : T("Password for \(name)")
+    return HStack(spacing: 8) {
+      SecureField(what, text: $locked.password, prompt: Text(what).foregroundStyle(Color.haze))
         .textFieldStyle(.plain).focused($typing).font(.body).submitLabel(.send).onSubmit { send() }
         #if os(iOS)
         .textInputAutocapitalization(.never).autocorrectionDisabled()

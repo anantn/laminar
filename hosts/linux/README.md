@@ -44,6 +44,8 @@ Open **Laminar** or run `laminar-viewer` to use another computer. To share this 
 
 `laminar` lists this computer's addresses and takes the four digits of a new device. It uses Tailscale's address too if Tailscale runs. The package lets the person at the computer make the controllers that a viewer sends. `laminar --help` has the rest.
 
+Remote sign-in works only on virtual computers with virtio graphics for now. Run `laminar sign-in on`, approve the administrator request and connect each device once with control. You can then sign in from that device using the keyboard. Run `laminar sign-in off` to turn it off.
+
 After an update, a computer already sharing on 0.12 or newer changes over by itself when no device is connected and no program started through Laminar is still running. Coming from 0.10 or 0.11, run `laminar` once more or sign in again.
 
 Settings go into `~/.config/laminar.conf`, one a line. On a computer without a card that encodes, such as a virtual machine, write `LAMINAR_NO_HARDWARE=1` there. In a container write `LAMINAR_ADDRESS=` with the address that other devices reach it by. Programs opened with “Start in” stay open after `laminar off`. After that and removing the package, the pairings are still in `~/.laminar`.
@@ -138,7 +140,7 @@ After a new size, windows larger than the screen or partly outside are brought i
 `laminar-wayland` is a program of its own, for the desktop you are signed in to. It uses parts of the X11 host, so [build that](#build-it) first, with all its packages. Then:
 
 ```sh
-sudo apt install libwayland-dev libwayland-bin libxkbcommon-dev libpipewire-0.3-dev libei-dev libsystemd-dev
+sudo apt install libwayland-dev libwayland-bin libxkbcommon-dev libpipewire-0.3-dev libei-dev libsystemd-dev libdrm-dev
 bash hosts/linux/wayland/build.sh
 ```
 

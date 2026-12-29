@@ -541,7 +541,7 @@ impl Settings {
         self.mac.retain(|a| a != address);
         self.windows.retain(|a| a != address);
         match system {
-            System::Mac => self.mac.push(address.into()),
+            System::Greeter => self.mac.push(address.into()),
             System::Windows => self.windows.push(address.into()),
             System::Other => {}
         }
@@ -603,16 +603,12 @@ fn host_name(c: &Computer) -> String {
     if c.name.is_empty() { short_name(&c.address) } else { c.name.clone() }
 }
 
-fn login_row(system: System, saved: &[u8], name: &str) -> Option<(&'static str, String)> {
-    if system != System::Windows { return None }
-    Some(super::bridge::login(system, saved, name))
-}
-
-#[test]
-fn only_windows_has_a_login_row() {
-    assert!(login_row(System::Windows, b"{}", "desk").is_some());
-    assert!(login_row(System::Mac, b"{}", "desk").is_none());
-    assert!(login_row(System::Other, b"{}", "desk").is_none());
+// Sign-in is a status, including any Windows prompt note. Sessions is the last action.
+fn finish_rows(rows: &mut Vec<(String, String, Hit)>, system: System, saved: &[u8], name: &str) -> String {
+    let (value, note) = super::bridge::login(system, saved, name);
+    rows.push((tr!("Sign in remotely").into(), value.into(), Hit::Status));
+    rows.push((tr!("Sessions").into(), "\u{203a}".into(), Hit::Sessions));
+    note
 }
 
 pub fn run(
@@ -756,6 +752,7 @@ pub fn run(
                 super::emit(serde_json::json!({"event": "ended", "error": error, "pair": pair}));
                 return Ok(());
             }
+            set = settings();
         }
         if ui.borrow().quit {
             return Ok(());
@@ -1240,6 +1237,7 @@ fn handle(
     set: &mut Settings,
     status: &mut String,
 ) -> Result<Flow> {
+    let connected = matches!(h, Hit::Connect | Hit::PairAgain | Hit::AddressContinue | Hit::ShowCode(_));
     if !matches!(h, Hit::Pick(_)) {
         PICKER.set(None);
     }
@@ -1386,6 +1384,8 @@ fn handle(
             }
         }
     }
+    // On the Deck the session ran here and may have learned the host's system.
+    if connected && !streams::desktop() { *set = settings(); }
     Ok(Flow::Go)
 }
 
@@ -1584,16 +1584,9 @@ fn draw(
                     }
                 })
                 .collect();
-            let system = set.system(&host.address);
             let login = rows.len();
-            let mut note = vec![];
-            if let Some((value, why)) = login_row(system, &host.saved, &name) {
-                rows.push((tr!("Sign in remotely").into(), value.into(), Hit::Status));
-                if !why.is_empty() {
-                    note = super::hud::wrap(p, &why, Font::Ui(12), cw - 32., 4)?;
-                }
-            }
-            rows.push((tr!("Sessions").into(), "\u{203a}".into(), Hit::Sessions));
+            let why = finish_rows(&mut rows, set.system(&host.address), &host.saved, &name);
+            let note = if why.is_empty() { vec![] } else { super::hud::wrap(p, &why, Font::Ui(12), cw - 32., 4)? };
             let extra = note.len() as f32 * 18.;
             let list = FRect::new(cx, y, cw, rows.len() as f32 * ROW + extra);
             p.card(c, list, 12., SURFACE, LINE)?;
@@ -2159,6 +2152,35 @@ pub fn fit(p: &mut Painter, s: &str, f: Font, max: f32) -> Result<String> {
 
 fn trim(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.into() } else { s.chars().take(n - 1).chain(['…']).collect() }
+}
+
+#[test]
+fn sign_in_on_the_computers_page() {
+    // A Linux computer is Other even before it has shared a login key.
+    for system in [System::Greeter, System::Other, System::Windows] {
+        let check = |saved: &[u8]| {
+            let mut rows = vec![];
+            let note = finish_rows(&mut rows, system, saved, "desk");
+            let [(title, value, Hit::Status), (last, _, Hit::Sessions)] = &rows[..] else { panic!() };
+            assert_eq!(title, "Sign in remotely"); // English
+            assert_eq!(last, "Sessions"); // English
+            assert_eq!((value.as_str(), note), super::bridge::login(system, saved, "desk"));
+        };
+        check(b"{}");
+        let mut saved = serde_json::json!({
+            "pin": "desk", "cert": [], "secret": [], "key": [],
+            "login": {"mine": format!("{}==", "A".repeat(86)), "changed": false, "windows": system == System::Windows,
+                "mac": {"key": "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "port": 8795}}
+        });
+        for prompts in ["Off", "Bare", "Changed"] { // English
+            saved["login"]["prompts"] = prompts.into();
+            check(&serde_json::to_vec(&saved).unwrap());
+        }
+        saved["login"]["off"] = true.into();
+        check(&serde_json::to_vec(&saved).unwrap());
+        saved["login"]["changed"] = true.into();
+        check(&serde_json::to_vec(&saved).unwrap());
+    }
 }
 
 // A computer with no saved choice, or one saved as a separate display before

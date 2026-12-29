@@ -267,7 +267,7 @@ fn bar_shot(app: &mut App, out: &str) -> Result<()> {
         shell::can_show(&all.iter().filter(|m| m.id != shown).cloned().collect::<Vec<_>>());
         shell::pretend(std::env::args().filter_map(|a| a.strip_prefix("--ui-open=")?.parse().ok()).next().unwrap_or(0));
     }
-    // --ui-locked=asks|locked|says|prompt|again|signin, and the PC's own
+    // --ui-locked=asks|locked|says|prompt|again|signin|linux, and the PC's own
     // screen as a JPEG for the last three.
     let mut locked = locked::Locked::new(&creator, "gamepc:49761", "gamepc", locked::System::Windows);
     if std::env::args().any(|a| a == "--ui-admin") {
@@ -637,7 +637,7 @@ fn connect(
     path: &std::path::Path,
 ) -> Result<()> {
     ui.borrow_mut().v1_address = host.address.clone();
-    ui.borrow_mut().v1_system = shell::settings().system(&host.address);
+    ui.borrow_mut().v1_system = shell::settings().system(&host.address).with_login(&host.saved);
     let full = ui.borrow_mut().place(Some(&host.address));
     // A direct launch also needs the window to show a placement error.
     if cfg!(windows) && session().is_none() && !screenshot() {
@@ -898,7 +898,7 @@ fn dial(
         };
         host.name = viewer.name().into();
         let system = locked::System::of(viewer.mac_host(), viewer.windows_host());
-        ui.borrow_mut().v1_system = system;
+        ui.borrow_mut().v1_system = system.with_login(&host.saved);
         if beside().is_none() {
             shell::heard(&host.address, system, viewer.screens(), viewer.launchers(), viewer.monitors());
         }
@@ -950,7 +950,7 @@ fn dial(
         if deck() {
             app.trackpad = trackpad::Trackpad::open();
         }
-        // Only a Mac's login window is looked for beside a stream, and a stream changes no Mac's pairing.
+        // Only Mac and Linux greeters are checked beside a stream. The callback updates Windows pairings.
         let looks = host.clone();
         let result = app.stream(
             &mut viewer,
@@ -1079,6 +1079,17 @@ pub fn deck() -> bool {
     *DECK.get_or_init(|| {
         std::env::args().any(|a| a == "--deck") || std::env::var("SteamDeck").is_ok_and(|v| v == "1")
     })
+}
+
+pub fn steam_keyboard() {
+    #[cfg(target_os = "linux")]
+    if deck() {
+        let _ = std::process::Command::new("xdg-open")
+            .arg("steam://open/keyboard")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
 }
 
 /// UI scale: the display's, or 1.5 on the Deck's 7-inch 1280×800 panel; `--ui-scale=K` overrides.
@@ -1397,10 +1408,10 @@ impl App {
         Ok(())
     }
 
-    /// Beside a silent stream: when someone signs out of a Mac, its login window answers long
+    /// Beside a silent stream: when someone signs out, the greeter answers long
     /// before the session is given up. An error then, and `v1_wait` offers the sign-in.
     fn login_window(&mut self, host: &Computer, stalled: bool, now: f64, looked: &mut f64) -> Result<()> {
-        if !stalled || self.v1_system != locked::System::Mac {
+        if !stalled || self.v1_system != locked::System::Greeter {
             self.v1_look = None;
         } else if now >= *looked {
             *looked = now + 1.;
@@ -1411,7 +1422,7 @@ impl App {
     }
 
     fn waiting_for_mac(&self) -> bool {
-        self.v1_system == locked::System::Mac && self.v1_signed.is_some_and(|until| std::time::Instant::now() < until)
+        self.v1_system == locked::System::Greeter && self.v1_signed.is_some_and(|until| std::time::Instant::now() < until)
     }
 
     /// How long before Can't reach shows.
@@ -1616,7 +1627,7 @@ impl App {
             if page.done {
                 self.v1_reconnect();
                 self.v1_signed = Some(locked::signed_in(self.v1_system));
-                if self.v1_system == locked::System::Mac {
+                if self.v1_system == locked::System::Greeter {
                     emit(serde_json::json!({"event": "signed-in"}));
                 }
                 return Ok(true);

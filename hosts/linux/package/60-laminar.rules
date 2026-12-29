@@ -1,3 +1,5 @@
 # Lets the person at this computer make the controllers that a viewer sends.
 KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"
 KERNEL=="uhid", SUBSYSTEM=="misc", OPTIONS+="static_node=uhid", TAG+="uaccess"
+# A keyboard with only the sign-in keys lacks some keys udev normally expects.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="Laminar sign-in", ENV{ID_INPUT}="1", ENV{ID_INPUT_KEY}="1", ENV{ID_INPUT_KEYBOARD}="1"

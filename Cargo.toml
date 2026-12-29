@@ -1,5 +1,5 @@
 [workspace]
-members = ["tests/harness", "tests/harness/trace", "tests/perf", "core/engine", "core/net", "core/live", "core/audio", "core/code", "core/locked", "core/rendezvous", "hosts/windows/locked", "hosts/mac/login", "clients/windows", "clients/android", "clients/web"]
+members = ["tests/harness", "tests/harness/trace", "tests/perf", "core/engine", "core/net", "core/live", "core/audio", "core/code", "core/locked", "core/rendezvous", "hosts/windows/locked", "hosts/mac/login", "hosts/linux/login", "clients/windows", "clients/android", "clients/web"]
 resolver = "3"
 exclude = ["vendor"]
 

@@ -58,7 +58,7 @@ fn pictures() {
 fn views() {
     let picture = jpeg::tests::jpeg(640, 400);
     let part = say::Tell::Part { screen: 1, picture: 9, x: 0, y: 0, last: true, jpeg: picture.clone() };
-    let begin = say::Tell::Begin { screen: 1, kind: say::Kind::Prompt, width: 640, height: 400 };
+    let begin = say::Tell::Begin { screen: 1, kind: say::Kind::Prompt, width: 640, height: 400, layout: String::new() };
     let mut seeds: Vec<_> = say::tests::tells().iter().map(|tell| tell.write().unwrap()).collect();
     seeds.extend([part.write().unwrap(), begin.write().unwrap(), picture]);
     let mut all = view::tests::seated();

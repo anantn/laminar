@@ -591,7 +591,7 @@ int main(int argc, char **argv) try {
       }
     }
   }).detach();
-  Vault vault(argv[1], addr);
+  Vault vault(argv[1], addr, !viewOnly && !remove);
   Settings settings{};
   std::optional<Vault::Lock> removing;
   if (remove) removing.emplace(vault.file);
@@ -676,6 +676,7 @@ int main(int argc, char **argv) try {
   std::unique_ptr<Live, decltype(&live_free)> live{live_new(1), live_free};
   std::string again = std::string(argv[1]) + "\n%at\n--beside\n%monitor\n--no-audio" + (viewOnly ? "\n--view-only" : "");
   if (!further(live.get(), settings, vault, beside, again)) return 1;
+  if (!beside) vault.watchLogin();
   int result;
   do {
     result = Host{d, home, live.get()}.run(addr.c_str(), vault, settings, std::exchange(own, false) && automatic, av1);

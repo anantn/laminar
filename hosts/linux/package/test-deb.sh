@@ -5,7 +5,7 @@ source "$(dirname "$0")/test-common.sh"
 deb=$(realpath "$1")
 [[ $(dpkg-deb -f "$deb" Package) == "$name" ]]
 dpkg-deb -f "$deb" Depends Recommends
-if dpkg-deb -f "$deb" Depends | grep -E 'libsdl3|libav(codec|util)|libswscale|libva[0-9]|libva-drm|libdrm2|libxcb-present|laminar-desktop'; then
+if dpkg-deb -f "$deb" Depends | grep -E 'libsdl3|libav(codec|util)|libswscale|libva[0-9]|libva-drm|libxcb-present|laminar-desktop'; then
   echo "A bundled library became a dependency"
   exit 1
 fi

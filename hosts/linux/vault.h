@@ -14,10 +14,34 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <mutex>
+#include <thread>
 
 struct Vault {
   std::string file;
-  Vault(std::string display, std::string address) {
+  // A separate removal command can't know whether the sharing host allows control.
+  const bool control;
+  // live_open may wait all day. Watch the switch independently, always
+  // reloading the last committed vault, including after a removal.
+  void syncLogin() const {
+    static std::mutex turn;
+    std::lock_guard guard(turn);
+    Settings saved{};
+    // For a moment it can be unreadable. The devices stay then.
+    try { load(saved); } catch (...) { return; }
+    char names[16384];
+    live_login_sync(&saved, control, names, sizeof names);
+  }
+  void watchLogin() {
+    syncLogin();
+    std::thread([copy = *this] {
+      for (;;) {
+        sleep(1);
+        if (access("/var/lib/laminar/login/linux.json", F_OK) == 0) copy.syncLogin();
+      }
+    }).detach();
+  }
+  Vault(std::string display, std::string address, bool control) : control(control) {
     auto home = getenv("HOME");
     if (!home || *home != '/' || display.find('/') != std::string::npos ||
         address.find('/') != std::string::npos)
@@ -76,5 +100,6 @@ struct Vault {
       unlink(tmp.c_str());
       throw std::runtime_error("Cannot save host vault");
     }
+    syncLogin();
   }
 };

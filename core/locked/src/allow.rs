@@ -81,7 +81,7 @@ mod tests {
     }
 }
 
-#[cfg(any(all(target_os = "macos", feature = "mac-login"), feature = "win-login"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux"), feature = "mac-login"), feature = "win-login"))]
 pub mod login {
     use super::*;
     #[cfg(all(test, feature = "win-login"))]

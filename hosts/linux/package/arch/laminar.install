@@ -7,6 +7,21 @@ post_install() {
   post_upgrade
 }
 
+pre_upgrade() {
+  if [ -d /run/systemd/system ] && [ -f /usr/lib/systemd/system/laminar-login.service ]; then
+    systemctl stop laminar-login.service
+  fi
+}
+
+pre_remove() {
+  /usr/libexec/laminar/laminar-login allow remove
+}
+
 post_upgrade() {
+  systemd-sysusers laminar-login.conf
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    if systemctl is-enabled --quiet laminar-login.service; then systemctl restart laminar-login.service; fi
+  fi
   echo "If sharing is on, Laminar usually switches to the new version automatically when no device is connected. To switch now, run laminar."
 }

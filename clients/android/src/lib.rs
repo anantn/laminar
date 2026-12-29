@@ -163,6 +163,9 @@ struct Computer {
     microphone: bool,
 }
 impl Computer {
+    fn greeter_only(&self) -> bool {
+        self.mac || !self.windows && laminar_live::locked::greeter_only(&self.saved)
+    }
     fn offered(&self) -> u32 {
         if self.screens & 7 == 0 { 7 } else { self.screens & 7 }
     }
@@ -263,6 +266,7 @@ struct Strip {
     /// Its sound doesn't play here.
     quiet: bool,
     mac: bool,
+    greeter: bool,
     windows: bool,
     /// Whose menu it is, and the spots it has no keys for.
     menu: String,
@@ -570,6 +574,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 held.quiet = computer.quiet;
                 held.microphone = computer.microphone;
                 let choices = (computer.limit, computer.choices(true));
+                let greeter = computer.greeter_only();
                 // More's Sound, remembered for this computer at once.
                 let mut keep = |quiet, verified: Option<Vec<u8>>| {
                     if let Some(bytes) = verified {
@@ -590,6 +595,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                     state,
                     &mut redial,
                     choices,
+                    greeter,
                     &mut keep,
                 );
                 computer.quiet = held.quiet;
@@ -660,8 +666,8 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         }
         let quick = now - restarting < 30.;
         let why = reason(&cause, streamed);
-        let after_mac_sign_in = after_sign_in && computer.mac;
-        if !after_mac_sign_in && person && !streamed && !waking && laminar_live::wake::silent(&cause) {
+        let after_greeter = after_sign_in && computer.greeter_only();
+        if !after_greeter && person && !streamed && !waking && laminar_live::wake::silent(&cause) {
             waking = laminar_live::wake::start(&computer.saved, None);
             if waking {
                 since = now;
@@ -672,7 +678,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         }
         let patience = match why {
             // A Mac can take a full minute to start the ordinary host.
-            "unreachable" | "dropped" if after_mac_sign_in => 90.,
+            "unreachable" | "dropped" if after_greeter => 90.,
             "unreachable" if waking => laminar_live::wake::PATIENCE.as_secs_f64(),
             "busy" => laminar_live::BUSY_GRACE.as_secs_f64(),
             _ if quick => 30.,
@@ -681,9 +687,9 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
             _ => 0.,
         };
         let mut lost = signed_out || now - since >= patience && !more;
-        // Only a Mac: a PC's door answers all the time, so it says nothing about a
+        // Only at sign-in: a PC's door answers all the time, so it says nothing about a
         // connection that broke off for a moment.
-        let seek = why == "dropped" && cause != laminar_live::ASKING && !after_sign_in && computer.mac;
+        let seek = why == "dropped" && cause != laminar_live::ASKING && !after_sign_in && computer.greeter_only();
         let phase = match () {
             () if lost => "lost",
             () if streamed => "reconnecting",
@@ -703,6 +709,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 s.seek = 0;
             }
             // The first dial may never reach the stream that fills these in.
+            s.strip.greeter = computer.greeter_only();
             (s.strip.mac, s.strip.windows) = (computer.mac, computer.windows);
             let title = computer.title();
             s.text = if title.is_empty() { &r.address } else { title }.into();
@@ -713,7 +720,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 0.
             } else if quick || waking {
                 0.25
-            } else if after_mac_sign_in || why == "dropped" {
+            } else if after_greeter || why == "dropped" {
                 f64::from(laminar_live::REDIAL_MS) / 1000.
             } else {
                 0.25 * f64::from(1 << tries.min(5))
@@ -787,6 +794,7 @@ fn stream(
     state: &Shared,
     redial: &mut Redial<Fresh>,
     (limit, (screens, screen)): (u32, (Vec<monitors::Choice>, u32)),
+    greeter: bool,
     keep: &mut dyn FnMut(bool, Option<Vec<u8>>) -> Result<()>,
 ) -> Result<End> {
     let Touch { direct, mac_keys, .. } = held.touch;
@@ -991,9 +999,9 @@ fn stream(
             {
                 let mut s = state.lock().unwrap();
                 s.phase = if silent > 2.5 { "reconnecting" } else { "streaming" };
-                // When someone signs out of a Mac, its login window answers long
+                // When someone signs out, the greeter answers long
                 // before this session is given up.
-                if silent <= 2.5 || !viewer.mac_host() {
+                if silent <= 2.5 || !greeter {
                     s.seek = 0;
                 } else if now >= looked {
                     looked = now + 1.;
@@ -1020,6 +1028,7 @@ fn stream(
                 direct: touch.direct,
                 quiet: held.quiet,
                 mac: viewer.mac_host(),
+                greeter,
                 windows: viewer.windows_host(),
                 menu: held.menu.clone(),
                 without: ["windows", "search", "dictate"].into_iter().filter(|&id| if id == "dictate" { !viewer.dictation() } else { !ring::has(id, viewer.mac_host(), viewer.windows_host()) }).collect(),

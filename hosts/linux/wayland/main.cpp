@@ -376,7 +376,7 @@ int main(int argc, char **argv) try {
   }
   if (!given && !reach.lan) return usage();
   const std::string addr = Reach::address(given ? argv[1] : "", reach.lan, beside);
-  Vault vault("wayland", addr);
+  Vault vault("wayland", addr, !remove);
   Settings settings{};
   std::optional<Vault::Lock> removing;
   if (remove) removing.emplace(vault.file);
@@ -405,6 +405,7 @@ int main(int argc, char **argv) try {
   }
   std::unique_ptr<Live, decltype(&live_free)> live{live_new(1), live_free};
   if (!further(live.get(), settings, vault, beside, "%at\n--beside\n%monitor" + std::string(portal ? "\n--portal" : ""))) return 1;
+  if (!beside) vault.watchLogin();
   int result = 1;
   do {
     if (!home.timer.joinable() && !home.physical(live.get())) {

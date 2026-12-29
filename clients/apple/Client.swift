@@ -639,8 +639,8 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   #if !os(tvOS)
   var macSession: Bool { remoteMac || selected?.mac == true }
-  var windowsLocked: Bool { macLocked && !macSession }
-  /// A Mac's login window or a Windows PC's locked screens.
+  var windowsLocked: Bool { macLocked && !macSession && selected?.windows == true }
+  /// The Mac login window, Linux greeter or Windows locked screens.
   let lockedScreens = LockedLink()
   /// The host is gone, but the sign-in screen answers.
   @Published var signedOut = false
@@ -660,7 +660,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     let prompt = away ? retryAsking : hostAsks
     guard away ? (!active || lost) : (windowsLocked && selected.windows == true) else { return }
     // A wake retry could dial again while the login window opens.
-    if selected.mac == true && !active {
+    if selected.greeterOnly && !active {
       waking = nil
       desired = false
     }
@@ -669,7 +669,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     // Signed in from here: the host starts with the desktop, which takes a while.
     lockedScreens.done = { [weak self] in
       guard let self, away || !self.active else { return }
-      self.afterMacSignIn = selected.mac == true
+      self.afterMacSignIn = selected.greeterOnly
       self.restarting = Date()
       self.reconnectNow()
     }
@@ -678,7 +678,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     DispatchQueue.main.asyncAfter(deadline: .now() + (away ? 0.6 : 0)) {
       // Somebody may have chosen another one since.
       guard self.selected?.id == selected.id, self.selected?.pinID == selected.pinID else { return }
-      if selected.mac == true && (self.connects != turn || self.active != hadStream) { return }
+      if selected.greeterOnly && (self.connects != turn || self.active != hadStream) { return }
       self.lockedScreens.show(selected, at: self.answered, locked: away ? nil : self.macLocked, prompt: prompt)
     }
     if !away { Task { await passClock() } }
@@ -1084,7 +1084,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// Pair this computer again (Pair Again): the list opens its pairing.
   @Published var pairRequest: Computer?
   var lostAction: String {
-    if away { return selected?.mac == true ? T("Sign in") : T("Unlock here") }
+    if away { return selected?.greeterOnly == true ? T("Sign in") : T("Unlock here") }
     return mustPair || forgotten ? T("Pair again") : busyElsewhere ? T("Take over") : T("Reconnect")
   }
   var forgottenText: String {
@@ -1103,7 +1103,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     #if !os(tvOS)
     if !loginWarning.isEmpty { return loginWarning }
     #endif
-    if away { return selected?.mac == true ? T("Sign in from here to continue.") : T("No one is signed in. Sign in from here to continue.") }
+    if away { return selected?.greeterOnly == true ? T("Sign in from here to continue.") : T("No one is signed in. Sign in from here to continue.") }
     let s = Int(REDIAL_FOR_MS) / 1000
     if s == 60 { return T("Couldn’t reconnect to \(hostName) within a minute.") }
     return T("Couldn’t reconnect to \(hostName) within \(HistoryText.length(Double(s))).")
@@ -1116,7 +1116,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// Why a session is over, in the same words on every viewer (`lost` in
   /// clients/windows/src/hud.rs, Main.kt on Android): the title and the line under it.
   var lostTitle: String {
-    if away && selected?.mac == true { return T("No one is signed in to \(hostName)") }
+    if away && selected?.greeterOnly == true { return T("No one is signed in to \(hostName)") }
     if endedWhy == 6 {
       #if os(tvOS)
       return T("This Apple TV can’t play the video")
@@ -1251,10 +1251,10 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// there any more, so dialing on for a minute is no use.
   private var loginSeen: Date?
   private var seeking = false
-  /// Beside the dial, which mustn't wait for it. Only a Mac: a PC's door answers all the time,
+  /// Beside the dial, which mustn't wait for it. Only at sign-in: a PC's door answers all the time,
   /// so it says nothing about a connection that broke off for a moment.
   @MainActor private func seekLogin() {
-    guard active, !afterMacSignIn, !seeking, let computer = selected, computer.mac == true, let since = reconnecting else { return }
+    guard active, !afterMacSignIn, !seeking, let computer = selected, computer.greeterOnly, let since = reconnecting else { return }
     let route = LockedAccess.route(computer)
     guard route == .paired else { return }
     seeking = true
@@ -3326,7 +3326,7 @@ struct ViewerContent: View {
           if CommandLine.arguments.contains("--ui-half-open") { link.posture(true) }
           if let words = argument("--ui-dictate") { words.isEmpty ? link.dictation.previewLoading() : link.dictation.preview(words) }
           if CommandLine.arguments.contains("--ui-mic") { link.audio.mic = true }
-          // --ui-locked asks|asks-there|locked|says|prompt|waiting|again|signin, with --ui-locked-picture FILE.
+          // --ui-locked asks|asks-there|locked|says|prompt|waiting|again|signin|linux, with --ui-locked-picture FILE.
           if let what = argument("--ui-locked") {
             var pc = Computer(id: "locked-test", address: "Office PC", name: "Office PC")
             pc.windows = true
@@ -3335,7 +3335,7 @@ struct ViewerContent: View {
             (link.macLocked, link.hostAsks) = (true, what == "asks" || what == "asks-there")
             if what == "says" { link.lockedScreens.says = "Office PC can’t show this screen\nSomeone needs to respond at Office PC." }
             if let file = argument("--ui-locked-picture"), let picture = UIImage(contentsOfFile: file)?.cgImage {
-              link.lockedScreens.preview(what == "signin" ? .lock : .prompt, picture, name: "Office PC",
+              link.lockedScreens.preview(what == "signin" ? .lock : what == "linux" ? .keyboard : .prompt, picture, name: "Office PC",
                                          ready: what != "again" && what != "waiting", again: what == "again")
             }
           }
