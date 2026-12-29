@@ -1,13 +1,11 @@
 //! The hand's connections: from a stranger's first byte to an input that is
 //! done. It says what to do and does nothing itself.
 //!
-//! A connection goes through three steps. A stranger has a few seconds to show
-//! the first message of a device on the list. Then it has as long again to prove
-//! that it is that device and no repetition ([Ask::Here]). Then its person has a
-//! minute to agree ([Ask::Agreed]). A paired login has its own restricted seat.
+//! A paired device proves it is present with a sealed request. Only a
+//! permission prompt can require a second proof from the person's key.
 use crate::{
     line::{self, Key, Line, Mark, Public},
-    person::{self, Person},
+    person,
     say::{Ask, Kind, Screen, Tell, UP, Why},
     stage::{Rect, Stage},
 };
@@ -29,22 +27,12 @@ pub const AWAY: u64 = 5 * 60_000;
 /// The longest record a viewer ever sends.
 pub const RECORD: usize = UP + 16;
 
-/// A device that may use this session's protected desktop.
-#[derive(Clone, PartialEq)]
-pub struct Device {
-    /// Its number on the list, for the event log.
-    pub id: u32,
-    pub key: Public,
-    pub person: Person,
-}
-
-#[cfg(all(feature = "win-login", any(windows, test)))]
 #[derive(Clone, PartialEq)]
 pub struct PairedDevice {
     pub key: Public,
 }
 
-/// Only the login window can use an ordinary pairing.
+/// A paired key for the Mac login window.
 #[cfg(all(target_os = "macos", feature = "mac-login"))]
 #[derive(Clone, PartialEq)]
 pub struct LoginDevice {
@@ -54,10 +42,7 @@ pub struct LoginDevice {
 
 #[derive(Clone, PartialEq)]
 enum Entry {
-    Signed(Device),
-    #[cfg(all(feature = "win-login", any(windows, test)))]
     Prompt(crate::allow::Prompt),
-    #[cfg(all(feature = "win-login", any(windows, test)))]
     Paired(PairedDevice),
     #[cfg(all(target_os = "macos", feature = "mac-login"))]
     Login(LoginDevice),
@@ -65,10 +50,7 @@ enum Entry {
 impl Entry {
     fn id(&self) -> u32 {
         match self {
-            Self::Signed(d) => d.id,
-            #[cfg(all(feature = "win-login", any(windows, test)))]
             Self::Prompt(d) => d.id,
-            #[cfg(all(feature = "win-login", any(windows, test)))]
             Self::Paired(_) => 0,
             #[cfg(all(target_os = "macos", feature = "mac-login"))]
             Self::Login(d) => d.id,
@@ -76,10 +58,7 @@ impl Entry {
     }
     fn key(&self) -> Public {
         match self {
-            Self::Signed(d) => d.key,
-            #[cfg(all(feature = "win-login", any(windows, test)))]
             Self::Prompt(d) => d.key,
-            #[cfg(all(feature = "win-login", any(windows, test)))]
             Self::Paired(d) => d.key,
             #[cfg(all(target_os = "macos", feature = "mac-login"))]
             Self::Login(d) => d.key,
@@ -128,9 +107,8 @@ pub struct Hand {
     idle: u64,
 }
 impl Hand {
-    pub fn new(key: Key, devices: Vec<Device>) -> Hand {
-        let devices = devices.into_iter().map(Entry::Signed).collect();
-        Hand { key, devices, open: BTreeMap::new(), stage: Stage::default(), there: None, size: (1, 1), idle: 0 }
+    pub fn new(key: Key) -> Hand {
+        Hand { key, devices: vec![], open: BTreeMap::new(), stage: Stage::default(), there: None, size: (1, 1), idle: 0 }
     }
     fn seat(&self) -> Option<(Conn, u32)> {
         self.open
@@ -172,34 +150,18 @@ impl Hand {
             .collect();
         late.into_iter().flat_map(|(conn, blame)| self.close(conn, blame)).collect()
     }
-    /// The list has changed. Whoever isn't on it any more is gone at once.
-    pub fn allow(&mut self, devices: Vec<Device>) -> Vec<Do> {
-        self.replace(devices.into_iter().map(Entry::Signed).collect())
-    }
     #[cfg(all(target_os = "macos", feature = "mac-login"))]
-    pub fn allow_login(&mut self, signed: Vec<Device>, paired: Vec<LoginDevice>) -> Vec<Do> {
-        // If a key appears twice, always ask for the signature.
-        let mut devices: Vec<_> = paired.into_iter()
-            .filter(|p| !signed.iter().any(|d| d.key == p.key))
-            .map(Entry::Login).collect();
-        devices.extend(signed.into_iter().map(Entry::Signed));
-        self.replace(devices)
+    pub fn allow_login(&mut self, paired: Vec<LoginDevice>) -> Vec<Do> {
+        self.replace(paired.into_iter().map(Entry::Login).collect())
     }
-    #[cfg(all(feature = "win-login", any(windows, test)))]
-    pub fn allow_windows(&mut self, code: Vec<Device>, paired: Vec<PairedDevice>) -> Vec<Do> {
-        self.replace(code.into_iter().map(Entry::Signed).chain(paired.into_iter().map(Entry::Paired)).collect())
-    }
-    #[cfg(all(feature = "win-login", any(windows, test)))]
-    pub fn windows(&mut self, list: &crate::allow::List, sid: Option<&str>, paired: Vec<PairedDevice>) -> Vec<Do> {
-        let code = list.here(sid).into_iter().map(Entry::Signed);
+    pub fn windows(&mut self, list: &crate::allow::Grants, sid: Option<&str>, paired: Vec<PairedDevice>) -> Vec<Do> {
         let prompts = list.prompts().iter().filter(|d| {
             Some(d.owner.as_str()) == sid && paired.iter().any(|p| p.key == d.key)
         }).cloned().map(Entry::Prompt);
-        let mut devices: Vec<_> = code.chain(prompts).collect();
+        let mut devices: Vec<_> = prompts.collect();
         devices.extend(paired.into_iter().map(Entry::Paired));
         self.replace(devices)
     }
-    #[cfg(all(feature = "win-login", any(windows, test)))]
     pub fn prompt(&self) -> Option<&crate::allow::Prompt> {
         let (conn, _) = self.seat()?;
         match self.open[&conn].device.as_ref()? {
@@ -207,7 +169,6 @@ impl Hand {
             _ => None,
         }
     }
-    #[cfg(all(feature = "win-login", any(windows, test)))]
     pub fn paired(&self) -> bool {
         self.open.values().any(|o| matches!(o.step, Step::Seated(_)) && matches!(o.device, Some(Entry::Paired(_))))
     }
@@ -238,22 +199,19 @@ impl Hand {
             }
             Step::Known(mut line, mark) => {
                 let request = hear(&mut line, record);
-                #[cfg(all(feature = "win-login", any(windows, test)))]
                 if matches!(request, Ok(Ask::Paired)) {
-                    // A key in both lists must explicitly choose the restricted seat.
+                    // A key approved for prompts still has to ask explicitly for sign-in.
                     let Some(first) = &one.device else { return blame };
                     let Some(device) = self.devices.iter().find(|d| matches!(d, Entry::Paired(_)) && d.key() == first.key())
                         else { return blame };
                     return self.admit(conn, device.clone(), line, now);
                 }
                 if !matches!(request, Ok(Ask::Here)) { return blame; }
-                #[cfg(all(feature = "win-login", any(windows, test)))]
                 if matches!(one.device, Some(Entry::Paired(_))) { return blame; }
                 #[cfg(all(target_os = "macos", feature = "mac-login"))]
                 if let Some(device @ Entry::Login(_)) = one.device {
                     return self.admit(conn, device, line, now);
                 }
-                #[cfg(all(feature = "win-login", any(windows, test)))]
                 if let Some(Entry::Prompt(d)) = &one.device && d.person == person::Offer::Bare {
                     return self.admit(conn, Entry::Prompt(d.clone()), line, now);
                 }
@@ -271,16 +229,8 @@ impl Hand {
             Step::Asking(mut line, mark) => {
                 let Ok(Ask::Agreed(signature)) = hear(&mut line, record) else { return blame };
                 let Some(device) = one.device else { return blame };
-                let signer = match &device {
-                    Entry::Signed(d) => d.person.clone(),
-                    #[cfg(all(feature = "win-login", any(windows, test)))]
-                    Entry::Prompt(d) => match d.person.person() {
-                        Ok(Some(person)) => person,
-                        _ => return blame,
-                    },
-                    #[cfg(any(all(feature = "win-login", any(windows, test)), all(target_os = "macos", feature = "mac-login")))]
-                    _ => return blame,
-                };
+                let Entry::Prompt(grant) = &device else { return blame };
+                let Ok(Some(signer)) = grant.person.person() else { return blame };
                 if signer.agreed(&person::connecting(&mark), &signature).is_err() {
                     return blame;
                 }
@@ -300,7 +250,6 @@ impl Hand {
                 self.open.insert(conn, One { step: Step::Seated(line), until: now + SILENT, ..one });
                 let (w, h) = self.size;
                 let outside = matches!(&ask, Ask::Click { at, .. } | Ask::Turn { at, .. } if at.x >= w || at.y >= h);
-                #[cfg(all(feature = "win-login", any(windows, test)))]
                 if self.paired() && matches!(ask, Ask::Answer(..)) {
                     return self.refused();
                 }
@@ -346,9 +295,7 @@ impl Hand {
         if self.there.is_some() {
             self.idle = now;
         }
-        #[cfg(all(feature = "win-login", any(windows, test)))]
         let there = there.filter(|(kind, _)| !self.paired() || matches!(kind, Kind::Lock | Kind::SignIn));
-        #[cfg(all(feature = "win-login", any(windows, test)))]
         let there = there.filter(|(kind, _)| self.prompt().is_none() || *kind == Kind::Prompt);
         let grown = size != self.size;
         (self.there, self.size) = (there, size);
@@ -431,9 +378,6 @@ pub(crate) mod tests {
         pub fn new(seed: u8) -> Viewer {
             Viewer { key: Key::new(), chip: Chip::new(seed), conn: 0, dial: None, line: None, told: vec![] }
         }
-        pub fn device(&self, id: u32) -> Device {
-            Device { id, key: self.key.public, person: self.chip.person() }
-        }
         pub fn first(&mut self, conn: Conn, pc: &Public) -> Vec<u8> {
             let (dial, first) = Dial::new(&self.key, pc).unwrap();
             (self.conn, self.dial, self.line, self.told) = (conn, Some(dial), None, vec![]);
@@ -481,8 +425,20 @@ pub(crate) mod tests {
         vec![Do::Close { conn, blame }]
     }
     pub fn hand(viewers: &[&Viewer]) -> Hand {
-        let devices = viewers.iter().zip(1..).map(|(v, id)| v.device(id)).collect();
-        Hand::new(Key::new(), devices)
+        with_key(Key::new(), viewers)
+    }
+    pub fn with_key(key: Key, viewers: &[&Viewer]) -> Hand {
+        let mut h = Hand::new(key);
+        h.replace(viewers.iter().zip(1..).map(|(v, id)| prompt(id, v.key.public, &v.chip)).collect());
+        h
+    }
+
+    fn prompt(id: u32, key: Public, chip: &Chip) -> Entry {
+        use base64ct::{Base64, Encoding};
+        Entry::Prompt(crate::allow::Prompt {
+            id, key, name: "Phone".into(), owner: "A".into(),
+            person: person::Offer::P256(Base64::encode_string(&chip.person().public)),
+        })
     }
 
     #[cfg(feature = "win-login")]
@@ -491,12 +447,19 @@ pub(crate) mod tests {
         let mut v = Viewer::new(1);
         let mut h = hand(&[&v]);
         let paired = PairedDevice { key: v.key.public };
-        h.allow_windows(vec![], vec![paired.clone()]);
+        h.windows(&Default::default(), Some("A"), vec![paired.clone()]);
         h.opened(3, 0);
         let first = v.first(3, &h.key.public);
         v.hear(&h.came(3, &first, 0));
         assert_eq!(h.came(3, &v.say(Ask::Here), 0), closed(3, true));
-        h.allow_windows(vec![v.device(1)], vec![paired.clone()]);
+        use crate::allow::login::{Change, Pairing};
+        use base64ct::{Base64, Encoding};
+        let mut list = crate::allow::Grants::default();
+        list.update(Change::On("A"), |_| Some(vec![Pairing {
+            name: "Phone".into(), key: v.key.public,
+            person: person::Offer::P256(Base64::encode_string(&v.chip.person().public)),
+        }])).unwrap();
+        h.windows(&list, Some("A"), vec![paired]);
         v.sit(&mut h, 1, 0);
         assert!(!h.paired());
         h.closed(1);
@@ -515,19 +478,19 @@ pub(crate) mod tests {
             let out = h.came(2, &v.say(Ask::Press(screen, say::Key::Enter)), 2);
             assert!(!out.iter().any(|d| matches!(d, Do::Input(_))));
         }
-        assert_eq!(h.allow_windows(vec![v.device(1)], vec![]), [Do::Close {conn: 2, blame: false}, Do::Left(0)]);
+        assert_eq!(h.windows(&list, Some("A"), vec![]), [Do::Close {conn: 2, blame: false}, Do::Left(0)]);
     }
 
     #[cfg(feature = "win-login")]
     #[test]
     fn a_prompt_needs_the_admin_snapshot_and_the_current_pairing_for_this_account() {
-        use crate::allow::{List, login::{Change, Pairing}};
+        use crate::allow::{Grants, login::{Change, Pairing}};
         use base64ct::{Base64, Encoding};
         for sign in [false, true] {
             let (mut v, mut later) = (Viewer::new(1), Viewer::new(2));
             let person = if sign { person::Offer::P256(Base64::encode_string(&v.chip.person().public)) }
                          else { person::Offer::Bare };
-            let mut list = List::default();
+            let mut list = Grants::default();
             list.update(Change::On("A"), |_| Some(vec![Pairing {
                 name: "Phone".into(), key: v.key.public, person: person.clone(),
             }])).unwrap();
@@ -810,8 +773,8 @@ pub(crate) mod tests {
         let (mut a, b) = (Viewer::new(1), Viewer::new(2));
         let mut hand = hand(&[&a, &b]);
         a.sit(&mut hand, 1, 0);
-        assert_eq!(hand.allow(vec![a.device(1), b.device(2)]), []);
-        assert_eq!(hand.allow(vec![b.device(2)]), [Do::Close { conn: 1, blame: false }, Do::Left(1)]);
+        assert_eq!(hand.replace(hand.devices.clone()), []);
+        assert_eq!(hand.replace(vec![prompt(2, b.key.public, &b.chip)]), [Do::Close { conn: 1, blame: false }, Do::Left(1)]);
         hand.opened(2, 0);
         let first = a.first(2, &hand.key.public);
         assert_eq!(hand.came(2, &first, 0), closed(2, true));

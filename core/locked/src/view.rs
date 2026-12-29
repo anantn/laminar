@@ -68,11 +68,15 @@ struct Up {
     since: u64,
     next_click: u64,
 }
+#[derive(Clone, Copy)]
+enum Access {
+    Mac,
+    Windows,
+    Prompt { sign: bool },
+}
 pub struct View {
     step: Step,
-    login: bool,
-    windows: bool,
-    prompt: bool,
+    access: Access,
     up: Option<Up>,
     /// The highest number a picture had, of any screen.
     last: Option<Picture>,
@@ -82,28 +86,19 @@ pub struct View {
     heard: u64,
 }
 impl View {
-    /// And the first record.
-    pub fn new(key: &Key, pc: &Public, now: u64) -> Result<(View, Vec<u8>)> {
+    fn new(key: &Key, pc: &Public, now: u64, access: Access) -> Result<(View, Vec<u8>)> {
         let (dial, first) = Dial::new(key, pc)?;
         let step = Step::Dialing(dial, now + ANSWER);
-        Ok((View { step, login: false, windows: false, prompt: false, up: None, last: None, said: now, asked: now, heard: now }, first.to_vec()))
+        Ok((View { step, access, up: None, last: None, said: now, asked: now, heard: now }, first.to_vec()))
     }
-    /// Only for a Mac pinned through ordinary pairing. A code always uses new().
     pub fn login(key: &Key, mac: &Public, now: u64) -> Result<(View, Vec<u8>)> {
-        let (mut view, first) = Self::new(key, mac, now)?;
-        view.login = true;
-        Ok((view, first))
+        Self::new(key, mac, now, Access::Mac)
     }
     pub fn paired(key: &Key, pc: &Public, now: u64) -> Result<(View, Vec<u8>)> {
-        let (mut view, first) = Self::login(key, pc, now)?;
-        view.windows = true;
-        Ok((view, first))
+        Self::new(key, pc, now, Access::Windows)
     }
     pub fn prompt(key: &Key, pc: &Public, now: u64, sign: bool) -> Result<(View, Vec<u8>)> {
-        let (mut view, first) = Self::new(key, pc, now)?;
-        view.prompt = true;
-        view.login = !sign;
-        Ok((view, first))
+        Self::new(key, pc, now, Access::Prompt { sign })
     }
     fn say(&mut self, ask: Ask, now: u64) -> Result<Vec<u8>> {
         let (Step::Asking(line) | Step::Asked(line, _) | Step::Seated(line)) = &mut self.step else { return Err(Bad) };
@@ -123,9 +118,10 @@ impl View {
         let mut line = match std::mem::replace(&mut self.step, Step::Over) {
             Step::Dialing(dial, _) => {
                 let (line, mark) = dial.finish(record)?;
-                if self.login {
+                if !matches!(self.access, Access::Prompt { sign: true }) {
                     self.step = Step::Asked(line, now + ANSWER);
-                    return Ok((Some(self.say(if self.windows { Ask::Paired } else { Ask::Here }, now)?), None));
+                    let ask = if matches!(self.access, Access::Windows) { Ask::Paired } else { Ask::Here };
+                    return Ok((Some(self.say(ask, now)?), None));
                 }
                 self.step = Step::Asking(line);
                 let here = self.say(Ask::Here, now)?;
@@ -155,11 +151,11 @@ impl View {
             Tell::Ready | Tell::Busy => return Err(Bad),
             Tell::Still => return Ok((None, None)),
             Tell::Begin { screen, kind, width, height } => {
-                if self.prompt {
-                    sure(kind == Kind::Prompt)?;
-                } else {
-                    sure(!self.login || kind == Kind::SignIn || self.windows && kind == Kind::Lock)?;
-                }
+                sure(match self.access {
+                    Access::Prompt { .. } => kind == Kind::Prompt,
+                    Access::Mac => kind == Kind::SignIn,
+                    Access::Windows => matches!(kind, Kind::Lock | Kind::SignIn),
+                })?;
                 let size = (width, height);
                 self.up = Some(Up { screen, kind, size, coming: None, whole: None, shown: None, since: 0, next_click: 0 });
                 Show::Begin { kind, width, height }
@@ -277,7 +273,7 @@ impl View {
 pub(crate) mod tests {
     use super::*;
     use crate::{
-        hand::{Device, Do, Hand},
+        hand::{Do, Hand, PairedDevice, tests::Viewer},
         jpeg::tests::jpeg,
         line,
         person::tests::Chip,
@@ -294,10 +290,20 @@ pub(crate) mod tests {
     }
     impl Pair {
         fn new() -> Pair {
-            let (mine, pc, chip) = (Key::new(), Key::new(), Chip::new(3));
-            let (view, first) = View::new(&mine, &pc.public, 1000).unwrap();
-            let device = Device { id: 1, key: mine.public, person: chip.person() };
-            let mut p = Pair { view, hand: Hand::new(pc, vec![device]), chip, shows: vec![], now: 1000 };
+            Self::for_screen(Kind::Prompt)
+        }
+        fn for_screen(kind: Kind) -> Pair {
+            let v = Viewer::new(3);
+            let key = Key::new();
+            let pc = key.public;
+            let mut hand = crate::hand::tests::with_key(key, &[&v]);
+            let (view, first) = if kind == Kind::Prompt {
+                View::prompt(&v.key, &pc, 1000, true)
+            } else {
+                hand.windows(&Default::default(), None, vec![PairedDevice { key: v.key.public }]);
+                View::paired(&v.key, &pc, 1000)
+            }.unwrap();
+            let mut p = Pair { view, hand, chip: v.chip, shows: vec![], now: 1000 };
             p.hand.opened(1, p.now);
             p.pass(first);
             p
@@ -347,6 +353,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn each_paired_request_accepts_only_its_own_screens() {
+        let (mine, pc) = (Key::new(), Key::new());
+        for (access, request, sign, allowed) in [
+            (Access::Mac, Ask::Here, false, vec![Kind::SignIn]),
+            (Access::Windows, Ask::Paired, false, vec![Kind::Lock, Kind::SignIn]),
+            (Access::Prompt { sign: false }, Ask::Here, false, vec![Kind::Prompt]),
+            (Access::Prompt { sign: true }, Ask::Here, true, vec![Kind::Prompt]),
+        ] {
+            for kind in [Kind::Lock, Kind::SignIn, Kind::Prompt] {
+                let (mut view, first) = View::new(&mine, &pc.public, 0, access).unwrap();
+                let (_, answer, mut line, mark) = line::answer(&first, &pc, &[mine.public]).unwrap();
+                let (record, ask) = view.hear(&answer, 0).unwrap();
+                assert_eq!(Ask::read(&line.open(&record.unwrap()).unwrap()).unwrap(), request);
+                if sign {
+                    let said = person::connecting(&mark);
+                    assert_eq!(ask, Some(Show::Agree(said.clone())));
+                    let signed = Chip::new(1).sign(&said);
+                    let record = view.agreed(signed.clone(), 1).unwrap();
+                    assert_eq!(Ask::read(&line.open(&record).unwrap()), Ok(Ask::Agreed(signed)));
+                } else {
+                    assert_eq!(ask, None);
+                }
+                let mut pair = (view, line);
+                assert_eq!(tell(&mut pair, Tell::Ready), Ok(Some(Show::Ready)));
+                let begin = Tell::Begin { screen: 1, kind, width: 640, height: 400 };
+                assert_eq!(tell(&mut pair, begin).is_ok(), allowed.contains(&kind));
+            }
+        }
+    }
+
+    #[test]
     fn a_prompt_is_answered_after_half_a_second() {
         let mut p = Pair::new();
         p.agree();
@@ -376,8 +413,8 @@ pub(crate) mod tests {
     }
 
     fn ready_page(kind: Kind) -> Pair {
-        let mut p = Pair::new();
-        p.agree();
+        let mut p = Pair::for_screen(kind);
+        if kind == Kind::Prompt { p.agree(); }
         p.look(Some((kind, 7)));
         let picture = p.paint();
         let record = p.view.shown(picture, p.now).unwrap().unwrap();
@@ -466,8 +503,7 @@ pub(crate) mod tests {
         assert!(p.view.hear(&[1; 40], p.now).is_err());
         assert!(p.view.hear(&[], p.now).is_err() && p.view.act(Act::Answer(true), p.now).unwrap().is_none());
         // The PC goes away without a word, and nothing is answered any more.
-        let mut p = Pair::new();
-        p.agree();
+        let mut p = Pair::for_screen(Kind::SignIn);
         p.look(Some((Kind::SignIn, 7)));
         let picture = p.paint();
         p.view.shown(picture, p.now).unwrap();
@@ -481,7 +517,7 @@ pub(crate) mod tests {
     /// With the PC's end of the line, to say anything at all.
     pub fn seated() -> (View, Line) {
         let (mine, pc, chip) = (Key::new(), Key::new(), Chip::new(3));
-        let (mut view, first) = View::new(&mine, &pc.public, 0).unwrap();
+        let (mut view, first) = View::prompt(&mine, &pc.public, 0, true).unwrap();
         let (_, answer, mut line, _) = line::answer(&first, &pc, &[mine.public]).unwrap();
         let Ok((_, Some(Show::Agree(said)))) = view.hear(&answer, 0) else { panic!() };
         view.agreed(chip.sign(&said), 0).unwrap();
@@ -559,9 +595,9 @@ pub(crate) mod tests {
     #[test]
     fn a_silent_pc_is_not_waited_for() {
         let (mine, pc, chip) = (Key::new(), Key::new(), Chip::new(3));
-        let (mut view, _) = View::new(&mine, &pc.public, 50).unwrap();
+        let (mut view, _) = View::prompt(&mine, &pc.public, 50, true).unwrap();
         assert!(view.tick(49 + ANSWER).is_ok() && view.tick(50 + ANSWER).is_err());
-        let (mut view, first) = View::new(&mine, &pc.public, 50).unwrap();
+        let (mut view, first) = View::prompt(&mine, &pc.public, 50, true).unwrap();
         let (_, answer, ..) = line::answer(&first, &pc, &[mine.public]).unwrap();
         let Ok((_, Some(Show::Agree(said)))) = view.hear(&answer, 60) else { panic!() };
         // The person may take longer.

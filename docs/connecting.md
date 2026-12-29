@@ -8,7 +8,7 @@ Viewers on Mac, iPhone, iPad, Apple TV, and Android search the network for hosts
 
 On a Mac or Windows host, the address is shown on the page where you turned on sharing. On a Linux host, `ip -4 -brief address` lists it. The port is 8789 and doesn't need to be typed.
 
-On a Mac or Windows host, "Share on" must be set to "Tailscale and local networks," which is the default. Windows treats a new network as Public, and Laminar doesn't share on public networks on its own. Mark your home network as Private in Windows settings, or turn on "Public networks too" under "This PC."
+On a Mac or Windows host, "Share on" must be set to "Tailscale and local networks," which is the default. Windows treats a new network as Public, and Laminar doesn't share on public networks on its own. Mark your home network as Private in Windows settings, or open *This PC*, choose *More* beside *Address* and turn on *Share on public networks*.
 
 A Linux host with a firewall needs TCP port 8789 open to your network. For example, run this command with your own network's address:
 
@@ -32,7 +32,7 @@ After a restart, or after someone signed out, a Mac shows its login window, and 
 
 If FileVault is on, someone first has to type the password at the Mac after a restart. Until then the disk is locked, and Laminar can't run.
 
-Before deleting Laminar, turn off *Sign in remotely* in every account that uses it and remove any devices still listed under *Allowed with a code*. Deleting the app alone leaves the login helper and its list of devices on the Mac.
+Before deleting Laminar, turn off *Sign in remotely* in every account that uses it. Check that the switch stays off. Deleting the app alone leaves the login helper and its list of devices on the Mac.
 
 ## In a browser
 
@@ -40,7 +40,7 @@ A host can serve a web page that acts as a viewer. The host and the viewer both 
 
 With a Windows host, the viewer needs hardware that decodes HEVC or AV1. If the browser can't use any, as with Chrome on some Linux computers, the page says that it can't show the picture.
 
-**Mac and Windows hosts:** choose *This Mac* or *This PC* in Laminar and turn on *Use this Mac from a browser* or *Use this PC from a browser*. Then open the address shown below it on the viewer.
+**Mac and Windows hosts:** choose *This Mac* or *This PC* in Laminar and turn on *Use from a browser*. Open the *Web address* on the viewer.
 
 **Linux hosts:** allow Laminar to use Tailscale once, then stop normal sharing and start it with the page:
 

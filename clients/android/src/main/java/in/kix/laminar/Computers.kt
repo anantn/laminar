@@ -399,6 +399,7 @@ private fun Computer(
         if (mac && LocalConfiguration.current.keyboard == Configuration.KEYBOARD_QWERTY)
             Switch(T("Ctrl as Command"), null, !c.optBoolean("control")) { set("control", !it) }
         Row({ naming = c.optString("nickname") }, T("Name")) { Value(name) }
+        LockedRow(address, name, c.optBoolean("windows")) { Value(it) }
         Row(sessions, T("Sessions")) {
             val last by produceState("") {
                 val all = pasts(address)
@@ -406,9 +407,8 @@ private fun Computer(
             }
             Value(last)
         }
-        if (mac || c.optBoolean("windows")) LockedRow(address, name, routes, mac) { Value(it) }
-        Row({ asking = true }, F("Remove {name}…", name), color = coral) {}
     }
+    Row({ asking = true }, F("Remove {name}…", name), color = coral) {}
     naming?.let { typed ->
         val save = { set("nickname", typed.trim()); naming = null }
         AlertDialog(

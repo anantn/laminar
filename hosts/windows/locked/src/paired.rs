@@ -1,6 +1,6 @@
 //! Only administrators create the directories. Treat every file in one as hostile.
 use crate::{
-    join::Done,
+    Done,
     win::{self, Person},
 };
 use laminar_locked::{allow::login, hand::PairedDevice};

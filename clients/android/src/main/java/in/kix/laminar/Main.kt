@@ -235,9 +235,9 @@ class Main : ComponentActivity() {
         val seek = state.optLong("seek")
         if (open && seek != 0L) LaunchedEffect(target, seek) {
             val route = login(this@Main, target.address, state.optBoolean("mac"))
-            if (route != Login.Paired && route != Login.Code) return@LaunchedEffect
+            if (route != Login.Paired) return@LaunchedEffect
             snapshotFlow { state.optInt("turn") }.first {
-                loginAnswers(this@Main, target.address, route, target.routes)
+                loginAnswers(target.routes)
             }
             ask("op" to "login-seen", "dir" to filesDir.path, "address" to target.address, "seek" to seek)
         }
@@ -377,7 +377,7 @@ class Main : ComponentActivity() {
                 val route = login(this@Main, target.address, mac, state.optString("why") == "asking")
                 changed = route == Login.Changed
                 if (changed || route == Login.Off) return@LaunchedEffect
-                away = loginAnswers(this@Main, target.address, route, target.routes)
+                away = loginAnswers(target.routes)
                 delay(4000)
             }
         }

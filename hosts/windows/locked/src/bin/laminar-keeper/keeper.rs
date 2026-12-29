@@ -1,11 +1,11 @@
 //! The keeper: starts the door and the hand, and starts them anew whenever who
-//! uses the PC changes, the list changes, or one of them ends. It reads nothing
+//! uses the PC changes, prompt approvals change, or one of them ends. It reads nothing
 //! that comes from outside.
 use laminar_keeper::{
-    KEY, LIST, PORT, SERVICE,
+    KEY, PORT, SERVICE,
     win::{Handle, home, note},
 };
-use laminar_locked::{allow::login, line::Key};
+use laminar_locked::{allow::{PROMPTS, login}, line::Key};
 use std::{net::TcpListener, os::windows::{io::AsRawSocket, fs::OpenOptionsExt}, io::Write};
 use std::{
     ffi::c_void,
@@ -136,7 +136,7 @@ fn keep() {
     let mut pause = Duration::ZERO;
     let mut failed = 0;
     while !STOP.load(Ordering::SeqCst) {
-        let list = fs::read(home.join(LIST)).unwrap_or_default();
+        let list = fs::read(home.join(PROMPTS)).unwrap_or_default();
         let pair = match Pair::start(&home, &listener) {
             Ok(pair) => {
                 failed = 0;
@@ -155,7 +155,7 @@ fn keep() {
         let began = Instant::now();
         let mut waits = vec![changed(), files];
         waits.extend(pair.iter().flat_map(|p| [p.door.0, p.hand.0]));
-        // A list that is there but didn't start anything is tried again.
+        // A failed start is tried again.
         let most = match failed {
             _ if pair.is_some() => u32::MAX,
             ..QUICK => 1000,
@@ -172,7 +172,7 @@ fn keep() {
                 }
                 // Something else in the folder, or it is still being written.
                 std::thread::sleep(Duration::from_millis(100));
-                if fs::read(home.join(LIST)).unwrap_or_default() == list {
+                if fs::read(home.join(PROMPTS)).unwrap_or_default() == list {
                     continue;
                 }
             }
@@ -185,7 +185,7 @@ fn keep() {
             break;
         }
         drop(pair);
-        // Stopping, or a new list, doesn't wait for the end of this.
+        // Stopping, or new approvals, doesn't wait for the end of this.
         // Safety: both are open.
         unsafe { WaitForMultipleObjects(&[changed(), files], false, pause.as_millis() as u32) };
     }

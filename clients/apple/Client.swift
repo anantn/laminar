@@ -715,7 +715,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         if selected?.id == computer.id { loginWarning = computer.loginChanged }
         return
       }
-      if await LockedAccess.answers(computer, route: route, hosts: computer.bares(answered)) {
+      if await LockedAccess.answers(hosts: computer.bares(answered)) {
         if !Task.isCancelled, selected?.id == computer.id, selected?.pinID == computer.pinID, !active || lost { signedOut = true }
         return
       }
@@ -1256,10 +1256,10 @@ final class Link: ObservableObject, @unchecked Sendable {
   @MainActor private func seekLogin() {
     guard active, !afterMacSignIn, !seeking, let computer = selected, computer.mac == true, let since = reconnecting else { return }
     let route = LockedAccess.route(computer)
-    guard route == .paired || route == .code else { return }
+    guard route == .paired else { return }
     seeking = true
     Task {
-      let up = await LockedAccess.answers(computer, route: route, hosts: computer.bares(answered))
+      let up = await LockedAccess.answers(hosts: computer.bares(answered))
       seeking = false
       if up && reconnecting == since && selected?.id == computer.id && selected?.pinID == computer.pinID { loginSeen = since }
     }
@@ -3326,7 +3326,7 @@ struct ViewerContent: View {
           if CommandLine.arguments.contains("--ui-half-open") { link.posture(true) }
           if let words = argument("--ui-dictate") { words.isEmpty ? link.dictation.previewLoading() : link.dictation.preview(words) }
           if CommandLine.arguments.contains("--ui-mic") { link.audio.mic = true }
-          // --ui-locked asks|asks-there|locked|says|prompt|waiting|again|signin|setup, with --ui-locked-picture FILE.
+          // --ui-locked asks|asks-there|locked|says|prompt|waiting|again|signin, with --ui-locked-picture FILE.
           if let what = argument("--ui-locked") {
             var pc = Computer(id: "locked-test", address: "Office PC", name: "Office PC")
             pc.windows = true

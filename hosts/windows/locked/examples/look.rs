@@ -1,9 +1,13 @@
 //! A viewer for tests of the service, without a security chip: its second key is
 //! an ordinary one in a file. So it is for test machines only.
+//! FILE holds a paired viewer key (64 bytes), its test signing key (32)
+//! and the public key of the paired PC (32).
 //!
+//!     look make FILE PC_KEY   make a test device for pc.json's key and print its public keys
 //!     look page HOST FILE FOLDER [MS ACTION ...]   exercise the viewer core on one VM prompt
-//!     look join HOST FILE          shows a code, then keeps keys and PC in FILE
-//!     look HOST FILE FOLDER [ASK...]   writes each whole picture to FOLDER, says what comes
+//!     look paired HOST FILE FOLDER [ASK...]   sign in with the pairing alone
+//!     look mac HOST FILE FOLDER [ASK...]      the same at a Mac's login window
+//!     look HOST FILE FOLDER [ASK...]   sign for prompts, write each picture to FOLDER
 //!
 //! Page actions: click X Y, twice X Y, turn X Y, type (four dummy letters), gone.
 //! queued-twice simulates a second click queued before pending socket events.
@@ -14,12 +18,12 @@
 //! the screen before), hold (says nothing more, but stays).
 //! With NOT=1 in the environment no picture is kept, except one with a bright
 //! magenta spot: a test paints the ordinary desktop so, and none may come.
-use laminar_keeper::{JOIN, PORT};
+use laminar_keeper::PORT;
 use laminar_locked::{
-    allow::Asking,
+    allow::login,
     hand::ALIVE,
     line::{Dial, Key, Line, MOST, frame, unframe},
-    person::{Kind, Person, connecting},
+    person::connecting,
     say::{self, Ask, Picture, Screen, Spot, Tell, Text},
 };
 use p256::{
@@ -78,25 +82,17 @@ fn sign(chip: &SigningKey, said: &[u8]) -> Vec<u8> {
     signature.to_der().as_bytes().to_vec()
 }
 
-fn join(host: &str, file: &str) -> Done {
-    let (key, second) = (Key::new(), Key::new());
-    // Any 32 random bytes will do for the other curve, nearly always.
-    let mut kept = [&key.save()[..], &second.save()[32..]].concat();
-    let chip = chip(&kept);
-    let person = Person { kind: Kind::P256, public: chip.verifying_key().to_public_key_der()?.as_bytes().to_vec() };
-    let code = std::env::var("CODE").unwrap_or_else(|_| laminar_code::code());
-    let (asking, first) = Asking::new(&code, "Test viewer").map_err(|_| "a code of 4 digits")?;
-    let mut wire = Wire::to(host, JOIN)?;
-    wire.send(&first)?;
-    println!("code {code}");
-    let typed = asking.typed(&wire.must()?).map_err(|_| "not an answer")?;
-    let agreed = sign(&chip, &typed.to_sign());
-    let (waiting, sealed) = typed.keys(&key, person, agreed).map_err(|_| "keys")?;
-    wire.send(&sealed)?;
-    let pc = waiting.done(&wire.must()?).map_err(|_| "the PC knows another code")?;
-    println!("let in by {} on port {}", pc.name, pc.port);
-    kept.extend(pc.key);
-    fs::write(file, kept)?;
+fn make(file: &str, pc: &str) -> Done {
+    let pc = login::decode(pc).map_err(|_| "bad PC key")?;
+    let key = Key::new();
+    let signing = loop {
+        if let Ok(k) = SigningKey::from_slice(&Key::new().save()[32..]) {
+            break k;
+        }
+    };
+    let public = signing.verifying_key().to_public_key_der()?;
+    fs::write(file, [&key.save()[..], &signing.to_bytes()[..], &pc].concat())?;
+    println!(r#"{{"key":"{}","public":{:?}}}"#, login::encode(&key.public), public.as_bytes());
     Ok(())
 }
 
@@ -171,7 +167,7 @@ fn magenta(jpeg: &[u8]) -> Done<bool> {
     let mut decoder = jpeg_decoder::Decoder::new(jpeg);
     Ok(decoder.decode()?.chunks_exact(3).any(|p| p[0] > 230 && p[1] < 25 && p[2] > 230))
 }
-fn look(host: &str, file: &str, folder: &Path, asks: &[&str]) -> Done {
+fn look(host: &str, file: &str, folder: &Path, asks: &[&str], mode: &str) -> Done {
     fs::create_dir_all(folder)?;
     let kept = fs::read(file)?;
     let (key, pc) = (Key::load(&kept[..64]).map_err(|_| "keys")?, kept[96..128].try_into()?);
@@ -181,8 +177,10 @@ fn look(host: &str, file: &str, folder: &Path, asks: &[&str]) -> Done {
     wire.send(&first)?;
     let (line, mark) = dial.finish(&wire.must()?).map_err(|_| "not that PC")?;
     let mut l = Look { wire, line, folder, start, said: start, screen: None, before: 0, drawn: 0, part: 0, not: std::env::var_os("NOT").is_some() };
-    l.say(Ask::Here)?;
-    l.say(Ask::Agreed(sign(&chip(&kept), &connecting(&mark))))?;
+    l.say(if mode == "paired" { Ask::Paired } else { Ask::Here })?;
+    if mode == "prompt" {
+        l.say(Ask::Agreed(sign(&chip(&kept), &connecting(&mark))))?;
+    }
     let mut asks = asks.iter();
     while let Some(ask) = asks.next() {
         let mut more = || asks.next().copied().ok_or("that needs another word");
@@ -231,7 +229,7 @@ fn page(host: &str, file: &str, folder: &Path, args: &[&str]) -> Done {
     let kept = fs::read(file)?;
     let key = Key::load(&kept[..64]).map_err(|_| "keys")?;
     let mut wire = Wire::to(host, PORT)?;
-    let (mut view, first) = View::new(&key, &kept[96..128].try_into()?, 0).map_err(|_| "view")?;
+    let (mut view, first) = View::prompt(&key, &kept[96..128].try_into()?, 0, true).map_err(|_| "view")?;
     let start = Instant::now();
     let ms = || start.elapsed().as_millis() as u64;
     wire.send(&first)?;
@@ -321,9 +319,10 @@ fn page(host: &str, file: &str, folder: &Path, args: &[&str]) -> Done {
 fn main() -> Done {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match &args.iter().map(|s| &**s).collect::<Vec<_>>()[..] {
+        ["make", file, pc] => make(file, pc),
         ["page", host, file, folder, args @ ..] => page(host, file, Path::new(folder), args),
-        ["join", host, file] => join(host, file),
-        [host, file, folder, asks @ ..] => look(host, file, Path::new(folder), asks),
-        _ => Err("look join HOST FILE | look HOST FILE FOLDER [ASK...]".into()),
+        [mode @ ("paired" | "mac"), host, file, folder, asks @ ..] => look(host, file, Path::new(folder), asks, mode),
+        [host, file, folder, asks @ ..] => look(host, file, Path::new(folder), asks, "prompt"),
+        _ => Err("look make FILE PC_KEY | look [paired|mac|page] HOST FILE FOLDER [ASK...]".into()),
     }
 }

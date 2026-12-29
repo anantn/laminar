@@ -5,11 +5,10 @@ use crate::{
     screen::{self, Asker, Cards, Screen},
 };
 use laminar_keeper::{
-    KEY, LIST, pipes, win,
+    KEY, grants, pipes, win,
     win::{Handle, Person, home, note, person},
 };
 use laminar_locked::{
-    allow::List,
     door::Pass,
     hand::{Do, Hand},
     line::Key,
@@ -58,9 +57,12 @@ pub fn run(keeper: &str, from: &str, to: &str) -> i32 {
             }
         }
     };
-    let read = |name| fs::read(home().join(name)).map_err(|_| laminar_locked::Bad);
-    let (Ok(key), Ok(list)) = (read(KEY).and_then(|k| Key::load(&k)), read(LIST).and_then(|l| List::read(&l))) else {
-        note("The key or the list of devices can't be read");
+    let Some(key) = fs::read(home().join(KEY)).ok().and_then(|k| Key::load(&k).ok()) else {
+        note("The key can't be read");
+        return 5;
+    };
+    let Ok(list) = grants(&home()) else {
+        note("Can't read prompt approvals");
         return 5;
     };
     let person = person(session);
@@ -72,7 +74,7 @@ pub fn run(keeper: &str, from: &str, to: &str) -> i32 {
             return 6;
         }
     };
-    let mut hand = Hand::new(key, vec![]);
+    let mut hand = Hand::new(key);
     hand.windows(&list, sid.as_deref(), laminar_keeper::paired::devices(&person).unwrap_or_default());
     let names = list.entries().map(|(id, name)| (id, name.to_owned())).collect();
 
@@ -163,17 +165,16 @@ impl Arm {
     fn safe(&self) -> bool {
         if let Some(grant) = self.hand.prompt() {
             self.same();
-            // The keeper also watches allowed.json, but its notification can be late.
+            // The keeper also watches prompts.json, but its notification can be late.
             let folder = home();
-            if !fs::read(folder.join(LIST)).ok().and_then(|b| List::read(&b).ok())
-                .is_some_and(|list| list.prompts().contains(grant))
+            if !grants(&folder).is_ok_and(|list| list.prompts().contains(grant))
                 || !laminar_keeper::paired::snapshot(&folder, &grant.owner)
                     .is_ok_and(|list| list.iter().any(|p| p.key == grant.key)) {
                 self.over();
             }
             return self.same_prompt();
         }
-        if !self.hand.paired() { return true; }
+        if !self.hand.paired() { return false; }
         self.same();
         screen::login(self.session, self.person != Person::Nobody, self.which)
     }

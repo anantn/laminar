@@ -1,6 +1,4 @@
-//! For an administrator: sets the service up, lets a device in, takes one off
-//! the list. It needs a permission prompt, and everything it writes can only be
-//! written by administrators.
+//! Administrator commands for remote sign-in and permission prompts.
 #[cfg(not(windows))]
 fn main() {
     eprintln!("This is for Windows");
@@ -10,20 +8,15 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match &args.iter().map(|s| &**s).collect::<Vec<_>>()[..] {
         ["setup"] => setup::setup(),
-        [] | ["add"] => setup::add(),
-        ["let"] => setup::let_in(),
-        ["ask"] => setup::ask(),
-        ["list"] => setup::list(),
         [op @ ("on" | "off"), sid] if sid.starts_with("S-1-") => setup::switch(op, sid, ""),
         ["prompts", sid, key] => setup::switch("prompts", sid, key),
-        ["off", id] => setup::off(id),
         ["clear"] => setup::clear(),
         ["remove"] => setup::remove(),
         ["version"] => {
             println!("{}", laminar_keeper::VERSION);
             Ok(())
         }
-        _ => Err("laminar-allow setup | add | let | list | on SID | off SID | prompts SID KEY | off NUMBER | clear | remove | version".into()),
+        _ => Err("laminar-allow setup | on SID | off SID | prompts SID KEY | clear | remove | version".into()),
     };
     if let Err(e) = done {
         eprintln!("{e}");
@@ -32,25 +25,18 @@ fn main() {
 }
 
 #[cfg(windows)]
-mod window;
-
-#[cfg(windows)]
 mod setup {
     use laminar_keeper::{
-        JOIN, KEY, LIST, PORT, SERVICE, VERSION,
-        join::{self, Done, Now},
-        win::{Handle, Rights, home, owner, system32},
+        Done, KEY, OLD_LIST, PORT, SERVICE, VERSION, grants, paired,
+        win::{Handle, Rights, home, note, owner, system32},
     };
-    use laminar_locked::{allow::{List, login::{self, Change}}, line::Key};
-    use laminar_keeper::{paired, win::note};
-    use crate::window::{self, Did, Page, Window};
+    use laminar_locked::{allow::{Grants, PROMPTS, login::{self, Change}}, line::Key};
     use std::{
         fs,
-        io::{BufRead, BufReader, Write},
+        io::{self, Write},
         os::windows::{fs::OpenOptionsExt, io::{AsRawHandle, FromRawHandle}, process::CommandExt},
         path::{Path, PathBuf},
-        process::{Command, Stdio},
-        sync::mpsc::{Receiver, RecvTimeoutError, channel},
+        process::Command,
         time::Duration,
     };
     use windows::{
@@ -58,8 +44,9 @@ mod setup {
             Foundation::{ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, WAIT_OBJECT_0},
             Security::{DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetKernelObjectSecurity},
             Storage::FileSystem::{
-                CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
-                FILE_SHARE_MODE, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, WRITE_DAC,
+                BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
+                FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_SHARE_MODE, GetFileInformationByHandle,
+                MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, WRITE_DAC,
             },
             System::{
                 Com::CoTaskMemFree,
@@ -69,12 +56,11 @@ mod setup {
                     SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS, SERVICE_STATUS, SERVICE_STATUS_PROCESS,
                     SERVICE_STOP,
                 },
-                SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW},
                 Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
             },
             UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
         },
-        core::{HSTRING, PWSTR},
+        core::HSTRING,
     };
 
     const LOCK: &str = "allowed.lock";
@@ -140,97 +126,6 @@ mod setup {
             Ok(true)
         }
     }
-    /// For the app, in a window of its own: a device is let in, and before that
-    /// the service comes, or is made as new as this program.
-    pub fn let_in() -> Done {
-        Ok(window::open(Page { head: "Getting ready…".into(), ..Page::default() }, |window, did| {
-            if let Err(e) = through(window, &did) {
-                window.show(Page { head: "Laminar couldn’t allow this device".into(), note: e.to_string(), yes: "Close", ..Page::default() });
-                let _ = did.recv();
-            }
-        })?)
-    }
-    /// Ends when a device is in, or somebody has had enough.
-    fn through(window: Window, did: &Receiver<Did>) -> Done {
-        let to = programs()?;
-        if version(&to) < VERSION {
-            place()?;
-        } else if !runs() {
-            // As new as this one or newer, so it stays.
-            Command::new(to.join(PROGRAMS[2])).arg("setup").output()?;
-        }
-        let before = ids();
-        // The firewall knows that one, and the key and the list are beside it.
-        let mut asks = Command::new(to.join(PROGRAMS[2])).arg("ask").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-        let mut words = asks.stdin.take().ok_or("no way to it")?;
-        let said = BufReader::new(asks.stdout.take().ok_or("no way from it")?);
-        let (tell, told) = channel();
-        std::thread::spawn(move || {
-            for line in said.lines().map_while(Result::ok) {
-                if tell.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let pc = name()?;
-        // Which device is asking, once its digits may be typed, and what was said to it.
-        let (mut kind, mut asked, mut answered) = (String::new(), false, false);
-        let done = 'all: loop {
-            match told.recv_timeout(Duration::from_millis(50)) {
-                Err(RecvTimeoutError::Disconnected) => break Err("Try again".into()),
-                Err(RecvTimeoutError::Timeout) => {}
-                Ok(line) => {
-                    let (what, more, from) = Page::read(&line);
-                    (asked, answered) = (what == "asks", false);
-                    if asked {
-                        kind = more.into();
-                    }
-                    if what == "in" {
-                        break Ok(());
-                    }
-                    let page = match Page::show(what, more, from, &pc) {
-                        Ok(page) => page,
-                        Err(e) => break Err(e),
-                    };
-                    // Nobody meant the page that comes now with what they did before.
-                    while let Ok(d) = did.try_recv() {
-                        if d == Did::Closed {
-                            break 'all Ok(());
-                        }
-                    }
-                    window.show(page);
-                }
-            }
-            match did.try_recv() {
-                Err(_) => {}
-                Ok(Did::Closed) => break Ok(()),
-                // One answer for each device.
-                Ok(_) if answered => {}
-                Ok(did) if asked => {
-                    answered = true;
-                    // No is only for this device: the next one may be the right one.
-                    let word = if let Did::Yes(digits) = did { digits } else { "no".into() };
-                    // It can't be told any more: then its lines end as well.
-                    let _ = writeln!(words, "{word}");
-                }
-                Ok(_) => break Ok(()),
-            }
-        };
-        let _ = asks.kill();
-        let _ = asks.wait();
-        // Also when somebody pressed Cancel at that moment: nobody gets in unseen.
-        if ids().iter().any(|id| !before.contains(id)) {
-            while did.try_recv().is_ok() {}
-            window.show(Page::show("in", &kind, "", &pc)?);
-            let _ = did.recv();
-            return Ok(());
-        }
-        done
-    }
-    /// The devices that are allowed. No number is ever used twice.
-    fn ids() -> Vec<u32> {
-        read().map_or(vec![], |list| list.devices().iter().map(|d| d.id).collect())
-    }
     /// Which service is in this folder. 0: none, or one from before they had numbers.
     fn version(folder: &Path) -> u32 {
         let told = Command::new(folder.join(PROGRAMS[2])).arg("version").output();
@@ -240,24 +135,52 @@ mod setup {
         // The words it prints for a state are the same in every language.
         Command::new(system32().join("sc.exe")).args(["query", SERVICE]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("RUNNING"))
     }
+    fn identity(file: &fs::File) -> io::Result<(u32, u32, u32)> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info)? };
+        Ok((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+    }
+    fn lock(to: &Path) -> Done<fs::File> {
+        let path = to.join(LOCK);
+        let take = || -> io::Result<fs::File> {
+            fs::create_dir_all(to)?;
+            let turn = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
+            turn.lock()?;
+            // Uninstall may have removed our lock while we waited.
+            if identity(&turn)? != identity(&fs::File::open(&path)?)? {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            Ok(turn)
+        };
+        // Windows denies access to a name while deleting it. Drop the old handle before retrying.
+        for _ in 0..60 {
+            match take() {
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                result => return Ok(result?),
+            }
+        }
+        Ok(take()?)
+    }
     pub fn setup() -> Done {
-        place()?;
-        change(|_| Ok(()))?;
-        println!("Ready. Let a device in with: laminar-allow add");
+        let to = programs()?;
+        let _turn = lock(&to)?;
+        place(&to)?;
+        update(&to, Change::Clean, || Ok(()))?;
+        println!("Ready");
         Ok(())
     }
-    /// Puts the programs it brings where only administrators can change them.
-    fn place() -> Done {
-        let to = programs()?;
-        fs::create_dir_all(&to)?;
-        let new = fs::canonicalize(home())? != fs::canonicalize(&to)?;
+    /// Called under the same lock as the account change.
+    fn place(to: &Path) -> Done {
+        let new = fs::canonicalize(home())? != fs::canonicalize(to)?;
         let brought = match BROUGHT {
             Some(all) if new => all,
             None if new => return Err("This copy can't set it up. Use the one that comes with the app".into()),
             _ => [&[][..]; 3],
         };
         // An old copy of the app would bring back faults that are repaired here.
-        if new && version(&to) > VERSION {
+        if new && version(to) > VERSION {
             return Err("This PC already has a newer version. Update Laminar first".into());
         }
         let as_new = |name: &str| to.join(format!("{name}.new"));
@@ -272,7 +195,7 @@ mod setup {
         for (name, bytes) in PROGRAMS.into_iter().zip(brought).filter(|_| new) {
             fs::write(as_new(name), bytes)?;
         }
-        let there = stop()?;
+        let there = stop_and_clear(to)?;
         let mut moved = vec![];
         let done = (|| -> Done {
             for name in PROGRAMS.into_iter().filter(|_| new) {
@@ -282,7 +205,7 @@ mod setup {
                 }
                 fs::rename(as_new(name), to.join(name))?;
             }
-            begin(&to, there)
+            begin(to, there)
         })();
         if done.is_err() && there && new {
             // The version before goes on.
@@ -304,12 +227,8 @@ mod setup {
             secret(&to.join(KEY), &*Key::new().save())?;
         }
         Key::load(&fs::read(to.join(KEY))?).map_err(|_| "The key in the folder can't be used")?;
-        {
-            let turn = fs::File::create(to.join(LOCK))?;
-            turn.lock()?;
-            let list = if to.join(LIST).try_exists()? { read()? } else { List::default() };
-            // Publish the new reader's format even on an upgrade with no grants.
-            save(to, &list)?;
+        if !to.join(PROMPTS).try_exists()? {
+            save(to, &Grants::default())?;
         }
         if !there {
             let program = to.join(PROGRAMS[0]);
@@ -320,17 +239,17 @@ mod setup {
         windows("reg.exe", &format!(r#"add "{NOTES}" /v TypesSupported /t REG_DWORD /d 7 /f"#))?;
         windows("sc.exe", &format!("failureflag {SERVICE} 1"))?;
         windows("sc.exe", &format!("failure {SERVICE} reset= 86400 actions= restart/5000/restart/60000/restart/60000"))?;
-        let _ = windows("netsh.exe", &format!(r#"advfirewall firewall delete rule name="{}""#, PROGRAMS[1]));
-        for (name, port) in [(PROGRAMS[0], PORT), (PROGRAMS[2], JOIN)] {
+        for name in PROGRAMS {
             let _ = windows("netsh.exe", &format!(r#"advfirewall firewall delete rule name="{name}""#));
-            windows(
-                "netsh.exe",
-                &format!(
-                    r#"advfirewall firewall add rule name="{name}" dir=in action=allow protocol=TCP localport={port} program="{}" remoteip=LocalSubnet,100.64.0.0/10"#,
-                    to.join(name).display()
-                ),
-            )?;
         }
+        let name = PROGRAMS[0];
+        windows(
+            "netsh.exe",
+            &format!(
+                r#"advfirewall firewall add rule name="{name}" dir=in action=allow protocol=TCP localport={PORT} program="{}" remoteip=LocalSubnet,100.64.0.0/10"#,
+                to.join(name).display()
+            ),
+        )?;
         windows("net.exe", &format!("start {SERVICE}"))
     }
     fn directory(path: &Path, acl: &str) -> Done {
@@ -362,12 +281,38 @@ mod setup {
         fs::read_dir(account).map_or_else(|e| !matches!(e.kind(), NotFound | PermissionDenied), |_| true)
     }
     fn any_open(root: &Path) -> Done<bool> {
-        Ok(root.try_exists()? && fs::read_dir(root)?.filter_map(Result::ok).any(|d| open(&d.path())))
+        if root.try_exists()? {
+            for entry in fs::read_dir(root)? {
+                if open(&entry?.path()) { return Ok(true); }
+            }
+        }
+        Ok(false)
     }
-    /// A file that a program holds open can stop a folder's removal, but not this.
-    fn close(account: &Path) -> Done {
-        if account.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) { return Ok(()); }
-        rights(account, "D:P(A;;0x110000;;;BA)")
+    /// A program holding a file open can prevent deletion, but not this. False if absent.
+    fn close(path: &Path) -> Done<bool> {
+        if path.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) { return Ok(false); }
+        // Delete, and write attributes: without that one Windows can't delete it at the restart.
+        rights(path, "D:P(A;;0x110100;;;BA)")?;
+        Ok(true)
+    }
+    fn clear_old(to: &Path) -> Done {
+        for name in [OLD_LIST, "allowed.new"] {
+            let path = to.join(name);
+            if close(&path)? && fs::remove_file(&path).is_err() {
+                note(&format!("Closed {name}. Windows can remove it at the next restart"));
+                let _ = later(&path);
+            }
+        }
+        Ok(())
+    }
+    /// Never bring a list back, even if program replacement rolls back.
+    fn stop_and_clear(to: &Path) -> Done<bool> {
+        let there = stop()?;
+        if let Err(e) = clear_old(to) {
+            if there { let _ = windows("net.exe", &format!("start {SERVICE}")); }
+            return Err(e);
+        }
+        Ok(there)
     }
     /// A closed account's folder. False: a program has a file in it open, and it stays closed.
     fn clean(to: &Path, account: &Path) -> bool {
@@ -399,17 +344,32 @@ mod setup {
         let to = programs()?;
         let root = to.join("Paired");
         let account = root.join(sid);
-        if op == "off" && !to.join(LIST).try_exists()? && !open(&account) { return Ok(()); }
+        if op == "off" && !to.try_exists()? { return Ok(()); }
+        let _turn = lock(&to)?;
+        check()?;
+        let installed = version(&to);
+        if installed > VERSION { return Err("Update Laminar first".into()); }
+        if op == "off" {
+            // Revoke prompts first. Even a damaged snapshot mustn't prevent
+            // closing the account, or retiring the last installation.
+            check()?;
+            let written = if installed >= VERSION || to.join(PROMPTS).exists() {
+                update(&to, change, check)
+            } else {
+                Ok(())
+            };
+            close(&account)?;
+            if !clean(&to, &account) { note("Sign in remotely is off. A program still has a file of that account open, so its closed folder stays"); }
+            if !any_open(&root)? { return uninstall(&to); }
+            clear_old(&to)?;
+            if installed < VERSION { place(&to)?; }
+            return written;
+        }
         if op == "prompts" && !open(&account) { return Err("Sign-in is off".into()); }
-        // What an earlier switch-off left is an old list. A new one starts empty.
         if op == "on" && !open(&account) && !clean(&to, &account) {
             return Err("Another program is using Laminar's files. Restart this PC and try again".into());
         }
-        let installed = version(&to);
-        if installed > VERSION { return Err("Update Laminar first".into()); }
-        if op != "off" && (installed < VERSION || !runs()) { place()?; }
-        let turn = fs::File::create(to.join(LOCK))?;
-        turn.lock()?;
+        if !runs() { place(&to)?; } else { upgrade_or_clear(&to, installed)?; }
         check()?;
         directory(&root, "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a0;;;BU)")?;
         if op == "on" {
@@ -422,49 +382,51 @@ mod setup {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-        let written = (|| -> Done<List> {
-            let before = read()?;
-            let mut list = before.clone();
-            list.update(change, |who| paired::snapshot(&to, who).ok()).map_err(|_| "Device isn't ready or paired")?;
-            check()?;
-            commit(&to, &before, &list)?;
-            Ok(list)
-        })();
-        if op != "off" { return written.map(|_| ()); }
-        // The rights to answer prompts are gone. Now the rest, also if the list couldn't be read.
-        close(&account)?;
-        if !clean(&to, &account) { note("Sign in remotely is off. A program still has a file of that account open, so its closed folder stays"); }
-        if written?.empty() && !any_open(&root)? { return uninstall(true); }
-        Ok(())
+        update(&to, change, check)
     }
 
-    pub fn remove() -> Done { uninstall(false) }
-    fn uninstall(keep: bool) -> Done {
-        let removed = (!keep).then(|| read().ok()).flatten();
+    pub fn clear() -> Done {
+        let to = programs()?;
+        if !to.try_exists()? { return Ok(()); }
+        let _turn = lock(&to)?;
+        let installed = version(&to);
+        if installed > VERSION { return Err("Update Laminar first".into()); }
+        if !any_open(&to.join("Paired"))? { return uninstall(&to); }
+        upgrade_or_clear(&to, installed)
+    }
+
+    fn upgrade_or_clear(to: &Path, installed: u32) -> Done {
+        if installed < VERSION { place(to) } else { clear_old(to) }
+    }
+
+    pub fn remove() -> Done {
+        let to = programs()?;
+        let _turn = if to.try_exists()? { Some(lock(&to)?) } else { None };
+        uninstall(&to)
+    }
+    fn uninstall(to: &Path) -> Done {
+        let removed = grants(to).ok();
         // Gone already if an earlier try broke off after this.
-        if stop()? {
+        if stop_and_clear(to)? {
             windows("sc.exe", &format!("delete {SERVICE}"))?;
         }
         for name in &PROGRAMS {
             let _ = windows("netsh.exe", &format!(r#"advfirewall firewall delete rule name="{name}""#));
         }
-        if let Some(list) = removed { log_change(&list, &List::default()); }
+        if let Some(list) = removed { log_change(&list, &Grants::default()); }
         let _ = windows("reg.exe", &format!(r#"delete "{NOTES}" /f"#));
-        let to = programs()?;
-        // First the rights, so that nothing which stays behind can count again.
-        if to.join(LIST).try_exists()? && fs::remove_file(to.join(LIST)).is_err() { save(&to, &List::default())?; }
         let paired = to.join("Paired");
         if paired.try_exists()? {
             for account in fs::read_dir(&paired)? {
                 let account = account?.path();
                 close(&account)?;
-                if !clean(&to, &account) { note("A program still has a file of an account open, so its closed folder stays"); }
+                if !clean(to, &account) { note("A program still has a file of an account open, so its closed folder stays"); }
             }
             let _ = fs::remove_dir(paired);
         }
         let programs = PROGRAMS.iter().flat_map(|name| ["", ".new", ".old"].map(|end| format!("{name}{end}")));
-        let others = [KEY, "locked.new", LIST, "allowed.new", LOCK].map(String::from);
-        for path in programs.chain(others).filter(|name| !keep || name != KEY && name != LOCK).map(|name| to.join(name)) {
+        let others = [KEY, "locked.new", PROMPTS, "prompts.new", "pc.json"].map(String::from);
+        for path in others.into_iter().chain(programs).map(|name| to.join(name)) {
             if path.exists() && fs::remove_file(&path).is_err() {
                 // In use, as this program may be itself. Windows removes it at the
                 // next restart, by its name. So it gets one that no setup until
@@ -474,12 +436,12 @@ mod setup {
                 later(&gone)?;
             }
         }
-        if keep { return Ok(()); }
+        laminar_keeper::remove_file(&to.join(LOCK))?;
         // Only if nothing of anybody else's is in it, now or at the restart.
-        if fs::remove_dir(&to).is_err() {
-            later(&to)?;
+        if to.try_exists()? && fs::remove_dir(to).is_err() {
+            later(to)?;
         }
-        println!("The service is gone, with its key and the list of devices. What is still in use goes at the next restart.");
+        println!("The service is gone, with its key and prompt approvals. What is still in use goes at the next restart.");
         Ok(())
     }
     fn later(path: &Path) -> Done {
@@ -504,12 +466,12 @@ mod setup {
         }
         Ok(fs::rename(new, path)?)
     }
-    fn save(folder: &Path, list: &List) -> Done {
-        let new = folder.join("allowed.new");
+    fn save(folder: &Path, list: &Grants) -> Done {
+        let new = folder.join("prompts.new");
         fs::write(&new, list.write())?;
-        Ok(fs::rename(new, folder.join(LIST))?)
+        Ok(fs::rename(new, folder.join(PROMPTS))?)
     }
-    fn log_change(before: &List, after: &List) {
+    fn log_change(before: &Grants, after: &Grants) {
         for (a, b, verb) in [(before, after, "Removed"), (after, before, "Allowed")] {
             for (id, name) in a.entries() {
                 if !b.entries().any(|(other, _)| other == id) {
@@ -518,126 +480,15 @@ mod setup {
             }
         }
     }
-    fn commit(folder: &Path, before: &List, list: &List) -> Done {
-        if before != list {
-            save(folder, list)?;
-            log_change(before, list);
-        }
-        Ok(())
-    }
-    fn read() -> Done<List> {
-        List::read(&fs::read(programs()?.join(LIST))?).map_err(|_| "The list can't be read".into())
-    }
-    pub fn list() -> Done {
-        for d in read()?.devices() {
-            println!("{}  {}", d.id, d.name);
-        }
-        Ok(())
-    }
-    /// Reads the service's list, whichever copy of this program it is, changes it and writes it, one window after the other.
-    fn change<T>(what: impl FnOnce(&mut List) -> Done<T>) -> Done<T> {
-        let folder = programs()?;
-        let turn = fs::File::create(folder.join(LOCK))?;
-        turn.lock()?;
-        let before = read()?;
+    fn update(folder: &Path, change: Change, check: impl FnOnce() -> Done) -> Done {
+        let before = grants(folder)?;
         let mut list = before.clone();
-        list.update(Change::Clean, |who| paired::snapshot(&folder, who).ok()).map_err(|_| "Invalid list")?;
-        let done = what(&mut list)?;
-        commit(&folder, &before, &list)?;
-        Ok(done)
-    }
-    fn retire_if_unused() -> Done {
-        let to = programs()?;
-        let turn = fs::File::create(to.join(LOCK))?;
-        turn.lock()?;
-        if read()?.empty() && !any_open(&to.join("Paired"))? {
-            uninstall(true)?;
+        list.update(change, |who| paired::snapshot(folder, who).ok()).map_err(|_| "Device isn't ready or paired")?;
+        check()?;
+        if before != list {
+            save(folder, &list)?;
+            log_change(&before, &list);
         }
         Ok(())
-    }
-    pub fn clear() -> Done {
-        let to = programs()?;
-        let turn = fs::File::create(to.join(LOCK))?;
-        turn.lock()?;
-        // Keep the original Remove all recovery for a damaged file. A read
-        // error alone must never erase anyone's switch entries.
-        match List::read(&fs::read(to.join(LIST))?) {
-            Ok(before) => {
-                let mut list = before.clone();
-                list.update(Change::Clean, |who| paired::snapshot(&to, who).ok()).map_err(|_| "Invalid list")?;
-                list.clear_codes();
-                commit(&to, &before, &list)?;
-            }
-            Err(_) => {
-                save(&to, &List::default())?;
-                note("Removed an unreadable list of devices");
-            }
-        }
-        drop(turn);
-        retire_if_unused()
-    }
-    pub fn off(id: &str) -> Done {
-        let id = id.parse()?;
-        change(|list| {
-            if !list.devices().iter().any(|d| d.id == id) {
-                return Err("There is no device with that number".into());
-            }
-            list.remove(id);
-            Ok(())
-        })?;
-        retire_if_unused()
-    }
-
-    /// At a console.
-    pub fn add() -> Done {
-        let (said, words) = channel();
-        std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                let _ = said.send(line);
-            }
-        });
-        wait(&words, |now| match now {
-            Now::Waits => println!("On the other device, choose this PC in Laminar and set up \"Use it when it's locked\".\nWaiting for it. Close this window to stop."),
-            Now::Again(why) => println!("That didn't work: {why}.\nWaiting for the next try."),
-            Now::Asks(kind, from) => {
-                print!("\n{kind} at {from} asks. Type the 4-digit code it shows: ");
-                let _ = std::io::stdout().flush();
-            }
-            Now::Agrees => {}
-            Now::In(kind) => println!("{kind} may now use this PC's locked screens."),
-        })
-    }
-    /// For the window: a line for each thing, and the digits come as a line.
-    pub fn ask() -> Done {
-        let (said, words) = channel();
-        std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                let _ = said.send(line);
-            }
-            // The window has gone, and nobody would see what we ask.
-            std::process::exit(0);
-        });
-        let done = wait(&words, |now| println!("{}", now.line("This PC")));
-        if let Err(e) = &done {
-            println!("error\t{e}");
-        }
-        done
-    }
-    /// This PC's name as it was written, and not in capitals as in COMPUTERNAME.
-    fn name() -> Done<String> {
-        let (mut text, mut n) = ([0u16; 256], 256);
-        // Safety: a buffer of ours and its size.
-        unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, Some(PWSTR(text.as_mut_ptr())), &mut n)? };
-        Ok(String::from_utf16_lossy(&text[..n as usize]))
-    }
-    fn wait(words: &Receiver<String>, tell: impl Fn(Now)) -> Done {
-        // The one whose session this is, not the administrator who allowed it.
-        // Safety: it only reads a number.
-        let person = owner(unsafe { WTSGetActiveConsoleSessionId() }).ok_or("Nobody is signed in on this PC's screen")?;
-        let key = Key::load(&fs::read(programs()?.join(KEY))?).map_err(|_| "The key can't be read")?;
-        join::wait(&key, words, tell, |joined| {
-            change(|list| join::add(list, joined, &person))?;
-            name()
-        })
     }
 }

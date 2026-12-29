@@ -9,7 +9,6 @@ mac-login = []
 win-login = []
 
 [dependencies]
-laminar-code = { path = "../code" }
 snow = { version = "0.10", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom", "std"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "alloc"] }
 rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15"] }

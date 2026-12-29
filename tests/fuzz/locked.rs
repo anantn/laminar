@@ -58,7 +58,7 @@ fn pictures() {
 fn views() {
     let picture = jpeg::tests::jpeg(640, 400);
     let part = say::Tell::Part { screen: 1, picture: 9, x: 0, y: 0, last: true, jpeg: picture.clone() };
-    let begin = say::Tell::Begin { screen: 1, kind: say::Kind::Lock, width: 640, height: 400 };
+    let begin = say::Tell::Begin { screen: 1, kind: say::Kind::Prompt, width: 640, height: 400 };
     let mut seeds: Vec<_> = say::tests::tells().iter().map(|tell| tell.write().unwrap()).collect();
     seeds.extend([part.write().unwrap(), begin.write().unwrap(), picture]);
     let mut all = view::tests::seated();
@@ -80,13 +80,13 @@ fn views() {
         }
     });
 }
-/// A stranger, and a device that is on the list but says anything at all.
+/// A stranger, and an approved paired device that says anything at all.
 #[test]
 #[ignore]
 fn connections() {
     let mut v = hand::tests::Viewer::new(1);
     let mut there = hand::tests::hand(&[&v]);
-    there.look(Some((say::Kind::Lock, 1)), (1280, 800), true, 0);
+    there.look(Some((say::Kind::Prompt, 1)), (1280, 800), true, 0);
     let mut conn = 0;
     let first = v.first(0, &line::Key::new().public);
     let seeds: Vec<_> = say::tests::asks().iter().map(|ask| ask.write().unwrap()).collect();
@@ -110,18 +110,22 @@ fn connections() {
 }
 #[test]
 #[ignore]
-fn joining() {
-    let (_, first) = allow::Asking::new("0482", "Duo").unwrap();
-    let list = allow::tests::list().write();
+fn prompt_keys() {
+    use base64ct::{Base64, Encoding};
     let chip = person::tests::Chip::new(1);
     let signature = chip.sign(b"said");
     let public = chip.person().public;
-    driver::run(&[&first, &list, &signature, &public, include_bytes!("../../core/locked/tests/rsa.der")], |p| {
-        if let Ok(request) = allow::Request::read(p) {
-            let _ = request.typed("0482");
-        }
-        if let Ok(list) = allow::List::read(p) {
-            assert_eq!(allow::List::read(&list.write()), Ok(list));
+    let seed = serde_json::json!({
+        "next": 1,
+        "prompts": [{
+            "id": 0, "name": "Phone", "owner": "A", "key": line::Key::new().public,
+            "person": person::Offer::P256(Base64::encode_string(&public))
+        }]
+    });
+    let list = allow::Grants::read(seed.to_string().as_bytes()).unwrap().write();
+    driver::run(&[&list, &signature, &public, include_bytes!("../../core/locked/tests/rsa.der")], |p| {
+        if let Ok(list) = allow::Grants::read(p) {
+            assert_eq!(allow::Grants::read(&list.write()), Ok(list));
         }
         let _ = chip.person().agreed(b"said", p);
         for kind in [person::Kind::P256, person::Kind::Rsa] {

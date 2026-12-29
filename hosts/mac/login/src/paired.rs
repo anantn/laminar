@@ -117,6 +117,41 @@ mod tests {
     use std::{cell::Cell, fs::Permissions, os::unix::{ffi::OsStrExt, fs::{PermissionsExt, symlink}}};
 
     #[test]
+    fn old_lists_are_ignored_and_removed_even_when_unreadable() -> Done {
+        use laminar_keeper::OLD_LIST;
+        let dir = std::env::current_dir()?.join(format!("test-old-{}", std::process::id()));
+        let root = dir.join("Paired");
+        fs::create_dir_all(&root)?;
+        let key = Key::new();
+        let mac = Key::new();
+        let (_, first) = View::login(&key, &mac.public, 0).unwrap();
+        let mut hand = Hand::new(mac);
+        let mut paired = Paired::default();
+        let uid = unsafe { libc::geteuid() };
+        let old = dir.join(OLD_LIST);
+        let names = dir.join("devices.json");
+        let rsa = include_bytes!("../../../../core/locked/tests/rsa.der");
+        let legacy = format!(
+            r#"{{"next":1,"devices":[{{"id":0,"name":"Phone","key":{:?},"person":{{"kind":"Rsa","public":{rsa:?}}},"owner":"501"}}]}}"#,
+            key.public,
+        );
+        for bytes in [legacy.as_bytes(), &[0xff]] {
+            assert!(login::read(bytes).is_err());
+            fs::write(&old, bytes)?;
+            fs::write(&names, bytes)?;
+            paired.scan(&root, uid, Some, |_| panic!());
+            assert!(!paired.any());
+            hand.allow_login(paired.devices());
+            hand.opened(1, 0);
+            assert_eq!(hand.came(1, &first, 0), [Do::Close { conn: 1, blame: true }]);
+            crate::files::clear_old(&dir)?;
+            assert!(!old.exists() && !names.exists());
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn one_bad_list_never_disables_another_account() {
         let path = std::env::current_dir().unwrap().join(format!("test-paired-{}", std::process::id()));
         let uid = unsafe { libc::geteuid() };
@@ -182,8 +217,8 @@ mod tests {
         let id = paired.devices[&device.public].0;
         let mac = Key::new();
         let (mut viewer, first) = View::login(&device, &mac.public, 0).unwrap();
-        let mut hand = Hand::new(mac, vec![]);
-        hand.allow_login(vec![], paired.devices());
+        let mut hand = Hand::new(mac);
+        hand.allow_login(paired.devices());
         hand.opened(7, 0);
         let out = hand.came(7, &first, 1);
         let [Do::Send(7, answer)] = &out[..] else { panic!() };
@@ -195,7 +230,7 @@ mod tests {
         assert!(matches!(viewer.hear(ready, 4).unwrap(), (None, Some(laminar_locked::view::Show::Ready))));
         write(&a, br#"{"devices":[]}"#);
         assert!(scan(&mut paired));
-        assert_eq!(hand.allow_login(vec![], paired.devices()), [Do::Close { conn: 7, blame: false }, Do::Left(id)]);
+        assert_eq!(hand.allow_login(paired.devices()), [Do::Close { conn: 7, blame: false }, Do::Left(id)]);
         fs::remove_dir_all(path).unwrap();
     }
 }

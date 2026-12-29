@@ -22,7 +22,6 @@ cc = "1"
 [target.'cfg(windows)'.dependencies]
 sdl3 = { version = "0.23", features = ["static-link"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_Security_Cryptography", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
-windows = { version = "0.62", features = ["Security_Credentials", "Security_Cryptography_Core", "Storage_Streams"] } # Windows Hello
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = "0.31"

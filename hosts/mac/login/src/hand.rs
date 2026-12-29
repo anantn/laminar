@@ -2,7 +2,6 @@
 use crate::{Done, door::Door, files, login_console, login_input, login_screen, login_watch, note};
 use laminar_keeper::{parts, pipes};
 use laminar_locked::{
-    allow::List,
     door::Pass,
     hand::{Do, Hand},
     line::Key,
@@ -35,48 +34,24 @@ fn front() -> bool {
 #[derive(Default)]
 struct Allowed {
     program: Option<u64>,
-    last: Option<Vec<u8>>,
-    list: List,
     paired: crate::paired::Paired,
 }
 impl Allowed {
-    fn update(&mut self, bytes: Vec<u8>) -> laminar_locked::Result<bool> {
-        if self.last.as_ref() == Some(&bytes) {
-            return Ok(false);
-        }
-        let list = List::read(&bytes);
-        self.last = Some(bytes);
-        match list {
-            Ok(list) => {
-                self.list = list;
-                Ok(true)
-            }
-            Err(e) => {
-                self.list = List::default();
-                Err(e)
-            }
-        }
-    }
     fn refresh(&mut self) -> bool {
         if files::installed() != self.program {
             note("Laminar was updated or removed here");
             STOP.store(true, Ordering::Relaxed); // launchd starts the new one
         }
-        files::repair();
-        let changed = self.paired.refresh();
-        changed | self.update(files::bytes().unwrap_or_default()).unwrap_or_else(|_| {
-            note("Ignoring unreadable list of devices allowed by code");
-            true
-        })
+        self.paired.refresh()
     }
     fn any(&self) -> bool {
-        self.paired.any() || !self.list.devices().is_empty()
+        self.paired.any()
     }
     fn apply(&self, hand: &mut Hand) -> Vec<Do> {
-        hand.allow_login(self.list.here(None), self.paired.devices())
+        hand.allow_login(self.paired.devices())
     }
     fn name(&self, id: u32) -> &str {
-        self.list.devices().iter().find(|d| d.id == id).map_or_else(|| self.paired.name(id).unwrap_or("?"), |d| &d.name)
+        self.paired.name(id).unwrap_or("?")
     }
 }
 
@@ -294,7 +269,7 @@ impl Arm {
 }
 
 fn serve(key: &Key, allowed: &mut Allowed) -> Done {
-    let mut hand = Hand::new(key.clone(), vec![]);
+    let mut hand = Hand::new(key.clone());
     allowed.apply(&mut hand);
     let mut arm = Arm {
         door: Door::start(&files::door())?,
@@ -352,53 +327,6 @@ pub fn run() -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use laminar_locked::{
-        allow::{Asking, Request},
-        line::Dial,
-        person::{self, Person},
-    };
-    use p256::{
-        ecdsa::{Signature, SigningKey, signature::Signer},
-        pkcs8::EncodePublicKey,
-    };
-
-    #[test]
-    fn a_changed_list_takes_effect_even_with_a_connection_open() {
-        let mut allowed = Allowed::default();
-        let mut list = List::default();
-        assert!(allowed.update(list.write()).unwrap());
-        assert!(!allowed.any());
-        let mac = Key::new();
-        let device = Key::new();
-        let chip = SigningKey::from_slice(&[1; 32]).unwrap();
-        let person =
-            Person { public: chip.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(), kind: person::Kind::P256 };
-        let (asking, first) = Asking::new("4567", r#"Sam’s "Mac" \ 2"#).unwrap();
-        let (answered, half) = Request::read(&first).unwrap().typed("4567").unwrap();
-        let typed = asking.typed(&half).unwrap();
-        let signature: Signature = chip.sign(&typed.to_sign());
-        let (_, sealed) = typed.keys(&device, person, signature.to_der().as_bytes().into()).unwrap();
-        let id = list.add(&answered.keys(&sealed).unwrap(), "502").unwrap();
-        assert!(allowed.update(list.write()).unwrap());
-        assert!(!allowed.update(list.write()).unwrap());
-        assert!(allowed.any());
-        assert_eq!(allowed.name(id), r#"Sam’s "Mac" \ 2"#);
-        assert_eq!(files::devices(&list), r#"[{"id":0,"name":"Sam’s \"Mac\" \\ 2"}]"#);
-        let (_, first) = Dial::new(&device, &mac.public).unwrap();
-        let mut hand = Hand::new(mac, allowed.list.here(None));
-        hand.opened(7, 0);
-        assert!(matches!(hand.came(7, &first, 1)[..], [Do::Send(7, _)]));
-        list.remove(id);
-        assert_eq!(files::devices(&list), "[]");
-        assert!(allowed.update(list.write()).unwrap());
-        assert!(!allowed.any());
-        assert_eq!(hand.allow(allowed.list.here(None)), [Do::Close { conn: 7, blame: false }]);
-        assert!(allowed.update(b"not a list".to_vec()).is_err());
-        assert!(!allowed.any());
-        assert!(allowed.update(vec![]).is_err());
-        assert!(!allowed.any());
-    }
-
     #[test]
     fn pixels_are_mapped_to_display_points() {
         let mut p = Picture { size: (2560, 1440), points: (1920., 1080.), ..Picture::default() };

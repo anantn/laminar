@@ -211,7 +211,7 @@ fn load(dir: &Path) -> Vec<Computer> {
 #[unsafe(no_mangle)]
 extern "C" fn android_login(dir: *const c_char, address: *const c_char, prompt: bool, out: *mut c_char, room: usize) -> i32 {
     let address = string(address);
-    let Some(c) = load(Path::new(&string(dir))).into_iter().find(|c| c.address == address && (c.mac || c.windows)) else { return 0 };
+    let Some(c) = load(Path::new(&string(dir))).into_iter().find(|c| c.address == address) else { return 0 };
     use laminar_live::locked::{live_locked_mac, live_locked_prompt};
     let get = if prompt { live_locked_prompt } else { live_locked_mac };
     unsafe { get(c.saved.as_ptr(), c.saved.len(), out, room) }

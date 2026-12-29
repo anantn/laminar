@@ -79,8 +79,8 @@ mod test {
         unsafe { SetThreadDesktop(HDESK(desk as _))? };
         let (pc, key) = (Key::new(), Key::new());
         let (dial, first) = Dial::new(&key, &pc.public).unwrap();
-        let mut hand = Hand::new(pc, vec![]);
-        hand.allow_windows(vec![], vec![PairedDevice { key: key.public }]);
+        let mut hand = Hand::new(pc);
+        hand.windows(&Default::default(), None, vec![PairedDevice { key: key.public }]);
         hand.opened(1, 0);
         let reply = hand.came(1, &first, 0);
         let Do::Send(_, answer) = &reply[0] else { panic!() };

@@ -10,51 +10,13 @@ import SwiftUI
 // connection of their own (core/live/src/locked.rs).
 // The Mac and the phones; an Apple TV has no key that asks for a person.
 
-/// What this device keeps for one PC: a key that never leaves the security chip
-/// and signs only after Face ID, Touch ID or the passcode, and what the PC gave.
-struct LockedAccess: Codable {
-  let key: Data
-  let pc: String
-
-  #if os(tvOS)
-  static func of(_ computer: Computer?) -> LockedAccess? { nil }
-  #else
-  private static func item(_ id: String) -> [String: Any] {
-    [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "Laminar.Locked.1",
+enum LockedAccess {
+  #if !os(tvOS)
+  private static func chipItem(_ id: String) -> [String: Any] {
+    [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "Laminar.Prompts.1",
      kSecAttrAccount as String: id]
   }
-  static func of(_ computer: Computer?) -> LockedAccess? {
-    guard let computer, computer.canSignIn else { return nil }
-    let id = computer.id
-    #if UI_TEST || (FIXTURE && targetEnvironment(simulator))
-    return id.hasPrefix("locked-test") ? LockedAccess(key: Data(), pc: "") : nil
-    #else
-    var query = item(id)
-    query[kSecReturnData as String] = true
-    var value: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess, let data = value as? Data else { return nil }
-    return try? JSONDecoder().decode(LockedAccess.self, from: data)
-    #endif
-  }
-  func save(_ id: String) -> Bool {
-    guard let data = try? JSONEncoder().encode(self) else { return false }
-    Self.forget(id)
-    var new = Self.item(id)
-    new[kSecValueData as String] = data
-    new[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-    return SecItemAdd(new as CFDictionary, nil) == errSecSuccess
-  }
-  static func forget(_ id: String) { SecItemDelete(item(id) as CFDictionary) }
-
-  // The code and the switch have independent keys. Removing one must not
-  // silently replace the other. Forget this one only with its pairing.
-  private static func chipItem(_ id: String) -> [String: Any] {
-    var query = item(id)
-    query[kSecAttrService as String] = "Laminar.Prompts.1"
-    return query
-  }
   static func unpair(_ id: String) {
-    forget(id)
     SecItemDelete(chipItem(id) as CFDictionary)
   }
   static func chip(_ id: String, context: LAContext, create: Bool) -> SecureEnclave.P256.Signing.PrivateKey? {
@@ -96,12 +58,11 @@ struct LockedAccess: Codable {
   #endif
 
   enum Route {
-    case off, paired, code, changed
+    case off, paired, changed
 
-    static func choose(_ result: Int32, code: @autoclosure () -> Bool) -> Route {
+    static func choose(_ result: Int32) -> Route {
       switch result {
       case 1: return .paired
-      case 0: return code() ? .code : .off
       case -1: return .changed
       default: return .off
       }
@@ -116,13 +77,20 @@ struct LockedAccess: Codable {
       #if UI_TEST
       let preview: String? = argument("--computers-preview") ?? computer.id
       #elseif FIXTURE && targetEnvironment(simulator)
-      let preview = argument("--computers-preview")
+      let preview = argument("--computers-preview") ?? (argument("--ui-locked") == nil ? nil : computer.id)
       #else
       let preview: String? = nil
       #endif
       if let example = preview {
         out.initialize(to: 0)
-        return use(example == "mac-login-on" ? 1 : example == "mac-login-changed" ? -1 : 0, out)
+        switch example {
+        case _ where example.hasPrefix("locked-test"): return use(1, out)
+        case "mac-login-on", "locked-on": return use(1, out)
+        case "locked-without-prompts": return use(prompt ? -3 : 1, out)
+        case "locked-off": return use(prompt ? -3 : 0, out)
+        case "mac-login-changed", "locked-changed": return use(-1, out)
+        default: return use(0, out)
+        }
       }
       let result: Int32 = Session.secret(computer.id)?.withUnsafeBytes {
         let saved = $0.bindMemory(to: UInt8.self).baseAddress
@@ -135,31 +103,21 @@ struct LockedAccess: Codable {
   static func route(_ computer: Computer, prompt: Bool = false) -> Route {
     guard computer.canSignIn else { return .off }
     return withMac(computer, prompt: prompt) { result, _ in
-      Route.choose(result == -3 ? 0 : result, code: of(computer) != nil)
+      Route.choose(result)
     }
   }
 
   static func available(_ computer: Computer?, prompt: Bool) -> Bool {
     guard let computer else { return false }
-    let route = route(computer, prompt: prompt)
-    return route == .paired || route == .code
+    return route(computer, prompt: prompt) == .paired
   }
 
   /// The login window can answer before the host starts.
-  static func answers(_ computer: Computer, route: Route, hosts: [String]) async -> Bool {
+  static func answers(hosts: [String]) async -> Bool {
     #if UI_TEST
-    return route == .paired || route == .code
+    return true
     #else
-    struct Kept: Decodable { struct PC: Decodable { let port: UInt16 }; let pc: PC }
-    let number: UInt16
-    if route == .paired {
-      number = 8795  // The only port live_locked_mac accepts.
-    } else {
-      guard route == .code, let access = of(computer),
-        let saved = try? JSONDecoder().decode(Kept.self, from: Data(access.pc.utf8)) else { return false }
-      number = saved.pc.port
-    }
-    guard let port = NWEndpoint.Port(rawValue: number) else { return false }
+    guard let port = NWEndpoint.Port(rawValue: 8795) else { return false }
     for host in hosts {
       let tcp = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
       let up = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
@@ -182,13 +140,6 @@ struct LockedAccess: Codable {
   }
 
   #if !os(tvOS)
-  static var possible: Bool {
-    #if UI_TEST || (FIXTURE && targetEnvironment(simulator))
-    true
-    #else
-    SecureEnclave.isAvailable
-    #endif
-  }
   static func newKey() throws -> SecureEnclave.P256.Signing.PrivateKey {
     guard let rules = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
                                                       [.privateKeyUsage, .userPresence], nil)
@@ -200,14 +151,10 @@ struct LockedAccess: Codable {
 
 extension Computer {
   var canSignIn: Bool { mac == true || windows == true }
-  var reachTitle: String {
-    mac == true ? T("Sign in remotely") : T("Use \(title) when it’s locked")
-  }
-
   var loginChanged: String {
-    T("\(title) looks like a different computer. Remove it here and pair again to sign in remotely.")
+    T("\(title) looks like a different computer. Remove it here and pair again.")
   }
-  var loginOff: String { T("Turn on “Sign in remotely” in Laminar on \(title).") }
+  var loginOff: String { T("Turn on “Sign in remotely” on \(title), then connect once.") }
 
   /// An address without its port, as the second connection has its own.
   static func bare(_ address: String) -> String {
@@ -224,7 +171,7 @@ extension Computer {
 
 /// How it ended (LockedEnd in the core).
 enum LockedOver {
-  case stopped, unreachable, refused, lost, disagreed, busy, joined, wrongCode, slow, changed
+  case stopped, unreachable, refused, lost, disagreed, busy, changed
   init(_ end: Int32) {
     self = switch UInt32(end) {
     case LockedEnd_Unreachable.rawValue: .unreachable
@@ -232,20 +179,17 @@ enum LockedOver {
     case LockedEnd_Lost.rawValue: .lost
     case LockedEnd_Disagreed.rawValue: .disagreed
     case LockedEnd_Busy.rawValue: .busy
-    case LockedEnd_Joined.rawValue: .joined
-    case LockedEnd_WrongCode.rawValue: .wrongCode
-    case LockedEnd_Slow.rawValue: .slow
     default: .stopped
     }
   }
 }
 
-/// One run of live_locked_open or live_locked_join, on a thread of its own.
+/// One run of live_locked_open, on a thread of its own.
 /// What it hears goes to `tell` on the main thread, in order.
 private final class LockedRun: @unchecked Sendable {
   enum Heard {
-    case code(String), ready, begin(kind: Int32, CGSize), picture(UInt32, CGImage), gone, nothing(Int32)
-    case over(LockedOver, String)
+    case ready, begin(kind: Int32, CGSize), picture(UInt32, CGImage), gone, nothing(Int32)
+    case over(LockedOver)
   }
   private let live = live_locked_new()!
   #if !os(tvOS)
@@ -270,13 +214,13 @@ private final class LockedRun: @unchecked Sendable {
   private func say(_ heard: Heard) {
     DispatchQueue.main.async { [self] in MainActor.assumeIsolated { tell(heard) } }
   }
-  private func start(_ body: @escaping () -> (LockedOver, String)) {
+  private func start(_ body: @escaping () -> LockedOver) {
     let thread = Thread { [self] in
-      let (end, kept) = body()
+      let end = body()
       gate.withLock { freed = true }
       // Nobody is inside any more: `use` holds the gate for as long as it is.
       live_locked_free(live)
-      say(.over(end, kept))
+      say(.over(end))
     }
     thread.qualityOfService = .userInteractive
     thread.start()
@@ -297,51 +241,21 @@ private final class LockedRun: @unchecked Sendable {
         }
         return end
       }
-      do {
-        let result: LockedOver? = LockedAccess.withMac(computer, prompt: prompt) { status, kept in
-          switch status {
-          case 1:
-            #if !os(tvOS)
-            // None on a device without a passcode when it was paired. The PC doesn't ask it to sign.
-            if prompt { self.key = LockedAccess.chip(computer.id, context: context, create: false) }
-            #endif
-            let end = dial(kept)
-            return lost ? .changed : end
-          case 0, -3: return nil
-          case -1: return .changed
-          default: return .refused
-          }
+      return LockedAccess.withMac(computer, prompt: prompt) { status, kept in
+        switch status {
+        case 1:
+          #if !os(tvOS)
+          // None on a device without a passcode when it was paired. The PC doesn't ask it to sign.
+          if prompt { self.key = LockedAccess.chip(computer.id, context: context, create: false) }
+          #endif
+          let end = dial(kept)
+          return lost ? .changed : end
+        case -1: return .changed
+        default: return .refused
         }
-        if let result { return (result, "") }
       }
-      #if os(tvOS)
-      return (.refused, "")
-      #else
-      guard let access = LockedAccess.of(computer),
-        let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: access.key, authenticationContext: context)
-      else { return (.disagreed, "") }
-      self.key = key
-      return (access.pc.withCString(dial), "")
-      #endif
     }
   }
-  #if !os(tvOS)
-  func join(_ host: String, name: String) {
-    start { [self] in
-      guard let key = try? LockedAccess.newKey(),
-        let mine = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: key.dataRepresentation, authenticationContext: context)
-      else { return (.disagreed, "") }
-      self.key = mine
-      let der = [UInt8](key.publicKey.derRepresentation)
-      var out = [CChar](repeating: 0, count: 4096)
-      let end = LockedOver(live_locked_join(live, host, name, 0, der, der.count, Self.call, me, &out, out.count))
-      guard end == .joined else { return (end, "") }
-      let access = LockedAccess(key: key.dataRepresentation, pc: String(cString: out))
-      guard let text = try? JSONEncoder().encode(access) else { return (.lost, "") }
-      return (end, String(decoding: text, as: UTF8.self))
-    }
-  }
-  #endif
   func stop() {
     #if !os(tvOS)
     // A question for a face or finger that is up goes away with it.
@@ -360,7 +274,6 @@ private final class LockedRun: @unchecked Sendable {
   private func heard(_ show: LockedShow, _ out: UnsafeMutablePointer<UInt8>?, _ room: Int) -> Int {
     let bytes = show.n > 0 ? Data(bytes: show.bytes, count: Int(show.n)) : Data()
     switch UInt32(show.what) {
-    case LockedWhat_Code.rawValue: say(.code(String(decoding: bytes, as: UTF8.self)))
     #if !os(tvOS)
     case LockedWhat_Sign.rawValue:
       context.localizedReason = reason
@@ -430,7 +343,6 @@ private final class LockedRun: @unchecked Sendable {
   /// The computer that `run` belongs to. No other one's page ever uses it.
   private(set) var place = ""
   private var mac = false
-  private(set) var paired = false
   private(set) var prompting = false
   private var seen = false
   private var cleared = false
@@ -461,9 +373,8 @@ private final class LockedRun: @unchecked Sendable {
     // The ordinary Mac host shows its own lock screen.
     guard locked == nil || computer.windows == true && computer.mac != true else { return }
     let route = LockedAccess.route(computer, prompt: prompt)
-    if paired != (route == .paired) || prompting != prompt { stop() }
+    if route != .paired || prompting != prompt { stop() }
     prompting = prompt
-    paired = route == .paired
     if place != Self.place(of: computer) || mac != (computer.mac == true) { stop() }
     if !open { (password, asked) = ("", kind == .prompt) }
     (says, open, self.locked) = ("", true, locked)
@@ -489,11 +400,6 @@ private final class LockedRun: @unchecked Sendable {
     run.open(computer, at: computer.bares(answered), prompt: prompt)
     #endif
   }
-  /// The page goes, the place stays until the session ends or the PC says so.
-  func close() {
-    (open, password) = (false, "")
-    if paired || mac || !seated { stop() }
-  }
   func stop() {
     run?.stop()
     run = nil
@@ -507,8 +413,7 @@ private final class LockedRun: @unchecked Sendable {
     if !place.isEmpty, computer.map(Self.place) != place { stop() }
   }
   private func leave() {
-    if paired || mac { stop() }
-    else { clear(); open = false }
+    stop()
     done?()
   }
   /// Nobody has a session, and there is no screen to sign in on either.
@@ -537,7 +442,7 @@ private final class LockedRun: @unchecked Sendable {
   }
 
   private func heard(_ what: LockedRun.Heard) {
-    if case .over(let end, _) = what { return self.end(end) }
+    if case .over(let end) = what { return self.end(end) }
     switch what {
     case .ready:
       seated = true
@@ -569,7 +474,7 @@ private final class LockedRun: @unchecked Sendable {
       case 1 where kind == .prompt: says = T("Nothing was pressed")
       default: break
       }
-    case .over, .code: break
+    case .over: break
     }
   }
   private func end(_ end: LockedOver) {
@@ -581,9 +486,8 @@ private final class LockedRun: @unchecked Sendable {
     switch end {
     case .unreachable: over(saying: T("Can’t reach \(name)"), T("It may be off or on another network."))
     case .changed where prompting: over(saying: T("Remove this computer and pair again."))
-    case .changed: over(saying: T("\(name) looks like a different computer. Remove it here and pair again to sign in remotely."))
-    case .refused where mac || paired: over(saying: T("This \(Self.device) is no longer allowed"), T("Turn on “Sign in remotely” in Laminar on \(name)."))
-    case .refused: over(saying: T("This \(Self.device) is no longer allowed"), T("Set it up again here."))
+    case .changed: over(saying: T("\(name) looks like a different computer. Remove it here and pair again."))
+    case .refused: over(saying: T("This \(Self.device) is no longer allowed"), T("Turn on “Sign in remotely” on \(name), then connect once."))
     case .busy: over(saying: T("Another device is using this screen"))
     // The login window can disappear with its connection.
     case .lost where signingIn: done?()
@@ -761,7 +665,7 @@ struct LockedSays: View {
     .onChange(of: link.hostAsks) {
       hidden = false
       allowed = nil
-      if link.windowsLocked && link.hostAsks != locked.prompting && locked.paired && locked.open { locked.close() }
+      if link.windowsLocked && link.hostAsks != locked.prompting && locked.open { locked.stop() }
     }
     .onReceive(NotificationCenter.default.publisher(for: Session.savedPairing).receive(on: RunLoop.main)) { _ in allowed = nil }
     .onChange(of: link.adminFront) { hidden = false }
@@ -907,7 +811,7 @@ struct LockedPage: View {
         } else if !more.isEmpty { Text(more).font(.subheadline).foregroundStyle(Color.haze) }
       }
       if !asks { Spacer(minLength: 8) }
-      Button { locked.close() } label: {
+      Button { locked.stop() } label: {
         Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(Color.haze)
           .frame(width: 36, height: 36).contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel(T("Close"))
@@ -1095,165 +999,57 @@ private struct LockedCover: ViewModifier {
   let link: Link
   @ObservedObject var locked: LockedLink
   func body(content: Content) -> some View {
-    content.fullScreenCover(isPresented: Binding(get: { locked.open }, set: { if !$0 { locked.close() } })) {
+    content.fullScreenCover(isPresented: Binding(get: { locked.open }, set: { if !$0 { locked.stop() } })) {
       LockedPage(locked: locked, name: locked.name)
     }
   }
 }
 #endif
 
-/// On that PC's page: let this device in, or stop using it from here.
 struct LockedRow: View {
   let computer: Computer
-  @State private var allowed = false
-  @State private var setting = false
-  @State private var login = LockedAccess.Route.off
+  @State private var login: Int32 = 0
   @State private var prompts: Int32 = 0
+
   private func refresh() {
-    let route = LockedAccess.route(computer)
-    login = computer.windows == true && route == .code ? .off : route
+    login = LockedAccess.withMac(computer) { status, _ in status }
     if computer.windows == true { prompts = LockedAccess.withMac(computer, prompt: true) { status, _ in status } }
   }
-  var body: some View {
-    if computer.canSignIn {
-      LabeledContent {
-        switch login {
-        case .paired: Text(T("On"))
-        case .changed where computer.windows == true: Text(T("Changed"))
-        case .code:
-          Menu(T("On")) {
-            Button(T("Turn off"), role: .destructive) {
-              LockedAccess.forget(computer.id)
-              login = LockedAccess.route(computer)
-            }
-          }.fixedSize()
-        default: Text(T("Off"))
-        }
-      } label: {
-        Text(T("Sign in remotely"))
-        if login == .off || login == .changed {
-          Text(login == .changed ? computer.loginChanged : computer.loginOff).fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .task(id: computer.id) { refresh() }
-      .onReceive(NotificationCenter.default.publisher(for: Session.savedPairing).receive(on: RunLoop.main)) { _ in
-        refresh()
-      }
-    }
-    if computer.windows == true && (LockedAccess.possible || prompts != 0) {
-      LabeledContent(T("Permission prompts")) {
-        if prompts == 1 {
-          Text(T("On"))
-        } else if prompts == -1 {
-          Text(T("Remove this computer and pair again."))
-        } else if prompts == -3 && !allowed {
-          Text(T("Off"))
-        } else if allowed {
-          Menu(T("On")) {
-            if prompts == 0 { Button(T("Set up again")) { setting = true } }
-            Button(T("Turn off"), role: .destructive) { LockedAccess.forget(computer.id); allowed = false }
-          }.fixedSize()
-        } else {
-          Button(T("Set up")) { setting = true }
-        }
-      }
-      .onAppear { allowed = LockedAccess.of(computer) != nil }
-      .sheet(isPresented: $setting) { LockedSetup(computer: computer) { allowed = LockedAccess.of(computer) != nil } }
-    }
-  }
-}
 
-/// Letting this device in, once for each PC: the digits here, typed there.
-struct LockedSetup: View {
-  @Environment(\.dismiss) private var dismiss
-  let computer: Computer
-  let finished: () -> Void
-  @StateObject private var joining = LockedJoining()
+  static func row(_ computer: Computer, login: Int32, prompts: Int32) -> (String, String?) {
+    if login == -1 { return (T("Off"), computer.loginChanged) }
+    let name = computer.title
+    if login == 1 {
+      if computer.windows != true || prompts == 1 { return (T("On"), nil) }
+      if prompts == -1 {
+        return (T("On"), T("Can’t answer permission prompts. Remove \(name) here and pair again."))
+      }
+      return (T("On"), T("Can’t answer permission prompts yet. Choose “Allow…” on \(name)."))
+    }
+    return (T("Off"), computer.loginOff)
+  }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      Text(joining.title(computer.title)).font(.title3.weight(.semibold))
-      if joining.end == nil && !joining.code.isEmpty {
-        HStack(spacing: 18) {
-          ForEach(Array(joining.code.enumerated()), id: \.offset) { Text(String($0.element)) }
-        }.font(.system(size: 52, weight: .semibold, design: .rounded)).monospacedDigit()
-          .accessibilityElement().accessibilityLabel(joining.code.map(String.init).joined(separator: " "))
-      }
-      Text(joining.text(computer)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      HStack {
-        Spacer()
-        if joining.end == .joined { Button(T("Done")) { dismiss() }.keyboardShortcut(.defaultAction) }
-        else {
-          Button(T("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-          if joining.end != nil { Button(T("New code")) { joining.start(computer, finished) }.keyboardShortcut(.defaultAction) }
+    let (value, note) = Self.row(computer, login: login, prompts: prompts)
+    Group {
+      #if os(iOS)
+        // With a note in the label, a phone puts the value below both.
+        VStack(alignment: .leading, spacing: 4) {
+          LabeledContent(T("Sign in remotely"), value: value)
+          if let note { Text(note).font(.subheadline).foregroundStyle(.secondary) }
         }
-      }
-    }
-    .padding(24)
-    #if os(macOS)
-    .frame(width: 460, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-    #else
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .presentationDetents([.medium])
-    #endif
-    .onAppear { joining.start(computer, finished) }
-    .onDisappear { joining.stop() }
-  }
-}
-@MainActor final class LockedJoining: ObservableObject {
-  @Published private(set) var code = ""
-  @Published private(set) var end: LockedOver?
-  private var run: LockedRun?
-  #if UI_TEST
-  func preview(_ code: String, _ end: LockedOver? = nil) { (self.code, self.end) = (code, end) }
-  #endif
-  func start(_ computer: Computer, _ finished: @escaping () -> Void) {
-    #if UI_TEST
-    code = "4827"
-    #else
-    stop()
-    (code, end) = ("", nil)
-    guard let host = computer.candidates.first else { end = .unreachable; return }
-    let run = LockedRun(reason: computer.reachTitle) { [weak self] in
-      switch $0 {
-      case .code(let digits): self?.code = digits
-      case .over(var end, let kept):
-        if end == .joined {
-          let access = try? JSONDecoder().decode(LockedAccess.self, from: Data(kept.utf8))
-          if access?.save(computer.id) != true { end = .lost }
-          finished()
+      #else
+        LabeledContent {
+          Text(value)
+        } label: {
+          Text(T("Sign in remotely"))
+          if let note { Text(note).fixedSize(horizontal: false, vertical: true) }
         }
-        self?.end = end
-        self?.run = nil
-      default: break
-      }
+      #endif
     }
-    self.run = run
-    run.join(Computer.bare(host), name: viewerName)
-    #endif
-  }
-  func stop() {
-    run?.stop()
-    run = nil
-  }
-  func title(_ pc: String) -> String {
-    switch end {
-    case nil: T("Type this code on \(pc)")
-    case .joined: T("\(pc) is ready")
-    case .wrongCode: T("That code didn’t match")
-    case .unreachable: T("Can’t reach \(pc)")
-    default: T("That didn’t work")
-    }
-  }
-  func text(_ computer: Computer) -> String {
-    let pc = computer.title
-    return switch end {
-    case nil: T("At \(pc) itself, open Laminar, click Allow a device, and type this code.")
-    case .joined: T("You can now unlock \(pc), sign in, and answer permission prompts from this \(LockedLink.device).")
-    case .wrongCode: T("Get a new code and type it in Laminar on \(pc).")
-    case .unreachable: T("It may be off or on another network.")
-    case .slow: T("That took too long. Try again with a new code.")
-    case .disagreed: T("This \(LockedLink.device) needs to verify it’s you with your face, fingerprint, or passcode.")
-    default: T("Try again with a new code.")
+    .task(id: computer.id) { refresh() }
+    .onReceive(NotificationCenter.default.publisher(for: Session.savedPairing).receive(on: RunLoop.main)) { _ in
+      refresh()
     }
   }
 }

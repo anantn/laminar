@@ -1,7 +1,7 @@
 // Laminar Setup.exe: the only Laminar program that asks Windows for an
 // administrator. Unsigned programs are named in that question by their file,
 // so this one name stands for every step that needs one: the firewall and
-// drivers, the microphone, removing them, and letting a device in when locked.
+// drivers, the microphone, removing them, and remote sign-in.
 //
 // It starts one of two programs beside it, already elevated, with one of a
 // fixed list of words, and passes back its exit code. Its own failures are
@@ -20,13 +20,6 @@
 
 namespace {
 
-bool digits(const wchar_t *s) {
-  size_t n = 0;
-  for (; s[n]; ++n)
-    if (s[n] < L'0' || s[n] > L'9') return false;
-  return n >= 1 && n <= 10;
-}
-
 // Which program, for which words; null when they aren't allowed.
 const wchar_t *program(const std::vector<std::wstring> &w) {
   auto is = [&](std::initializer_list<const wchar_t *> want) {
@@ -43,7 +36,7 @@ const wchar_t *program(const std::vector<std::wstring> &w) {
   if ((one || (w.size() == 2 && (w[0] == L"on" || w[0] == L"off"))) && w[1].starts_with(L"S-1-") &&
       w[1].size() <= 184 && w[1].find_first_not_of(L"0123456789-", 1) == std::wstring::npos)
     return L"laminar-allow.exe";
-  if (is({L"let"}) || is({L"setup"}) || is({L"remove"}) || is({L"clear"}) || (w.size() == 2 && w[0] == L"off" && digits(w[1].c_str())))
+  if (is({L"setup"}) || is({L"remove"}) || is({L"clear"}))
     return L"laminar-allow.exe";
   return nullptr;
 }
@@ -133,7 +126,6 @@ int wmain(int argc, wchar_t **argv) {
   STARTUPINFOW si{};
   si.cb = sizeof si;
   PROCESS_INFORMATION pi{};
-  // No console for any of them: `let` opens a small window of its own for the digits.
   BOOL ok = CreateProcessW(path.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
                            folder.c_str(), &si, &pi);
   if (!ok) { CloseHandle(held); return -5; }

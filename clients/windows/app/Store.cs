@@ -30,7 +30,6 @@ public sealed class Preferences
 {
     /// 0 is automatic; 60 or 120 asks game streams for that rate.
     public int FrameRate { get; set; }
-    public bool AskedAboutLogin { get; set; }
 }
 
 public sealed class Store

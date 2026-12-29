@@ -55,8 +55,6 @@ public sealed class ShareStep
     {
         "firewall" => "Windows Firewall",
         "mic" => T("Virtual microphone"),
-        "pads" => T("Virtual controllers"),
-        "display" => T("Virtual display"),
         _ => Title,
     };
 }
@@ -76,21 +74,20 @@ public sealed class BrowserPage
     [JsonPropertyName("why")] public string Why { get; set; } = "";
     [JsonPropertyName("link")] public string Link { get; set; } = "";
 
-    public string Note => Url.Length > 0 ? T("Only the Tailscale account that owns this computer can open this page.") : Why switch
+    public string Note => Url.Length > 0 ? "" : Why switch
     {
         "" => "",
-        "missing" => T("Laminar can’t find Tailscale on this PC. Install it first."),
-        "tailscale" => T("Tailscale must be running and signed in, and sharing over Tailscale must be on."),
-        "https" => T("Turn on HTTPS certificates in Tailscale’s settings first."),
-        "account" => T("Laminar can’t tell which Tailscale account owns this PC."),
-        "port" => F($"Port {Port} isn’t available on this PC. Another app may be using it."),
-        _ => T("Couldn’t open the web page over Tailscale. Laminar will keep trying."),
+        "missing" => T("Install Tailscale on this PC."),
+        "tailscale" => T("Sign in to Tailscale and share over Tailscale."),
+        "https" => T("Turn on HTTPS certificates in Tailscale settings."),
+        "account" => T("Can’t identify this PC’s Tailscale account."),
+        "port" => F($"Port {Port} isn’t available on this PC."),
+        _ => T("Can’t open the page over Tailscale. Retrying…"),
     };
 }
 
 public sealed class LoginStatus
 {
-    [JsonPropertyName("pending")] public List<string> Pending { get; set; } = [];
     [JsonPropertyName("keys")] public Dictionary<string, string> Keys { get; set; } = [];
 }
 
@@ -269,7 +266,7 @@ public sealed class Share : IDisposable
     /// names it by its file. It runs the engine's set-up with the same words.
     public static string Setup => Path.Combine(AppContext.BaseDirectory, "Laminar Setup.exe"); // English
     /// Laminar Setup.exe's own failures are negative exit codes; -1 is a No.
-    static string Broken => T("Laminar couldn’t finish setup. Reinstall Laminar and try again.");
+    static string Broken => T("Setup failed. Reinstall Laminar.");
 
     public static ShareSettings? Existing() => new Move(OldFolder, Home, HostTask).Existing();
 
@@ -347,9 +344,9 @@ public sealed class Share : IDisposable
         var left = await Ran("--drivers", Settings.Lan, true);
         if (left < -1) return Broken;
         if (left < 0) return null;
-        if ((left & 2) != 0) return T("Couldn’t set up all the drivers. Try again, and choose Install if Windows asks.");
+        if ((left & 2) != 0) return T("Try again and choose Install if Windows asks.");
         if (Status is { Viewer: null }) await Restart(Settings);
-        return (left & 4) != 0 ? T("Restart this PC to finish setting up the virtual display and controllers.") : null;
+        return (left & 4) != 0 ? T("Restart this PC to finish setup.") : null;
     }
 
     /// Change where viewers can reach this PC: the engine restarts with it,
@@ -436,7 +433,7 @@ public sealed class Share : IDisposable
             var start = new ProcessStartInfo(Setup, "--install-mic") { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
             var code = await Finished(start);
             Send(new { cmd = "install", id = "mic" });
-            return code == 0 ? null : code < 0 ? Broken : T("Couldn’t set up the microphone. Install Steam, then try again.");
+            return code == 0 ? null : code < 0 ? Broken : T("Install Steam and try again.");
         }
         catch (System.ComponentModel.Win32Exception) { return null; } // declined at the Windows prompt
     }
@@ -452,11 +449,11 @@ public sealed class Share : IDisposable
     /// Why no viewer can reach this PC, or null when one can.
     public string? Unreachable => Status is not { Viewer: null, Addresses.Count: 0 } ? null : Status.Waiting switch
     {
-        "tailscale" => T("No device can connect yet. Start Tailscale, or share on local networks below."),
-        "network" => T("No device can connect yet: this PC isn’t on a network."),
-        "public" => T("No device can connect yet because Windows marks this network as public. If you trust it, mark it as private in Windows, or turn on Share on public networks below."),
-        "address" when Kept is null => T("This PC’s saved address is no longer available. Start Tailscale, or share on local networks below."),
-        "address" => F($"This PC no longer has the address {Kept}. Start Tailscale, or share on local networks below."),
+        "tailscale" => T("Start Tailscale or share on local networks."),
+        "network" => T("Connect this PC to a network."),
+        "public" => T("Windows calls this network public. Turn on “Share on public networks” to share here."),
+        "address" when Kept is null => T("The saved address is unavailable. Start Tailscale or share on local networks."),
+        "address" => F($"{Kept} is unavailable. Start Tailscale or share on local networks."),
         "local" => T("Only this PC can connect."),
         _ => null,
     };
@@ -464,22 +461,22 @@ public sealed class Share : IDisposable
     /// What was set but isn't used, though viewers can reach this PC.
     public string? Note => Status is not { Viewer: null, Addresses.Count: > 0 } ? null : Status.Waiting switch
     {
-        "public" => T("Not shared on this network because Windows marks it as public. If you trust it, mark it as private in Windows, or turn on Share on public networks below."),
-        "address" when Kept is null => T("This PC’s saved address is no longer available. If a device can’t connect, use an address below."),
-        "address" => F($"This PC no longer has the address {Kept}. If a device can’t connect, use an address below."),
+        "public" => T("Windows calls this network public. Turn on “Share on public networks” to share here."),
+        "address" when Kept is null => T("The saved address is unavailable. Use an address below."),
+        "address" => F($"{Kept} is unavailable. Use an address below."),
         _ => null,
     };
     string? Kept => Settings.Bind.StartsWith("auto:") ? null : Settings.Bind.Split(':')[0];
 
     /// The line under the page's title.
     public string Line => Status is null
-        ? !Installed ? T("See and use this PC from your other devices.")
-            : whyNot is not null && longQuiet ? F($"Couldn’t start: {whyNot}. Windows will try again every minute.")
-            : longQuiet ? T("Not running yet. Windows will try again every minute.") : T("Starting…")
+        ? !Installed ? T("Use this PC from other devices.")
+            : whyNot is not null && longQuiet ? F($"Couldn’t start: {whyNot}. Windows will retry in a minute.")
+            : longQuiet ? T("Not running yet. Windows will retry in a minute.") : T("Starting…")
         : Status.Viewer is { } v ? (Status.Stats.Length > 0 ? $"{v} · {Status.Stats}" : v)
         : Unreachable ?? (Missing is not { } m ? null
-            : m.Id == "firewall" ? T("Windows Firewall is blocking other devices. Allow Laminar below.")
-            : F($"{m.Called} must be set up first. See below.")) ?? Note ?? T("No device connected");
+            : m.Id == "firewall" ? T("Windows Firewall is blocking Laminar.")
+            : F($"Set up {m.Called} first.")) ?? Note ?? T("No device connected");
 
     public void Dispose() { retry.Stop(); pipe?.Dispose(); }
 

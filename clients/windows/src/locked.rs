@@ -1,13 +1,12 @@
 //! A Mac's login window or a Windows PC's locked screens, over a connection
-//! of their own (core/live/src/locked.rs). Only entries made with a code use
-//! Windows Hello.
+//! of their own (core/live/src/locked.rs).
 use super::{
     hud,
     shell::short_name,
     ui::{ABYSS, FLOW, Font, HAZE, MIST, Painter, SURFACE, State, alpha},
 };
 use anyhow::{Context, Result, ensure};
-use laminar_live::locked::{self as core, LockedEnd as End, LockedShow, LockedWhat as What};
+use laminar_live::locked::{self as core, LockedEnd as End, LockedWhat as What};
 use sdl3::{
     event::Event,
     keyboard::{Keycode as Key, Mod},
@@ -17,8 +16,6 @@ use sdl3::{
     video::WindowContext,
 };
 use std::{
-    collections::BTreeMap,
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         mpsc::{Receiver, Sender, SyncSender, channel, sync_channel},
@@ -53,133 +50,6 @@ pub const NO_KEY: u16 = 106;
 const LOCK: i32 = 2;
 const SIGN_IN: i32 = 3;
 
-/// Windows Hello: a key in the PC's security chip, used only after a face, a
-/// finger or the PIN.
-#[cfg(windows)]
-mod hello {
-    use anyhow::{Result, ensure};
-    use windows::{
-        Security::{
-            Credentials::{KeyCredentialCreationOption, KeyCredentialManager, KeyCredentialStatus},
-            Cryptography::{Core::CryptographicPublicKeyBlobType, CryptographicBuffer},
-        },
-        Storage::Streams::IBuffer,
-        core::{Array, HSTRING},
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
-
-    pub fn possible() -> bool {
-        KeyCredentialManager::IsSupportedAsync().and_then(|a| a.join()).unwrap_or(false)
-    }
-    fn bytes(buffer: &IBuffer) -> Result<Vec<u8>> {
-        let mut out = Array::new();
-        CryptographicBuffer::CopyToByteArray(buffer, &mut out)?;
-        Ok(out.to_vec())
-    }
-    /// For a program without a XAML window Windows opens its question behind
-    /// the others. We are in front, so we may bring it there.
-    fn in_front<T>(ask: impl FnOnce() -> T) -> T {
-        let done = std::sync::atomic::AtomicBool::new(false);
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                let class: Vec<u16> = "Credential Dialog Xaml Host\0".encode_utf16().collect();
-                for _ in 0..100 {
-                    let window = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
-                    if !window.is_null() {
-                        unsafe { SetForegroundWindow(window) };
-                        return;
-                    }
-                    if done.load(std::sync::atomic::Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-            });
-            let got = ask();
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
-            got
-        })
-    }
-    /// A new key, and its public half (SubjectPublicKeyInfo).
-    pub fn make(name: &str) -> Result<Vec<u8>> {
-        let got = in_front(|| {
-            KeyCredentialManager::RequestCreateAsync(&HSTRING::from(name), KeyCredentialCreationOption::ReplaceExisting)?.join()
-        })?;
-        ensure!(got.Status()? == KeyCredentialStatus::Success, "Windows Hello: {}", got.Status()?.0);
-        bytes(&got.Credential()?.RetrievePublicKeyWithBlobType(CryptographicPublicKeyBlobType::X509SubjectPublicKeyInfo)?)
-    }
-    pub fn sign(name: &str, said: &[u8]) -> Result<Vec<u8>> {
-        let key = KeyCredentialManager::OpenAsync(&HSTRING::from(name))?.join()?;
-        ensure!(key.Status()? == KeyCredentialStatus::Success, "Windows Hello: {}", key.Status()?.0);
-        let said = CryptographicBuffer::CreateFromByteArray(said)?;
-        let got = in_front(|| key.Credential()?.RequestSignAsync(&said)?.join())?;
-        ensure!(got.Status()? == KeyCredentialStatus::Success, "Windows Hello: {}", got.Status()?.0);
-        bytes(&got.Result()?)
-    }
-    pub fn forget(name: &str) {
-        let _ = KeyCredentialManager::DeleteAsync(&HSTRING::from(name)).and_then(|a| a.join());
-    }
-}
-#[cfg(not(windows))]
-mod hello {
-    use anyhow::{Result, bail};
-    pub fn possible() -> bool {
-        false
-    }
-    pub fn make(_: &str) -> Result<Vec<u8>> {
-        bail!("no Windows Hello")
-    }
-    pub fn sign(_: &str, _: &[u8]) -> Result<Vec<u8>> {
-        bail!("no Windows Hello")
-    }
-    pub fn forget(_: &str) {}
-}
-pub use hello::possible;
-
-/// What is kept for a PC, by its address.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Kept {
-    /// What it gave when it let this device in.
-    pc: String,
-    /// The name of its key in Windows Hello. A new one each time, so that
-    /// setting it up again and giving up halfway leaves the old one working.
-    hello: String,
-}
-fn path() -> Result<PathBuf> {
-    #[cfg(windows)]
-    return super::windows::file("locked", "dpapi");
-    #[cfg(not(windows))]
-    Ok(super::computers_path()?.with_file_name("locked.json"))
-}
-fn kept() -> BTreeMap<String, Kept> {
-    #[cfg(windows)]
-    let read = || Some(super::windows::vault(&std::fs::read(path().ok()?).ok()?, false).ok()?);
-    #[cfg(not(windows))]
-    let read = || std::fs::read(path().ok()?).ok();
-    read().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
-fn keep(all: &BTreeMap<String, Kept>) -> Result<()> {
-    let bytes = serde_json::to_vec(all)?;
-    #[cfg(windows)]
-    let bytes = super::windows::vault(&bytes, true)?;
-    let path = path()?;
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().context("folder")?)?;
-    std::io::Write::write_all(&mut file, &bytes)?;
-    file.persist(path)?;
-    Ok(())
-}
-pub fn allowed(address: &str) -> bool {
-    kept().contains_key(address)
-}
-pub fn forget(address: &str) -> Result<()> {
-    let _lock = super::storage::lock(&path()?)?;
-    let mut all = kept();
-    if let Some(old) = all.remove(address) {
-        keep(&all)?;
-        hello::forget(&old.hello);
-    }
-    Ok(())
-}
 /// An address without its port, as this connection has its own.
 fn bare(address: &str) -> &str {
     if let Some(inner) = address.strip_prefix('[') {
@@ -191,62 +61,16 @@ fn bare(address: &str) -> &str {
     }
 }
 
-/// For the app (`bridge`): shows the digits through `code`, waits until they
-/// are typed at the PC, and keeps what it gives.
-pub fn join(address: &str, link: &core::Locked, mut code: impl FnMut(&str)) -> End {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis());
-    let name = format!("Laminar {address} {now}");
-    let Ok(public) = hello::make(&name) else { return End::Disagreed };
-    let device = laminar_live::viewer::device_name();
-    let got = link.join_with_rsa(bare(address), &device, public, &mut |show, out| match show.what {
-        What::Code => {
-            code(&String::from_utf8_lossy(show.bytes()));
-            0
-        }
-        What::Sign => sign(&name, show, out),
-        _ => 0,
-    });
-    let pc = match got {
-        Ok(pc) => pc,
-        Err(end) => {
-            hello::forget(&name);
-            return end;
-        }
-    };
-    let Ok(_lock) = path().and_then(|p| super::storage::lock(&p)) else {
-        hello::forget(&name);
-        return End::Lost;
-    };
-    let mut all = kept();
-    let old = all.insert(address.into(), Kept { pc, hello: name.clone() });
-    if keep(&all).is_err() {
-        hello::forget(&name);
-        return End::Lost;
-    }
-    old.iter().for_each(|old| hello::forget(&old.hello));
-    End::Joined
-}
-fn sign(name: &str, show: &LockedShow, out: &mut [u8]) -> usize {
-    match hello::sign(name, show.bytes()) {
-        Ok(signed) if signed.len() <= out.len() => {
-            out[..signed.len()].copy_from_slice(&signed);
-            signed.len()
-        }
-        _ => 0,
-    }
-}
-
 enum Access {
     Paired(core::LoginCredential),
-    Code(Kept),
     Changed,
     Off,
 }
 impl Access {
-    fn mac(saved: &[u8], code: impl FnOnce() -> Option<Kept>) -> Self {
+    fn mac(saved: &[u8]) -> Self {
         match core::mac_login(saved) {
             Ok(Some(pc)) => Self::Paired(pc),
-            Ok(None) => code().map_or(Self::Off, Self::Code),
+            Ok(None) => Self::Off,
             Err(_) => Self::Changed,
         }
     }
@@ -259,55 +83,17 @@ impl Access {
                 return match core::prompts(&c.saved) {
                     Ok(Some(Some(key))) => Self::Paired(key),
                     Err(_) => Self::Changed,
-                    _ => kept().remove(address).map_or(Self::Off, Self::Code),
+                    _ => Self::Off,
                 };
             }
-            return Self::mac(&c.saved, || kept().remove(address));
+            return Self::mac(&c.saved);
         }
         Self::Off
-    }
-    fn keys(&self) -> Option<(&str, Option<&str>)> {
-        match self {
-            Self::Code(c) => Some((&c.pc, Some(&c.hello))),
-            Self::Paired(pc) => Some((pc, None)),
-            _ => None,
-        }
-    }
-    fn row(&self) -> u8 {
-        match self {
-            Self::Code(_) => 2,
-            Self::Off => 3,
-            Self::Paired(_) => 4,
-            Self::Changed => 5,
-        }
-    }
-}
-
-pub fn mac_row(address: &str) -> u8 {
-    Access::load(address, System::Mac, None, false).row()
-}
-
-pub fn prompt_row(address: &str) -> Option<u8> {
-    let list = super::computers_path().and_then(|path| super::load(&path)).ok()?;
-    let c = list.iter().find(|c| c.address == address)?;
-    match core::prompts(&c.saved) {
-        Ok(Some(Some(_))) => Some(4),
-        Ok(Some(None)) => Some(if allowed(address) { 2 } else { 3 }),
-        Ok(None) => None,
-        Err(_) => Some(5),
-    }
-}
-
-pub fn pc_row(address: &str) -> u8 {
-    match Access::load(address, System::Windows, None, false) {
-        Access::Paired(_) => 4,
-        Access::Changed => 5,
-        _ => 3,
     }
 }
 
 pub fn changed(name: &str) -> String {
-    tr!("{name} looks like a different computer. Remove it here and pair again to sign in remotely.", name = name)
+    tr!("{name} looks like a different computer. Remove it here and pair again.", name = name)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -339,10 +125,10 @@ impl Look {
                 let offer = match load() {
                     Access::Off => return,
                     Access::Changed => Some(Offer::Changed),
-                    access => access.keys().and_then(|(pc, _)| {
-                        (mine.answers(pc, bare(&address)) && access.keys() == load().keys())
+                    Access::Paired(pc) => {
+                        (mine.answers(&pc, bare(&address)) && matches!(load(), Access::Paired(now) if now == pc))
                             .then_some(if system == System::Mac { Offer::SignIn } else { Offer::Unlock })
-                    }),
+                    }
                 };
                 drop(looking);
                 if let Some(offer) = offer {
@@ -416,11 +202,10 @@ impl Whole {
         }
     }
 }
-fn run(link: &core::Locked, address: &str, pc: &str, hello: Option<&str>, tell: &Sender<Heard>) -> End {
+fn run(link: &core::Locked, address: &str, pc: &str, tell: &Sender<Heard>) -> End {
     let mut whole = Whole { w: 0, h: 0, rgb: vec![] };
-    link.open(pc, bare(address), &mut |show, out| {
+    link.open(pc, bare(address), &mut |show, _| {
         match show.what {
-            What::Sign => return hello.map_or(0, |name| sign(name, show, out)),
             What::Begin => {
                 let (w, h) = (show.width as usize, show.height as usize);
                 whole = Whole { w, h, rgb: vec![0; w * h * 3] };
@@ -435,7 +220,7 @@ fn run(link: &core::Locked, address: &str, pc: &str, hello: Option<&str>, tell: 
             What::Ready => drop(tell.send(Heard::Ready)),
             What::Gone => drop(tell.send(Heard::Gone)),
             What::Nothing => drop(tell.send(Heard::Nothing(show.kind))),
-            What::Code => {}
+            _ => {}
         }
         0
     })
@@ -531,7 +316,6 @@ pub struct Locked<'a> {
     system: System,
     allowed: bool,
     paired: bool,
-    using_pair: bool,
     link: Option<(Arc<core::Locked>, Receiver<Heard>)>,
     /// Its page covers the picture.
     pub open: bool,
@@ -583,9 +367,8 @@ impl<'a> Locked<'a> {
             address: address.into(),
             name: short_name(name),
             system,
-            paired: system.in_session() && pc_row(address) == 4,
-            using_pair: false,
-            allowed: system.in_session() && prompt_row(address).map_or_else(|| possible() && allowed(address), |row| matches!(row, 2 | 4)),
+            paired: system.in_session() && matches!(Access::load(address, system, None, false), Access::Paired(_)),
+            allowed: system.in_session() && matches!(Access::load(address, system, None, true), Access::Paired(_)),
             link: None,
             open: false,
             seated: false,
@@ -630,16 +413,16 @@ impl<'a> Locked<'a> {
         press
     }
     pub fn verified(&mut self) {
-        self.paired = pc_row(&self.address) == 4;
-        if let Some(row) = prompt_row(&self.address) { self.allowed = matches!(row, 2 | 4); }
+        self.paired = matches!(Access::load(&self.address, self.system, None, false), Access::Paired(_));
+        self.allowed = matches!(Access::load(&self.address, self.system, None, true), Access::Paired(_));
     }
 
     pub fn show(&mut self) {
         let prompt = self.is == 2;
         let access = Access::load(&self.address, self.system, None, prompt);
-        let paired = matches!(access, Access::Paired(_));
-        if self.using_pair != paired { self.stop(); }
-        self.using_pair = paired;
+        if self.link.is_some() && !matches!(access, Access::Paired(_)) {
+            self.stop();
+        }
         if !self.open {
             self.asked = self.kind == PROMPT;
         }
@@ -657,9 +440,9 @@ impl<'a> Locked<'a> {
         let (tell, heard) = channel();
         let mine = link.clone();
         thread::spawn(move || {
-            let end = match access.keys() {
-                Some((pc, hello)) => run(&mine, &address, pc, hello, &tell),
-                None => End::Refused,
+            let end = match access {
+                Access::Paired(pc) => run(&mine, &address, &pc, &tell),
+                _ => End::Refused,
             };
             let _ = tell.send(Heard::Over(end));
         });
@@ -678,14 +461,6 @@ impl<'a> Locked<'a> {
     /// The page closed in the middle of a password: this key isn't for the session.
     pub fn keeps(&self, e: &Event) -> bool {
         !self.open && matches!(e, Event::KeyDown { .. } | Event::TextInput { .. }) && rest(Instant::now())
-    }
-    /// The page goes. The place at the PC stays for the prompts that follow.
-    fn close(&mut self) {
-        self.shut();
-        self.password.wipe();
-        if self.using_pair || self.system == System::Mac || !self.seated {
-            self.stop();
-        }
     }
     fn stop(&mut self) {
         if let Some((link, _)) = self.link.take() {
@@ -707,9 +482,7 @@ impl<'a> Locked<'a> {
 
     /// The page goes, as Windows shows its desktop.
     fn leave(&mut self) {
-        if self.using_pair { self.stop(); }
-        self.shut();
-        self.clear();
+        self.stop();
         self.done = true;
     }
     /// Takes in what came since the last time: whether to draw again.
@@ -722,7 +495,7 @@ impl<'a> Locked<'a> {
             self.moved = Instant::now();
         }
         if self.is != is {
-            if is != 0 && self.using_pair && self.open { self.close(); }
+            if is != 0 && self.open { self.stop(); }
             (self.is, self.hidden, fresh) = (is, false, true);
             if is == 0 {
                 self.says.clear();
@@ -817,9 +590,8 @@ impl<'a> Locked<'a> {
         }
         self.says = match end {
             End::Unreachable => format!("{}\n{}", tr!("Can’t reach {name}", name = name), tr!("It may be off or on another network.")),
-            End::Refused if self.using_pair || self.system == System::Mac => format!("{}\n{}", tr!("This PC is no longer allowed"),
-                tr!("Turn on “Sign in remotely” in Laminar on {name}.", name = name)),
-            End::Refused => format!("{}\n{}", tr!("This PC is no longer allowed"), tr!("Set it up again here.")),
+            End::Refused => format!("{}\n{}", tr!("This PC is no longer allowed"),
+                tr!("Turn on “Sign in remotely” on {name}, then connect once.", name = name)),
             End::Busy => tr!("Another device is using this screen").into(),
             // The login window can disappear with its connection.
             End::Lost if signing_in => {
@@ -847,7 +619,7 @@ impl<'a> Locked<'a> {
     }
     fn press(&mut self, hit: Hit) {
         match hit {
-            Hit::Close => self.close(),
+            Hit::Close => self.stop(),
             Hit::Mark => {}
             Hit::Send => self.send(),
             Hit::Open => self.show(),
@@ -909,7 +681,7 @@ impl<'a> Locked<'a> {
             }
             Event::TextInput { text, .. } if self.kind > PROMPT => self.password.add(text),
             Event::KeyDown { keycode: Some(key), keymod, .. } => match key {
-                Key::Escape => self.close(),
+                Key::Escape => self.stop(),
                 // No key answers a prompt: a Return meant for something else
                 // must not say Yes.
                 _ if self.kind <= PROMPT => {}
@@ -956,7 +728,7 @@ impl<'a> Locked<'a> {
         let (text, action) = if !self.says.is_empty() {
             (self.says.clone(), None)
         } else if self.is != 0 && !self.hidden {
-            notice_words(&self.name, self.is, self.allowed || self.paired && self.is == 1)
+            notice_words(&self.name, self.is, if self.is == 1 { self.paired } else { self.allowed })
         } else if self.admin && !self.hidden {
             let title = tr!("A window on {name} is running as administrator", name = self.name);
             let more = tr!("Laminar can’t control it. Click another window or the taskbar.");
@@ -1119,7 +891,7 @@ impl<'a> Locked<'a> {
             self.admin = true;
             return Ok(());
         }
-        // The headless sheet can also draw the notice for a device let in by Windows.
+        self.paired = true;
         self.allowed = what == "asks-here" || cfg!(windows) && what != "asks-there";
         self.is = if matches!(what, "asks" | "asks-here" | "asks-there") { 2 } else { 1 };
         if what == "says" {
@@ -1282,29 +1054,4 @@ fn a_login_answer_counts_on_the_next_redial_only_for_that_try() {
         Look::turn(&mut look, &host, System::Mac, cause, cause == "signed");
         assert!(look.is_none());
     }
-}
-
-#[test]
-fn mac_sign_in_chooses_one_credential() {
-    let code = || Some(Kept { pc: "old".into(), hello: "sign".into() });
-    assert_eq!(Access::mac(b"{}", || None).row(), 3);
-    let old = Access::mac(b"{}", code);
-    assert_eq!(old.row(), 2);
-    assert_eq!(old.keys(), Some(("old", Some("sign"))));
-    let mut saved = serde_json::json!({
-        "pin": "mac", "cert": [], "secret": [], "key": [],
-        "login": { "mine": "", "mac": null, "changed": true }
-    });
-    let blocked = Access::mac(&serde_json::to_vec(&saved).unwrap(), || panic!());
-    assert_eq!(blocked.row(), 5);
-    assert!(blocked.keys().is_none());
-    saved["login"]["changed"] = false.into();
-    assert_eq!(Access::mac(&serde_json::to_vec(&saved).unwrap(), code).row(), 2);
-    saved["login"]["mine"] = format!("{}==", "A".repeat(86)).into();
-    saved["login"]["mac"] = serde_json::json!({
-        "key": "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "port": 8795
-    });
-    let paired = Access::mac(&serde_json::to_vec(&saved).unwrap(), || panic!());
-    assert_eq!(paired.row(), 4);
-    assert!(matches!(paired.keys(), Some((_, None))));
 }

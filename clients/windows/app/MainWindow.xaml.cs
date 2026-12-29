@@ -238,9 +238,6 @@ public sealed partial class MainWindow : Window
             case "find":
                 found?.TrySetResult(m.GetProperty("found").GetString()!);
                 break;
-            case "join":
-                joined?.Invoke(m);
-                break;
             case "choices":
                 choices[m.GetProperty("address").GetString()!] = m;
                 if (m.GetProperty("address").GetString() == selected) ShowChoices();
@@ -458,35 +455,21 @@ public sealed partial class MainWindow : Window
     {
         if (computers.FirstOrDefault(c => c.Address == selected) is not { } c) return;
         var known = choices.TryGetValue(c.Address, out var now);
-        var reach = Argument("locked") switch
-        {
-            "mac" or "mac-off" => 3,
-            "mac-on" => 4,
-            "mac-changed" => 5,
-            "mac-code" => 2,
-            string value when int.TryParse(value, out var shown) => shown,
-            _ => known ? now.GetProperty("locked").GetInt32() : 0,
-        };
-        var mac = IsMac(c.Address);
+        var login = known ? now.GetProperty("login") : default;
         var name = NameOf(c);
-        var login = known && now.TryGetProperty("login", out var valueLogin) ? valueLogin.GetInt32() : 0;
-        PcLoginCard.Visibility = Shown(!mac && login > 0);
-        PcLoginValue.Text = login == 5 ? T("Changed") : login == 4 ? T("On") : T("Off");
-        PcLoginNote.Visibility = Shown(login != 4);
-        PcLoginNote.Text = login == 5
-            ? F($"{name} looks like a different PC. Remove it here and pair again to sign in remotely.")
-            : F($"Turn on “Sign in remotely” in Laminar on {name}.");
-        LockedTitle.Text = ReachTitle(name, mac);
-        LockedCard.Visibility = Shown(reach > 0);
-        LockedSetUp.Visibility = Shown(!mac && reach == 1);
-        LockedOn.Visibility = Shown(reach == 2);
-        LockedAgain.Visibility = Shown(!mac && !(known && now.TryGetProperty("switch", out var hasSwitch) && hasSwitch.GetBoolean()));
-        LockedValue.Visibility = Shown(mac && reach != 2 || !mac && reach >= 3);
-        LockedValue.Text = !mac && reach == 5 ? T("Changed") : reach == 4 ? T("On") : T("Off");
-        LockedNote.Visibility = Shown(mac && reach is 1 or 3 or 5);
-        LockedNote.Text = reach == 5
-            ? F($"{name} looks like a different Mac. Remove it here and pair again to sign in remotely.")
-            : F($"Turn on “Sign in remotely” in Laminar on {name}.");
+        var (value, note) = Argument("screen") switch
+        {
+            "locked-on" or "locked-mac-on" => (T("On"), ""),
+            "locked-without-prompts" => (T("On"), F($"Can’t answer permission prompts yet. Choose “Allow…” on {name}.")),
+            "locked-off" or "locked-mac-page" => (T("Off"), F($"Turn on “Sign in remotely” on {name}, then connect once.")),
+            "locked-changed" or "locked-mac-changed" => (T("Off"), F($"{name} looks like a different computer. Remove it here and pair again.")),
+            _ when login.ValueKind == JsonValueKind.Object => (Text(login, "value"), Text(login, "note")),
+            _ => ("", ""),
+        };
+        LockedCard.Visibility = Shown(value.Length > 0);
+        LockedValue.Text = value;
+        LockedNote.Visibility = Shown(note.Length > 0);
+        LockedNote.Text = note;
         // An open menu keeps the list it was opened with.
         if (ends.Values.OfType<ComboBox>().Any(b => b.IsDropDownOpen)) return;
         JsonElement[] rows = known ? [.. now.GetProperty("rows").EnumerateArray()] : [];
@@ -533,128 +516,37 @@ public sealed partial class MainWindow : Window
         _ => "\uE713",
     };
 
-    // ---- A Mac’s login window or a Windows PC’s locked screens
-
-    bool IsMac(string address) => Argument("locked") is "mac" or "mac-off" or "mac-on" or "mac-changed" or "mac-code" ||
-        (choices.TryGetValue(address, out var now) && now.TryGetProperty("mac", out var mac) && mac.GetBoolean());
-
-    static string ReachTitle(string name, bool mac) =>
-        mac ? T("Sign in remotely") : T("Permission prompts");
-
-    /// Hears the digits and the end while this PC is being let in.
-    Action<JsonElement>? joined;
-
-    void OnLockedOff(object sender, RoutedEventArgs e) => bridge.Send(new { op = "unjoin", address = selected });
-
-    async void OnLockedSetUp(object sender, RoutedEventArgs e)
-    {
-        if (computers.FirstOrDefault(x => x.Address == selected) is not { } c) return;
-        if (IsMac(c.Address)) return;
-        var name = NameOf(c);
-        var code = new TextBlock
-        {
-            FontSize = 48,
-            CharacterSpacing = 300,
-            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-            Margin = new Thickness(0, 4, 0, 4),
-        };
-        var note = new TextBlock { TextWrapping = TextWrapping.Wrap, Style = (Style)Application.Current.Resources["CardNote"] };
-        var panel = new StackPanel { Spacing = 8, MinWidth = 360 };
-        panel.Children.Add(code);
-        panel.Children.Add(note);
-        var dialog = Dialog("", panel, "");
-        void ask()
-        {
-            dialog.PrimaryButtonText = "";
-            dialog.CloseButtonText = T("Cancel");
-            dialog.Title = ReachTitle(name, false);
-            code.Visibility = Visibility.Collapsed;
-            note.Text = T("Windows Hello will ask to confirm it’s you.");
-            bridge.MayComeForward();
-            bridge.Send(new { op = "join", address = c.Address });
-        }
-        joined = m =>
-        {
-            if (m.GetProperty("address").GetString() != c.Address) return;
-            if (m.TryGetProperty("code", out var digits))
-            {
-                dialog.Title = F($"Type this code on {name}");
-                code.Text = digits.GetString()!;
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(code, F($"Code {string.Join(' ', code.Text.ToCharArray())}"));
-                code.Visibility = Visibility.Visible;
-                note.Text = F($"At {name} itself, open Laminar, click Allow a device, and type this code.");
-                bridge.MayComeForward();
-                return;
-            }
-            code.Visibility = Visibility.Collapsed;
-            var end = m.GetProperty("end").GetString();
-            if (end == "stopped") return;
-            (dialog.Title, note.Text) = end switch
-            {
-                "joined" => (F($"{name} is ready"), F($"You can now unlock {name}, sign in, and answer permission prompts from this PC.")),
-                "wrong" => (T("That code didn’t match"), F($"Get a new code and type it in Laminar on {name}.")),
-                "unreachable" => (F($"Can’t reach {name}"), T("It may be off or on another network.")),
-                "slow" => (T("That didn’t work"), T("That took too long. Try again with a new code.")),
-                "disagreed" => (T("That didn’t work"), T("Windows Hello needs to confirm it’s you with your face, fingerprint, or PIN.")),
-                _ => (T("That didn’t work"), T("Try again with a new code.")),
-            };
-            dialog.PrimaryButtonText = end == "joined" ? "" : T("New code");
-            dialog.CloseButtonText = end == "joined" ? T("Done") : T("Cancel");
-        };
-        dialog.PrimaryButtonClick += (_, args) => { args.Cancel = true; ask(); };
-        dialog.Opened += (_, _) => ask();
-        await dialog.ShowAsync();
-        joined = null;
-        bridge.Send(new { op = "join-stop" });
-    }
-
     bool loginBusy;
     string loginState = "";
-    static string LoginNote => T("Paired devices can approve administrator permission prompts, see account names, and restart this PC. Accounts with a password still need it.");
-    static string LoginOffer => T("Unlock this PC and sign in from your paired devices. They can approve administrator permission prompts, see account names, and restart this PC. Accounts with a password still need it.");
 
-    void ShowLogin(ShareStatus? st)
+    async void ShowLogin(ShareStatus? st)
     {
-        var on = LetIn.Login;
+        var listed = LetIn.Listed;
+        var on = listed || LetIn.Paired;
         var possible = st?.LoginPossible == true;
-        var first = !on && possible && !store.Preferences.AskedAboutLogin;
-        var note = st is null ? T("Sharing is off, but paired devices can still reach this PC’s sign-in screen.")
-            : !possible ? T("Other devices can only watch. Let them control this PC first.") : first ? LoginOffer : LoginNote;
-        if (on && possible && st?.Login.Pending is { Count: > 0 } devices)
-        {
-            var names = string.Join(", ", devices);
-            note += "\n" + (devices.Count == 1 ? F($"Connect once from {names} so it can sign in remotely.")
-                : F($"Connect once from each of these so they can sign in remotely: {names}."));
-        }
-        LoginCard.Visibility = Shown(st is not null && LetIn.Here);
+        var note = st is null ? T("Still on while sharing is off.")
+            : !possible ? T("Other devices can only watch. Let them control this PC first.")
+            : T("Unlock, sign in, and answer administrator prompts from paired devices.");
         LoginOffCard.Visibility = Shown(st is null && on);
-        var state = $"{on} {first} {loginBusy} {possible} {st is null} {note}";
+        var state = $"{on} {listed} {loginBusy} {possible} {st is null}";
         if (loginState == state) return;
         loginState = state;
         var list = st is null ? LoginOffList : LoginList;
         list.Children.Clear();
-        if (first)
-        {
-            var later = new Button { Content = T("Not now") };
-            later.Click += (_, _) => { store.Change(s => s.Preferences.AskedAboutLogin = true); ShowLogin(share.Shown); };
-            var turn = new Button { Content = T("Turn on…") };
-            turn.Click += async (_, _) => await ChangeLogin(true);
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-                Spacing = 8, Margin = new Thickness(16, 0, 16, 12) };
-            turn.IsEnabled = later.IsEnabled = !loginBusy;
-            actions.Children.Add(later);
-            actions.Children.Add(turn);
-            list.Children.Add(Row("\uE72E", T("Sign in remotely?"), note, null, false));
-            list.Children.Add(actions);
-        }
-        else
-        {
-            var turn = new ToggleSwitch { IsOn = on, IsEnabled = !loginBusy && (on || possible),
-                Style = (Style)Application.Current.Resources["RowSwitch"] };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(turn, T("Sign in remotely"));
-            turn.Toggled += async (_, _) => await ChangeLogin(turn.IsOn);
-            list.Children.Add(Row("\uE72E", T("Sign in remotely"), note, turn, false));
-        }
+        if (st is null && !on) return;
+        var turn = new ToggleSwitch { IsOn = on, IsEnabled = !loginBusy && (on || possible),
+            Style = (Style)Application.Current.Resources["RowSwitch"] };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(turn, T("Sign in remotely"));
+        turn.Toggled += async (_, _) => await ChangeLogin(turn.IsOn);
+        var row = Row("\uE72E", T("Sign in remotely"), note, turn, false);
+        list.Children.Add(row);
+        if (st is not null) Lines(PcGroup);
+        if (!on || loginBusy || (!listed && !await LetIn.Old())) return;
+        if (!list.Children.Contains(row)) return;
+        var update = new Button { Content = T("Update") };
+        update.Click += async (_, _) => await ChangeLogin(true);
+        list.Children.Add(Row("\uE895", T("An update is ready"), "", update, false));
+        Lines(st is null ? list : PcGroup);
     }
 
     async Task ChangeLogin(bool on)
@@ -665,62 +557,20 @@ public sealed partial class MainWindow : Window
         try
         {
             if (!await AskAtThisPC()) return;
-            store.Change(s => s.Preferences.AskedAboutLogin = true);
             int code;
             using (Busy(Asking)) code = await LetIn.Switch(on);
             if (code == 1 || code == 0 && LetIn.Login != on)
                 share.Refuse(on ? T("Couldn’t turn on remote sign-in. Try again.") : T("Couldn’t turn off remote sign-in. Try again."));
         }
-        finally { loginBusy = false; ShowLogin(share.Shown); ShowLetIn(); }
+        finally { loginBusy = false; ShowLogin(share.Shown); }
     }
 
-    /// Who may use this PC's own locked screens. An administrator changes it.
-    string letIn = "";
-    int letInAgain;
-    async void ShowLetIn()
-    {
-        var devices = LetIn.Here ? LetIn.Devices() : [];
-        var on = share.Shown is not null;
-        // With sharing off the service still answers those who are let in.
-        var list = on ? LetInList : LetInOffList;
-        // Only when they change: this is called often, and a button may be waiting.
-        var now = (devices is null ? "?" : string.Join("\n", devices.Select(d => $"{d.Id} {d.Name}"))) + letInAgain + on + LetIn.Login;
-        if (!LetIn.Here || now == letIn) return;
-        letIn = now;
-        LetInPart.Visibility = Shown(on && devices is not { Count: 0 });
-        LetInOffPart.Visibility = Shown(!on && devices is not { Count: 0 });
-        list.Children.Clear();
-        if (devices is null)
-        {
-            var all = new Button { Content = T("Remove all") };
-            all.Click += async (_, _) => await RunLetIn("clear", all);
-            list.Children.Add(Row("\uE7BA", T("Can’t read the list of allowed devices"), "", all, false));
-        }
-        foreach (var d in devices ?? [])
-        {
-            var remove = new Button { Content = T("Remove"), Margin = new Thickness(0, 0, -11, 0), Style = (Style)Application.Current.Resources["SubtleButtonStyle"] };
-            remove.Click += async (_, _) =>
-            {
-                await RunLetIn($"off {d.Id}", remove);
-            };
-            list.Children.Add(Row("\uE8EA", d.Name, "", remove, false));
-        }
-        Lines(list);
-        // Last, since this starts a program: who is let in never waits for it.
-        if (!await LetIn.Old() || now != letIn) return;
-        var renew = new Button { Content = T("Update") };
-        renew.Click += async (_, _) => await RunLetIn("setup", renew);
-        if (on) LetInPart.Visibility = Visibility.Visible;
-        else LetInOffPart.Visibility = Visibility.Visible;
-        list.Children.Insert(0, Row("\uE895", T("An update is ready"), "", renew, false));
-        Lines(list);
-    }
     async Task<bool> AskAtThisPC()
     {
-        if (share.Status?.Viewer is not { } viewer || LetIn.Devices() is not { Count: 0 }) return true;
+        if (share.Status?.Viewer is not { } viewer) return true;
         var text = new TextBlock
         {
-            Text = F($"{viewer} can’t answer the permission prompt, and it may not appear on this PC’s screen while {viewer} is connected. Continue only if someone is at this PC to click Yes."),
+            Text = F($"Only someone at this PC can click Yes. This disconnects {viewer}."),
             TextWrapping = TextWrapping.Wrap,
         };
         var dialog = Dialog(T("Windows will ask for permission"), text, T("Disconnect and continue"));
@@ -738,41 +588,6 @@ public sealed partial class MainWindow : Window
             await Task.Delay((int)Math.Min(100, left));
         }
         return true;
-    }
-    async Task RunLetIn(string words, Button? button = null)
-    {
-        if (!await AskAtThisPC()) return;
-        if (button is not null) button.IsEnabled = false;
-        using (Busy(Asking))
-        {
-            if (await LetIn.Run(words))
-            {
-                var changed = Dialog(T("Laminar’s files on this PC were changed"),
-                    new TextBlock { Text = T("Nothing was done. Install Laminar again."), TextWrapping = TextWrapping.Wrap }, T("OK"));
-                changed.CloseButtonText = "";
-                await changed.ShowAsync();
-            }
-        }
-        letInAgain++;
-        ShowLetIn();
-    }
-    /// After a pairing was removed: who can still use this PC when it's locked. Names
-    /// don't say which of them it was, so all are named until nobody is left.
-    async Task SayStillLetIn()
-    {
-        if (!LetIn.Here || LetIn.Devices() is { Count: 0 }) return;
-        var names = LetIn.Devices()?.Select(d => d.Name).ToList();
-        var still = Dialog(names is null ? T("Can’t read the list of allowed devices") : T("Still allowed when this PC is locked"),
-            new TextBlock
-            {
-                Text = names is null ? T("The device you removed may still be allowed to use this PC when it’s locked.") : T("This list is separate from paired devices. The device you removed may be listed below under another name.") + "\n\n" + string.Join("\n", names),
-                TextWrapping = TextWrapping.Wrap,
-            }, T("Remove all"));
-        still.CloseButtonText = names is null ? T("Cancel") : T("Keep");
-        still.DefaultButton = ContentDialogButton.None;
-        if (await still.ShowAsync() != ContentDialogResult.Primary) return;
-        await RunLetIn("clear");
-        await SayStillLetIn(); // declined, or it didn't work
     }
 
     ToggleSwitch ChoiceSwitch(string what)
@@ -1172,7 +987,7 @@ public sealed partial class MainWindow : Window
             status.Devices[0].LastSeen = (ulong)DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds();
             status.Devices[1].LastSeen = (ulong)DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds();
         }
-        if (screen is "share-ready" or "share-ask" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
+        if (screen is "share-ready" or "share-login-on" or "share-login-update" or "share-ask" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
         if (screen == "share-dictation-ready") (status.Dictation.State, status.Dictation.Have) = ("ready", status.Dictation.Total);
         if (screen == "share-dictation-failed") (status.Dictation.State, status.Dictation.Why) = ("failed", "Connection lost."); // English
         status.LoginPossible = true;
@@ -1186,7 +1001,7 @@ public sealed partial class MainWindow : Window
             status.Steps = Steps(false, false);
         else if (screen is not null) status.Steps = Steps(true, true); // a PC where only the microphone is left
         // A first start shares nothing yet, so it offers both ways to begin, as on the Mac.
-        return screen is "empty" or "share-off" or "share-off-let-in" or "share-trying" or "share-refused" ? null! : status;
+        return screen is "empty" or "share-off" or "share-off-login" or "share-trying" or "share-refused" ? null! : status;
     }
 
     static List<ShareStep> Steps(bool firewall, bool drivers) => [
@@ -1282,7 +1097,6 @@ public sealed partial class MainWindow : Window
         ShareError.IsOpen = share.Error.Length > 0;
         ShareOff.Visibility = st is null ? Visibility.Visible : Visibility.Collapsed;
         ShareOn.Visibility = st is null ? Visibility.Collapsed : Visibility.Visible;
-        ShowLetIn();
         ShowLogin(st);
         if (st is null) return;
         ViewerCard.Visibility = st.Viewer is null ? Visibility.Collapsed : Visibility.Visible;
@@ -1290,13 +1104,13 @@ public sealed partial class MainWindow : Window
         ShowAsk(st);
         loading = true;
         AllowSwitch.IsOn = st.AllowPairing;
-        AllowNote.Visibility = Shown(st.AllowPairing);
         PageSwitch.IsOn = share.Settings.Page;
         SoundSwitch.IsOn = st.Audio;
         loading = false;
         DeviceList.Children.Clear();
         if (st.Devices.Count == 0)
-            DeviceList.Children.Add(Row("\uE8EA", T("None yet"), T("Open Laminar on another device and choose this PC."), null, false));
+            DeviceList.Children.Add(Row("\uE8EA", T("Open Laminar on another device and choose this PC."), "", null, false));
+        var login = LetIn.Paired;
         foreach (var d in st.Devices)
         {
             var seen = d.Live ? T("Connected") : d.LastSeen is { } t ? Ago(DateTimeOffset.FromUnixTimeSeconds((long)t)) : T("Not connected yet");
@@ -1306,22 +1120,18 @@ public sealed partial class MainWindow : Window
             {
                 var text = new TextBlock
                 {
-                    Text = d.Added.Count == 0 ? T("This device will have to pair again to connect.")
-                        : F($"Remove all also removes devices paired using {d.Name}: {string.Join(", ", d.Added)}."),
+                    Text = d.Added.Count == 0 ? T("You’ll have to pair again to connect.")
+                        : F($"“Remove all” also removes {string.Join(", ", d.Added)}."),
                     TextWrapping = TextWrapping.Wrap,
                 };
                 var dialog = Dialog(F($"Remove {d.Name}?"), text, d.Added.Count == 0 ? T("Remove") : T("Remove all"));
                 if (d.Added.Count > 0) dialog.SecondaryButtonText = F($"Only {d.Name}");
                 var answer = await dialog.ShowAsync();
                 if (answer != ContentDialogResult.None)
-                {
                     share.Send(new { cmd = "remove", id = d.Id, only = answer == ContentDialogResult.Secondary });
-                    // The service for locked screens has a list of its own, with its own names.
-                    await SayStillLetIn();
-                }
             };
             UIElement actions = remove;
-            if (LetIn.Login && st.Login.Keys.TryGetValue(d.Id, out var key))
+            if (login && st.Login.Keys.TryGetValue(d.Id, out var key))
             {
                 seen += "\n" + T("Can’t answer permission prompts yet.");
                 var allow = new Button { Content = T("Allow…") };
@@ -1345,12 +1155,6 @@ public sealed partial class MainWindow : Window
         }
         StepList.Children.Clear();
         NeedList.Children.Clear();
-        // Setup brings the display and controller drivers, so they only show when it was
-        // declined or they are gone, and as one: Windows asks about both together.
-        var drivers = st.Steps.Where(s => !s.Done && (s.Id == "pads" || s.Id == "display" && share.Settings.VirtualDisplay)).ToList();
-        if (drivers.Count > 0)
-            StepList.Children.Add(Row("\uE946", T("Virtual display and controllers"),
-                T("Optional. Lets games on this PC use your device’s controller and gives each device a display sized to fit it."), SetUp(T("Set up…"), share.InstallDrivers), false));
         foreach (var step in st.Steps.Where(s => !s.Done && s.Id is not ("display" or "pads")))
         {
             var setUp = step.Id switch
@@ -1363,18 +1167,18 @@ public sealed partial class MainWindow : Window
             (step.Optional ? StepList : NeedList).Children.Add(Row(step.Optional ? "\uE946" : "\uE7BA", step.Called,
                 step.Id switch
                 {
-                    "firewall" => T("Replaces older firewall rules for Laminar. Windows may ask for administrator permission."),
-                    "mic" => T("Lets apps on this PC use another device’s microphone. Requires Steam."),
+                    "firewall" => T("Allow Laminar through Windows Firewall."),
+                    "mic" => T("Use another device’s microphone here. Needs Steam."),
                     _ => step.Optional ? T("Optional") : T("Needed"),
                 }, setUp, false));
         }
+        // Setup brings the display and controller drivers, so they only show when it was
+        // declined or they are gone, and as one: Windows asks about both together.
+        var drivers = st.Steps.Where(s => !s.Done && (s.Id == "pads" || s.Id == "display" && share.Settings.VirtualDisplay)).ToList();
+        if (drivers.Count > 0)
+            StepList.Children.Add(Row("\uE946", T("Virtual display and controllers"),
+                T("For games, and a display that fits each device."), SetUp(T("Set up…"), share.InstallDrivers), false));
         NeedGroup.Visibility = Shown(NeedList.Children.Count > 0);
-        // Everything that is done, in one line.
-        DoneList.Children.Clear();
-        var done = st.Steps.Where(s => s.Done).Select(s => s.Called).ToList();
-        if (done.Count > 0)
-            DoneList.Children.Add(Row("\uE73E", T("Already set up"),
-                string.Join(", ", done), null, false));
         ShowDictation(st.Dictation);
         ShowReach(st);
         Lines(NeedList);
@@ -1479,7 +1283,7 @@ public sealed partial class MainWindow : Window
     {
         var loadingBefore = loading;
         loading = true;
-        var size = d.Total > 0 ? ShareDictation.Megabytes(d.Total) : "559 MB";
+        var size = d.Total > 0 ? ShareDictation.Megabytes(d.Total) : "541 MB";
         DictationSwitch.IsOn = d.State is "downloading" or "ready";
         DictationBar.Visibility = Shown(d.State == "downloading");
         DictationBar.Value = d.Total > 0 ? (double)d.Have / d.Total : 0;
@@ -1488,11 +1292,11 @@ public sealed partial class MainWindow : Window
         var note = d.State switch
         {
             "downloading" => F($"Downloading speech model: {ShareDictation.Megabytes(d.Have)} of {size}"),
-            "ready" => T("Your speech is turned into text on this PC. Laminar never saves recordings."),
+            "ready" => T("Recordings are never saved."),
             "failed" when d.Why.Length > 0 => T(d.Why),
             "failed" => T("Couldn’t download the speech model.") + " " + T("Turn dictation on to try again."),
             _ when here => F($"The speech model is still on this PC ({size})."),
-            _ => F($"Downloads NVIDIA’s {size} speech model ([license])."),
+            _ => F($"Downloads a {size} speech model from NVIDIA ([license])."),
         };
         if (note != dictated)
         {
@@ -1594,7 +1398,7 @@ public sealed partial class MainWindow : Window
         if (!allowed) share.Refuse(Refused);
     }
 
-    static string Asking => T("Setting up… Windows may ask for permission.");
+    static string Asking => T("Waiting for permission…");
 
     /// The page says what is going on until the end of a using block. After a few
     /// seconds it also says where a Windows question may be hiding.
@@ -1604,13 +1408,13 @@ public sealed partial class MainWindow : Window
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(6);
         timer.IsRepeating = false;
-        timer.Tick += (_, _) => { if (share.Busy == what) share.Begin($"{what} {T("If nothing happens, look for a window behind this one.")}"); };
+        timer.Tick += (_, _) => { if (share.Busy == what) share.Begin($"{what} {T("Check behind this window.")}"); };
         timer.Start();
         return new Ends(() => { timer.Stop(); share.End(); });
     }
     sealed class Ends(Action end) : IDisposable { public void Dispose() => end(); }
 
-    static string Refused => T("Sharing is still off. Turn it on again, and choose Yes if Windows asks for permission.");
+    static string Refused => T("Try sharing again and choose Yes if Windows asks.");
 
     void OnShareDisconnect(object sender, RoutedEventArgs e) => share.Send(new { cmd = "disconnect" });
     // Where viewers can reach this PC.
@@ -1623,7 +1427,6 @@ public sealed partial class MainWindow : Window
         NetworkChoice.Visibility = choice ? Visibility.Visible : Visibility.Collapsed;
         NetworkFixed.Visibility = choice ? Visibility.Collapsed : Visibility.Visible;
         NetworkChoice.SelectedIndex = st.Lan ? 1 : 0;
-        NetworkNote.Visibility = Shown(st.Lan);
         PublicRow.Visibility = Shown(open && st.Lan);
         PublicSwitch.IsOn = st.PublicNetworks;
         loading = loadingBefore;

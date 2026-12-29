@@ -78,12 +78,6 @@ public sealed class Viewer : IDisposable
         if (window != 0) { Native.ShowWindow(window, 9); Native.SetForegroundWindow(window); }
     }
 
-    /// It may put a window of Windows' own in front, such as Windows Hello's question.
-    public void MayComeForward()
-    {
-        try { if (!process.HasExited) Native.AllowSetForegroundWindow(process.Id); } catch (InvalidOperationException) { }
-    }
-
     public bool Running => !process.HasExited;
 
     /// End it. Exited follows.
@@ -105,6 +99,4 @@ static partial class Native
     internal static partial int ShowWindow(nint window, int command);
     [System.Runtime.InteropServices.LibraryImport("user32.dll")]
     internal static partial int SetForegroundWindow(nint window);
-    [System.Runtime.InteropServices.LibraryImport("user32.dll")]
-    internal static partial int AllowSetForegroundWindow(int process);
 }

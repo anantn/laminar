@@ -15,7 +15,7 @@
 //! - [door]: what the door and the hand say to each other, and the door's limits
 //! - [jpeg]: how large a part of a picture really is
 //! - [view]: the viewer's side: what to show, and when it may be answered
-//! - [allow]: letting a device in with a code, and the list of those let in
+//! - [allow]: paired keys and Windows permission prompts
 pub mod allow;
 pub mod door;
 pub mod hand;

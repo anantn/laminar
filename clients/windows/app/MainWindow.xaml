@@ -52,21 +52,10 @@
               <RowDefinition Height="Auto" />
               <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <Button x:Name="MoreButton" HorizontalAlignment="Right" VerticalAlignment="Top"
-                    Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="{local:Tr Text='More options'}"
-                    AutomationProperties.Name="{local:Tr Text='More options'}">
-              <FontIcon Glyph="&#xE712;" FontSize="16" />
-              <Button.Flyout>
-                <MenuFlyout Placement="BottomEdgeAlignedRight">
-                  <MenuFlyoutItem Text="{local:Tr Text='Rename…'}" Click="OnRename">
-                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8AC;" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                  <MenuFlyoutSeparator />
-                  <MenuFlyoutItem Text="{local:Tr Text='Remove…'}" Click="OnForget">
-                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74D;" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                </MenuFlyout>
-              </Button.Flyout>
+            <Button HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnRename"
+                    Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="{local:Tr Text='Rename…'}"
+                    AutomationProperties.Name="{local:Tr Text='Rename…'}">
+              <FontIcon Glyph="&#xE70F;" FontSize="16" />
             </Button>
 
             <StackPanel Grid.Row="1" HorizontalAlignment="Center" Spacing="4" Margin="0,24,0,28">
@@ -94,17 +83,6 @@
               <InfoBar x:Name="ErrorBar" Severity="Error" IsOpen="False" Margin="0,0,0,8" />
               <!-- What to connect with: the rows the viewer gives for every computer (ShowChoices). -->
               <StackPanel x:Name="ChoiceRows" Spacing="4" />
-              <Border x:Name="PcLoginCard" Style="{StaticResource Card}" Visibility="Collapsed">
-                <Grid ColumnSpacing="16">
-                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <FontIcon Glyph="&#xE72E;" FontSize="20" VerticalAlignment="Center"/>
-                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Text="{local:Tr Text='Sign in remotely'}" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="PcLoginNote" Style="{StaticResource CardNote}" TextWrapping="Wrap"/>
-                  </StackPanel>
-                  <TextBlock x:Name="PcLoginValue" Grid.Column="2" VerticalAlignment="Center"/>
-                </Grid>
-              </Border>
               <Border x:Name="LockedCard" Style="{StaticResource Card}" Visibility="Collapsed">
                 <Grid ColumnSpacing="16">
                   <Grid.ColumnDefinitions>
@@ -114,19 +92,10 @@
                   </Grid.ColumnDefinitions>
                   <FontIcon Glyph="&#xE72E;" FontSize="20" VerticalAlignment="Center" />
                   <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock x:Name="LockedTitle" TextWrapping="Wrap" />
+                    <TextBlock Text="{local:Tr Text='Sign in remotely'}" TextWrapping="Wrap" />
                     <TextBlock x:Name="LockedNote" Style="{StaticResource CardNote}" TextWrapping="Wrap" Visibility="Collapsed" />
                   </StackPanel>
-                  <TextBlock x:Name="LockedValue" Grid.Column="2" VerticalAlignment="Center" Visibility="Collapsed" />
-                  <Button x:Name="LockedSetUp" Grid.Column="2" Content="{local:Tr Text='Set up'}" VerticalAlignment="Center" Click="OnLockedSetUp" />
-                  <DropDownButton x:Name="LockedOn" Grid.Column="2" Content="{local:Tr Text='On'}" VerticalAlignment="Center">
-                    <DropDownButton.Flyout>
-                      <MenuFlyout>
-                        <MenuFlyoutItem x:Name="LockedAgain" Text="{local:Tr Text='Set up again'}" Click="OnLockedSetUp" />
-                        <MenuFlyoutItem Text="{local:Tr Text='Turn off'}" Click="OnLockedOff" />
-                      </MenuFlyout>
-                    </DropDownButton.Flyout>
-                  </DropDownButton>
+                  <TextBlock x:Name="LockedValue" Grid.Column="2" VerticalAlignment="Center" />
                 </Grid>
               </Border>
               <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="16,12" MinHeight="68"
@@ -146,6 +115,8 @@
                   <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center" />
                 </Grid>
               </Button>
+              <Button Content="{local:Tr Text='Remove…'}" Click="OnForget" Margin="0,12,0,0"
+                      Foreground="{ThemeResource SystemFillColorCriticalBrush}" Style="{StaticResource SubtleButtonStyle}" />
             </StackPanel>
           </Grid>
           </Grid>
@@ -189,8 +160,8 @@
                       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                       <FontIcon Glyph="&#xE8AF;" FontSize="20" VerticalAlignment="Center" />
                       <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="{local:Tr Text='Windows will ask for administrator permission'}" TextWrapping="Wrap" />
-                        <TextBlock Style="{StaticResource CardNote}" Text="{local:Tr Text='Windows will ask to let Laminar through the firewall, and may ask to install drivers signed by SignPath Foundation. Only devices you pair can connect.'}" />
+                        <TextBlock Text="{local:Tr Text='Windows will ask for permission'}" TextWrapping="Wrap" />
+                        <TextBlock Style="{StaticResource CardNote}" Text="{local:Tr Text='For the firewall, and drivers signed by SignPath Foundation.'}" />
                       </StackPanel>
                     </Grid>
                   </Border>
@@ -200,12 +171,6 @@
             <Border x:Name="LoginOffCard" Style="{StaticResource Group}" Visibility="Collapsed">
               <StackPanel x:Name="LoginOffList"/>
             </Border>
-            <!-- Devices that were let in can still use this PC when it's locked, so they are here too -->
-            <StackPanel x:Name="LetInOffPart" Spacing="12" Visibility="Collapsed">
-              <TextBlock Text="{local:Tr Text='Use this PC when it’s locked'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
-              <Border Style="{StaticResource Group}"><StackPanel x:Name="LetInOffList" /></Border>
-            </StackPanel>
-
             <!-- On -->
             <StackPanel x:Name="ShareOn" Spacing="12" Visibility="Collapsed">
               <!-- What is going on, or waits for an answer -->
@@ -251,7 +216,7 @@
                     <Grid ColumnSpacing="16">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                       <FontIcon Glyph="&#xE968;" FontSize="20" VerticalAlignment="Center" />
-                      <TextBlock Text="{local:Tr Text='This PC’s address'}" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap" />
+                      <TextBlock Text="{local:Tr Text='Address'}" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap" />
                       <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <ContentPresenter x:Name="ReachFirst" VerticalAlignment="Center" />
                         <Button x:Name="ReachMore" Content="{local:Tr Text='More'}" Click="OnReachMore" />
@@ -265,7 +230,7 @@
                       <FontIcon Glyph="&#xE701;" FontSize="20" VerticalAlignment="Center" />
                       <StackPanel Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock Text="{local:Tr Text='Share on'}" TextWrapping="Wrap" />
-                        <TextBlock x:Name="NetworkNote" Style="{StaticResource CardNote}" Text="{local:Tr Text='Others can see this PC’s name but can’t connect without pairing.'}" />
+                        <TextBlock Style="{StaticResource CardNote}" Text="{local:Tr Text='Only paired devices can connect.'}" />
                       </StackPanel>
                       <Grid Grid.Column="2" VerticalAlignment="Center">
                         <ComboBox x:Name="NetworkChoice" SelectionChanged="OnNetworkChanged" AutomationProperties.Name="{local:Tr Text='Share on'}">
@@ -282,7 +247,7 @@
                       <FontIcon Glyph="&#xE774;" FontSize="20" VerticalAlignment="Center" />
                       <StackPanel Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock Text="{local:Tr Text='Share on public networks'}" TextWrapping="Wrap" />
-                        <TextBlock Text="{local:Tr Text='Windows may mark your home network as public too. This also covers public Wi-Fi, such as at a café.'}" Style="{StaticResource CardNote}" />
+                        <TextBlock Text="{local:Tr Text='For cafés and hotels, or if Windows calls your home network public.'}" Style="{StaticResource CardNote}" />
                       </StackPanel>
                       <ToggleSwitch x:Name="PublicSwitch" Grid.Column="2" Style="{StaticResource RowSwitch}" Toggled="OnPublicToggled"
                                     AutomationProperties.Name="{local:Tr Text='Share on public networks'}" />
@@ -292,11 +257,7 @@
                     <Grid ColumnSpacing="16">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                       <FontIcon Glyph="&#xE8FA;" FontSize="20" VerticalAlignment="Center" />
-                      <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="{local:Tr Text='Let new devices pair'}" TextWrapping="Wrap" />
-                        <TextBlock x:Name="AllowNote" Text="{local:Tr Text='To pair a new device, type its code here or allow it on a paired phone.'}" TextWrapping="Wrap"
-                                   Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                      </StackPanel>
+                      <TextBlock Text="{local:Tr Text='Let new devices pair'}" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap" />
                       <ToggleSwitch x:Name="AllowSwitch" Grid.Column="2" Style="{StaticResource RowSwitch}" Toggled="OnAllowToggled"
                                     AutomationProperties.Name="{local:Tr Text='Let new devices pair'}" />
                     </Grid>
@@ -306,12 +267,12 @@
                       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                       <FontIcon Glyph="&#xE8A7;" FontSize="20" VerticalAlignment="Center" />
                       <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="{local:Tr Text='Use this PC from a browser'}" TextWrapping="Wrap" />
+                        <TextBlock Text="{local:Tr Text='Use from a browser'}" TextWrapping="Wrap" />
                         <TextBlock x:Name="PageNote" Style="{StaticResource CardNote}" />
                         <HyperlinkButton x:Name="PageLink" Content="{local:Tr Text='Open Tailscale settings'}" Padding="0,2" />
                       </StackPanel>
                       <ToggleSwitch x:Name="PageSwitch" Grid.Column="2" Style="{StaticResource RowSwitch}" Toggled="OnPageToggled"
-                                    AutomationProperties.Name="{local:Tr Text='Use this PC from a browser'}" />
+                                    AutomationProperties.Name="{local:Tr Text='Use from a browser'}" />
                     </Grid>
                   </Border>
                   <Border x:Name="PageRow" Style="{StaticResource GroupRow}">
@@ -327,17 +288,10 @@
               <TextBlock Text="{local:Tr Text='Paired devices'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
               <Border Style="{StaticResource Group}"><StackPanel x:Name="DeviceList" /></Border>
 
-              <Border x:Name="LoginCard" Style="{StaticResource Group}" Visibility="Collapsed">
-                <StackPanel x:Name="LoginList"/>
-              </Border>
-              <StackPanel x:Name="LetInPart" Spacing="12" Visibility="Collapsed">
-                <TextBlock Text="{local:Tr Text='Use this PC when it’s locked'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
-                <Border Style="{StaticResource Group}"><StackPanel x:Name="LetInList" /></Border>
-              </StackPanel>
-
               <TextBlock Text="{local:Tr Text='This PC'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
               <Border Style="{StaticResource Group}">
                 <StackPanel x:Name="PcGroup">
+                  <StackPanel x:Name="LoginList" />
                   <Border Style="{StaticResource GroupRow}">
                     <Grid ColumnSpacing="16">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -365,7 +319,6 @@
                       </StackPanel>
                     </Grid>
                   </Border>
-                  <StackPanel x:Name="DoneList" />
                 </StackPanel>
               </Border>
             </StackPanel>

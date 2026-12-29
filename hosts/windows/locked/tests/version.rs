@@ -4,12 +4,12 @@ mod common;
 use std::path::Path;
 
 /// VERSION, and the sources it stands for.
-const KNOWN: (u32, u64) = (4, 0xcd7f965b72b7b484);
+const KNOWN: (u32, u64) = (5, 0x6e75a85a97cb78e2);
 
 #[test]
 fn a_change_of_the_service_has_a_number() {
     let mut hash = 0xcbf2_9ce4_8422_2325;
-    for folder in ["src", "../../../core/locked/src", "../../../core/code/src"] {
+    for folder in ["src", "../../../core/locked/src"] {
         common::add(&mut hash, &Path::new(env!("CARGO_MANIFEST_DIR")).join(folder));
     }
     let now = (laminar_keeper::VERSION, hash);

@@ -10,18 +10,13 @@
 //!   (answers arrive in any order; probes run in parallel)
 //! - `{"op":"find","address"}` → `{"op":"find","address","found"}`: the address
 //!   to use for what someone typed (`viewer::find`)
-//! - `{"op":"choices","address"}` → `{"op":"choices","address","rows","locked","mac"}`: its page's rows
+//! - `{"op":"choices","address"}` → `{"op":"choices","address","rows","login"}`: its page's rows
 //!   in order (`shell::rows`), each a `{"what","title","note"}` with `"on"` for a switch,
 //!   or `"all":[[name,value]],"now":place` for a list. `"ask":true` also asks the
 //!   computer what it can start in and show now, and replies again once it has answered
 //! - `{"op":"choose","address","what","name","value"}` → the new `choices`; a switch has
 //!   only a value, 0 or 1
-//! - locked in choices: 0 unavailable, 1 can be set up, 2 already set up.
-//!   Mac login window: 2 allowed by code, 3 off, 4 on by pairing, 5 changed.
-//! - `{"op":"join","address"}` → `{"op":"join","address","code"}` with the 4 digits to type
-//!   there, and once `{"op":"join","address","end"}`: joined, wrong, unreachable, slow,
-//!   disagreed, stopped or lost. `{"op":"join-stop"}` ends it, `{"op":"unjoin","address"}`
-//!   takes this PC's side of it away and answers with the `choices`
+//! - login is {"value","note"}.
 //! - `{"op":"adopt","address","options"}` → the new `choices`, after taking over what
 //!   an app before 2026-12-23 kept for it in app.json
 //! - `{"op":"forget","address"}` → the new `list`
@@ -32,13 +27,12 @@
 //!   `history_delete` → past sessions with that computer (see `past::answer`);
 //!   each reply repeats `op`, `address` and `ask`, and has `error` if it failed
 use super::{computers_path, load, locked, mic, past, past::Past, storage, shell, shell::Kind};
-use laminar_live::locked::{Locked, LockedEnd, live_locked_stop};
+use locked::System;
 use anyhow::{Context, Result};
 use laminar_live::viewer::Viewer;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
-use std::sync::Arc;
 use std::time::Instant;
 
 fn send(reply: Value) {
@@ -55,13 +49,21 @@ fn list() -> Result<Value> {
     Ok(json!({"op": "list", "computers": computers}))
 }
 
-fn reach(system: locked::System, mac: impl FnOnce() -> u8, access: impl FnOnce() -> Option<bool>) -> u8 {
-    if system == locked::System::Mac { return mac(); }
-    if !system.sign_in() { return 0 }
-    match access() {
-        None => 0,
-        Some(false) => 1,
-        Some(true) => 2,
+// Only for the computer's page. The session still checks each key separately.
+pub fn login(system: System, saved: &[u8], name: &str) -> (&'static str, String) {
+    use laminar_live::locked::{mac_login, prompts};
+    let on = (tr!("On"), String::new());
+    let off = tr!("Off");
+    let windows = system == System::Windows;
+    match mac_login(saved) {
+        Err(_) => (off, locked::changed(name)),
+        Ok(Some(_)) if !windows => on,
+        Ok(Some(_)) => match prompts(saved) {
+            Ok(Some(Some(_))) => on,
+            Err(_) => (on.0, tr!("Can’t answer permission prompts. Remove {name} here and pair again.", name = name)),
+            _ => (on.0, tr!("Can’t answer permission prompts yet. Choose “Allow…” on {name}.", name = name)),
+        },
+        Ok(None) => (off, tr!("Turn on “Sign in remotely” on {name}, then connect once.", name = name)),
     }
 }
 
@@ -79,11 +81,11 @@ fn choices(set: &shell::Settings, address: &str) -> Value {
         row
     });
     let system = set.system(address);
-    let locked = reach(system, || locked::mac_row(address), || locked::possible().then(|| locked::allowed(address)));
-    let prompts = if system == locked::System::Windows { locked::prompt_row(address) } else { None };
-    let locked = prompts.unwrap_or(locked);
-    let login = if system == locked::System::Windows { locked::pc_row(address) } else { 0 };
-    json!({"op": "choices", "address": address, "rows": rows.collect::<Vec<_>>(), "login": login, "locked": locked, "switch": prompts.is_some(), "mac": system == locked::System::Mac})
+    let hosts = computers_path().and_then(|path| load(&path)).unwrap_or_default();
+    let saved = hosts.iter().find(|c| c.address == address).map_or(&[][..], |c| &c.saved[..]);
+    let (value, note) = login(system, saved, "{name}");
+    let login = json!({"value": value, "note": note});
+    json!({"op": "choices", "address": address, "rows": rows.collect::<Vec<_>>(), "login": login})
 }
 
 /// What a request asks for. A value can be a place in a list that has changed since:
@@ -136,27 +138,8 @@ fn history(open: &mut HashMap<String, Past>, address: &str, request: &Value) -> 
     past::answer(open.get_mut(address).unwrap(), request)
 }
 
-/// Lets this PC into another one's locked screens, for as long as it takes.
-fn join(address: String, link: Arc<Locked>) {
-    std::thread::spawn(move || {
-        let end = locked::join(&address, &link, |code| send(json!({"op": "join", "address": address, "code": code})));
-        let end = match end {
-            LockedEnd::Joined => "joined",
-            LockedEnd::WrongCode => "wrong",
-            LockedEnd::Unreachable => "unreachable",
-            LockedEnd::Slow => "slow",
-            LockedEnd::Disagreed => "disagreed",
-            LockedEnd::Stopped => "stopped",
-            _ => "lost",
-        };
-        send(json!({"op": "join", "address": address, "end": end}));
-        change(&address, |_| ());
-    });
-}
-
 pub fn run() -> Result<()> {
     let mut open = HashMap::new();
-    let mut joining: Option<Arc<Locked>> = None;
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         let Ok(request) = serde_json::from_str::<Value>(&line) else { continue };
@@ -196,16 +179,6 @@ pub fn run() -> Result<()> {
             }
             Some("choose") => change(&address, |set| pick(set, &address, &request)),
             Some("adopt") => change(&address, |set| adopt(set, &address, &request["options"])),
-            Some("join" | "join-stop") => {
-                joining.take().iter().for_each(|link| live_locked_stop(link));
-                if request["op"] == "join" && shell::settings().system(&address) == locked::System::Windows {
-                    join(address, joining.insert(Arc::default()).clone());
-                }
-            }
-            Some("unjoin") => {
-                let _ = locked::forget(&address);
-                change(&address, |_| ());
-            }
             Some(op) if op.starts_with("history") => {
                 let mut reply = history(&mut open, &address, &request)
                     .unwrap_or_else(|e| json!({"error": format!("{e:#}")}));
@@ -251,25 +224,50 @@ pub fn run() -> Result<()> {
 
 #[test]
 fn a_mac_only_answers_before_sign_in() {
-    use locked::System;
     let mut set: shell::Settings = serde_json::from_value(json!({"windows": ["pc"]})).unwrap();
     let pc = set.system("pc");
     assert!(pc.in_session() && pc.sign_in());
-    assert_eq!(reach(set.system("new"), || panic!(), || panic!()), 0);
+    assert_eq!(choices(&set, "new")["login"]["value"], "Off"); // English
     set.set_system("pc", System::of(true, false));
     let saved: shell::Settings = serde_json::from_value(serde_json::to_value(set).unwrap()).unwrap();
     let mac = saved.system("pc");
     assert_eq!(mac, System::Mac);
     assert!(saved.windows.is_empty());
-    assert_eq!(choices(&saved, "pc")["mac"], true);
-    for row in [2, 3, 4, 5] {
-        assert_eq!(reach(mac, || row, || panic!("No Windows Hello for a Mac")), row);
-    }
-    assert_eq!(reach(pc, || panic!(), || None), 0);
-    assert_eq!(reach(pc, || panic!(), || Some(false)), 1);
-    assert_eq!(reach(pc, || panic!(), || Some(true)), 2);
+    assert!(choices(&saved, "pc")["login"].is_object());
     assert!(!mac.in_session() && mac.sign_in());
     assert!(locked::signed_in(mac) > Instant::now() + std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn sign_in_on_the_computers_page() {
+    let mut saved = json!({
+        "pin": "desk", "cert": [], "secret": [], "key": [],
+        "login": {"mine": format!("{}==", "A".repeat(86)), "changed": false, "windows": true,
+            "mac": {"key": "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "port": 8795}}
+    });
+    let row = |system, data: &Value| login(system, &serde_json::to_vec(data).unwrap(), "desk");
+    let on = ("On", String::new()); // English
+    let off = ("Off", "Turn on “Sign in remotely” on desk, then connect once.".into()); // English
+    let changed = ("Off", "desk looks like a different computer. Remove it here and pair again.".into()); // English
+    for granted in ["Sign", "Bare"] { // English
+        saved["login"]["prompts"] = granted.into();
+        assert_eq!(row(System::Windows, &saved), on);
+    }
+    for missing in [Value::Null, "Off".into()] { // English
+        saved["login"]["prompts"] = missing;
+        assert_eq!(row(System::Windows, &saved), ("On", "Can’t answer permission prompts yet. Choose “Allow…” on desk.".into())); // English
+    }
+    saved["login"]["prompts"] = "Changed".into(); // English
+    assert_eq!(row(System::Windows, &saved), ("On", "Can’t answer permission prompts. Remove desk here and pair again.".into())); // English
+    for system in [System::Windows, System::Mac, System::Other] {
+        if system != System::Windows { assert_eq!(row(system, &saved), on); }
+        saved["login"]["off"] = true.into();
+        assert_eq!(row(system, &saved), off);
+        saved["login"]["changed"] = true.into();
+        assert_eq!(row(system, &saved), changed);
+        saved["login"]["changed"] = false.into();
+        saved["login"]["off"] = false.into();
+    }
 }
 
 #[test]

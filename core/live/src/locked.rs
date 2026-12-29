@@ -5,10 +5,9 @@ use anyhow::{Result, anyhow, bail};
 use base64ct::{Base64, Encoding};
 use laminar_locked::{
     Bad,
-    allow::{self, Asking, JOIN, Pc, RECORD},
     hand::PERSON,
     line::{Key, MOST, frame, unframe},
-    person::{Kind, Person, SIGNATURE},
+    person::SIGNATURE,
     say::{Text, typable},
     view::{Act, Show, View},
 };
@@ -22,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What live_locked_open and live_locked_join give back.
+/// What live_locked_open gives back.
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum LockedEnd {
@@ -39,25 +38,19 @@ pub enum LockedEnd {
     Disagreed,
     /// Another device has the place.
     Busy,
-    /// Join: it worked.
-    Joined,
-    /// Join: other digits were typed at the PC.
-    WrongCode,
     /// The person took longer than a minute to agree.
-    Slow,
+    Slow = 8,
 }
 /// What is shown or asked, through the one callback.
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum LockedWhat {
-    /// Join: show these digits (`bytes`), to be typed at the PC.
-    Code = 0,
     /// Let the security chip sign `bytes` (SHA-256 with P-256, or RSA with
     /// PKCS#1 v1.5), for which the person shows a face or a finger. Write the
     /// signature to `out` and return its length, or 0 if the person doesn't
     /// agree. It may take its time, up to a minute. live_locked_stop can't end
     /// this call: take the question for the face or finger away yourself.
-    Sign,
+    Sign = 1,
     /// The PC has let this device in.
     Ready,
     /// `kind` 1 a permission prompt, 2 locked, 3 nobody is signed in; `width`
@@ -98,7 +91,7 @@ impl LockedShow {
         unsafe { std::slice::from_raw_parts(self.bytes, self.n) }
     }
 }
-/// Called on the thread that runs live_locked_open or live_locked_join.
+/// Called on the thread that runs live_locked_open.
 pub type LockedCall = extern "C" fn(context: *mut c_void, show: &LockedShow, out: *mut u8, room: usize) -> usize;
 
 pub(crate) fn public(text: &str) -> Option<[u8; 32]> {
@@ -246,12 +239,17 @@ pub fn verified(live: &mut crate::Live) -> Option<Vec<u8>> {
     Some(link.saved.clone())
 }
 
-/// Only a pairing made at a login switch can skip the signature.
-/// A credential kept after entering a code always has the original shape.
+/// Keep the paired credential layout, including the empty name.
+#[derive(Serialize, Deserialize)]
+struct Pc {
+    key: [u8; 32],
+    name: String,
+    port: u16,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Kept {
-    Code { key: String, pc: Pc },
     Prompt { prompt_key: String, pc: Pc, sign: bool },
     Login { login_key: String, pc: Pc, #[serde(default)] windows: bool },
 }
@@ -259,7 +257,7 @@ enum Kept {
 impl Kept {
     fn parts(&self) -> (&str, &Pc) {
         match self {
-            Self::Code { key, pc } | Self::Login { login_key: key, pc, .. } | Self::Prompt { prompt_key: key, pc, .. } => (key, pc),
+            Self::Login { login_key: key, pc, .. } | Self::Prompt { prompt_key: key, pc, .. } => (key, pc),
         }
     }
 }
@@ -267,7 +265,6 @@ impl Kept {
 impl Drop for Kept {
     fn drop(&mut self) {
         match self {
-            Self::Code { key, .. } => key.zeroize(),
             Self::Prompt { prompt_key, .. } => prompt_key.zeroize(),
             Self::Login { login_key, .. } => login_key.zeroize(),
         }
@@ -402,7 +399,6 @@ impl Locked {
         let mut wire = self.dial(host, pc.port)?;
         let now = self.now();
         let (view, first) = match &kept {
-            Kept::Code { .. } => View::new(&key, &pc.key, now),
             Kept::Login { windows: true, .. } => View::paired(&key, &pc.key, now),
             Kept::Login { .. } => View::login(&key, &pc.key, now),
             Kept::Prompt { sign, .. } => View::prompt(&key, &pc.key, now, *sign),
@@ -461,10 +457,6 @@ impl Locked {
         act(self, Act::Press(key)) == 1
     }
 
-    /// live_locked_join with a key for RSA, as Windows Hello has.
-    pub fn join_with_rsa(&self, host: &str, name: &str, public: Vec<u8>, call: &mut dyn FnMut(&LockedShow, &mut [u8]) -> usize) -> End<String> {
-        self.join((host, JOIN), name, Person { kind: Kind::Rsa, public }, call)
-    }
     /// Whether the PC's service answers there. Asks nobody for a face or finger.
     pub fn answers(&self, kept: &str, host: &str) -> bool {
         let there = serde_json::from_str::<Kept>(kept).is_ok_and(|k| {
@@ -473,58 +465,6 @@ impl Locked {
         });
         self.close(LockedEnd::Lost);
         there
-    }
-
-    fn join(&self, at: (&str, u16), name: &str, person: Person, call: &mut dyn FnMut(&LockedShow, &mut [u8]) -> usize) -> End<String> {
-        let joined = self.let_in(at, name, person, call);
-        let end = self.close(LockedEnd::Joined);
-        // The PC has written this device down: kept, stopped or not.
-        joined.map_err(|why| if end == LockedEnd::Stopped { end } else { why })
-    }
-    /// Shows a code, waits up to 5 minutes until the PC's window is open, and
-    /// gives what has to be kept.
-    fn let_in(
-        &self,
-        (host, port): (&str, u16),
-        name: &str,
-        person: Person,
-        call: &mut dyn FnMut(&LockedShow, &mut [u8]) -> usize,
-    ) -> End<String> {
-        let (key, code) = (Key::new(), laminar_code::code());
-        // A key the PC wouldn't take is noticed before anyone types something.
-        person.sound().map_err(|_| LockedEnd::Disagreed)?;
-        let (asking, first) = Asking::new(&code, &allow::name(name)).map_err(|_| LockedEnd::Refused)?;
-        call(&LockedShow::new(LockedWhat::Code, code.as_bytes()), &mut []);
-        let until = Instant::now() + Duration::from_secs(300);
-        let mut wire = loop {
-            match self.dial(host, port) {
-                Err(LockedEnd::Unreachable) if Instant::now() < until && !self.stopped() => {
-                    std::thread::sleep(Duration::from_secs(1))
-                }
-                it => break it?,
-            }
-        };
-        // `closed` is what it means when the PC ends it here.
-        let mut next = |record: &[u8], secs: u64, closed: LockedEnd| {
-            wire.stream.write_all(&frame(record)).map_err(|_| LockedEnd::Lost)?;
-            let until = Instant::now() + Duration::from_secs(secs);
-            loop {
-                match wire.next(Duration::from_secs(1), RECORD) {
-                    Ok(Some(record)) => return Ok(record),
-                    Ok(None) if Instant::now() < until => {}
-                    Err(e) if e.is::<Closed>() => return Err(closed),
-                    _ => return Err(LockedEnd::Lost),
-                }
-            }
-        };
-        let typed = asking.typed(&next(&first, 300, LockedEnd::Lost)?).map_err(|_| LockedEnd::Lost)?;
-        let signed = sign(&typed.to_sign(), call)?;
-        let (waiting, sealed) = typed.keys(&key, person, signed).map_err(|_| LockedEnd::Lost)?;
-        // The PC ends it without a word when it can't open this.
-        let done = next(&sealed, 30, LockedEnd::WrongCode)?;
-        let pc = waiting.done(&done).map_err(|_| LockedEnd::WrongCode)?;
-        let kept = Kept::Code { key: Base64::encode_string(&key.save()[..]), pc };
-        serde_json::to_string(&kept).map_err(|_| LockedEnd::Lost)
     }
 }
 fn load(key: &str) -> Result<Key> {
@@ -541,15 +481,6 @@ fn sign(said: &[u8], call: &mut dyn FnMut(&LockedShow, &mut [u8]) -> usize) -> E
     }
 }
 
-/// The other side ended it.
-#[derive(Debug)]
-struct Closed;
-impl std::fmt::Display for Closed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("closed")
-    }
-}
-impl std::error::Error for Closed {}
 struct Wire {
     stream: TcpStream,
     got: Vec<u8>,
@@ -563,11 +494,11 @@ impl Wire {
         let mut buf = vec![0; 1 << 16];
         self.stream.set_read_timeout(Some(most))?;
         match self.stream.read(&mut buf) {
-            Ok(0) => bail!(Closed),
+            Ok(0) => bail!("closed"),
             Ok(n) => self.got.extend(&buf[..n]),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
             // Windows says the second.
-            Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => bail!(Closed),
+            Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => bail!("closed"),
             Err(e) => return Err(e.into()),
         }
         unframe(&mut self.got, longest).map_err(|Bad| anyhow!("too long"))
@@ -598,7 +529,6 @@ pub extern "C" fn live_locked_stop(l: &Locked) {
 /// No Sign callback for this secret. Wipe it after use. No extra storage needed.
 /// 0 means unavailable. -1 means the login key changed. Refuse all login attempts
 /// until unpaired and paired again. -2 means the buffer is too small.
-/// Credentials from live_locked_join still require Sign. Never change their format.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn live_locked_mac(saved: *const u8, length: usize, out: *mut c_char, room: usize) -> i32 {
     unsafe { write_credential(saved, length, out, room, false) }
@@ -636,7 +566,7 @@ unsafe fn write_credential(saved: *const u8, length: usize, out: *mut c_char, ro
     }
 }
 /// Runs until it is over, on a thread of its own. Returns why it ended.
-/// Pass kept from live_locked_join or live_locked_mac and a host without a port.
+/// Pass kept from live_locked_mac or live_locked_prompt and a host without a port.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn live_locked_open(
     l: &Locked,
@@ -648,33 +578,6 @@ pub unsafe extern "C" fn live_locked_open(
     let (kept, host) = unsafe { (CStr::from_ptr(kept), CStr::from_ptr(host)) };
     let mut call = |show: &LockedShow, out: &mut [u8]| call(context, show, out.as_mut_ptr(), out.len());
     l.open(&kept.to_string_lossy(), &host.to_string_lossy(), &mut call)
-}
-/// Lets this device into the PC at `host`, for its locked screens. On a thread
-/// of its own, as long as the person needs. `rsa` 0: the chip's public key is
-/// for P-256. `public` is that key as SubjectPublicKeyInfo (DER). With
-/// LockedEnd_Joined `out` has what to keep, as a string: a secret (2 kB is enough).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn live_locked_join(
-    l: &Locked,
-    host: *const c_char,
-    name: *const c_char,
-    rsa: i32,
-    public: *const u8,
-    n: usize,
-    call: LockedCall,
-    context: *mut c_void,
-    out: *mut c_char,
-    room: usize,
-) -> LockedEnd {
-    let (host, name) = unsafe { (CStr::from_ptr(host), CStr::from_ptr(name)) };
-    let public = unsafe { std::slice::from_raw_parts(public, n) }.to_vec();
-    let person = Person { kind: if rsa == 0 { Kind::P256 } else { Kind::Rsa }, public };
-    let mut call = |show: &LockedShow, out: &mut [u8]| call(context, show, out.as_mut_ptr(), out.len());
-    match l.join((&host.to_string_lossy(), JOIN), &name.to_string_lossy(), person, &mut call) {
-        Ok(kept) if unsafe { crate::ffi::write_text(&kept, out, room) } < room => LockedEnd::Joined,
-        Ok(_) => LockedEnd::Lost,
-        Err(end) => end,
-    }
 }
 /// This picture is on the screen now.
 #[unsafe(no_mangle)]
@@ -721,8 +624,9 @@ fn act(l: &Locked, act: Act) -> i32 {
 mod tests {
     use super::*;
     use laminar_locked::{
-        allow::{List, Request},
-        hand::{Do, Hand},
+        allow::{Grants, login::{Change, Pairing}},
+        hand::{Do, Hand, PairedDevice},
+        person::Offer,
         say::{Ask, Kind as Up},
         stage::Rect,
     };
@@ -735,10 +639,8 @@ mod tests {
     /// Not one that could be opened, but it says 640x400 where a JPEG does.
     const PICTURE: [u8; 23] =
         [0xff, 0xd8, 0xff, 0xc0, 0, 9, 8, 1, 144, 2, 128, 1, 0, 0xff, 0xda, 0, 2, 5, 0xff, 0, 6, 0xff, 0xd9];
-    fn chip() -> (SigningKey, Person) {
-        let chip = SigningKey::from_slice(&[7; 32]).unwrap();
-        let public = chip.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec();
-        (chip, Person { kind: Kind::P256, public })
+    fn chip() -> SigningKey {
+        SigningKey::from_slice(&[7; 32]).unwrap()
     }
     fn signed(chip: &SigningKey, show: &LockedShow, out: &mut [u8]) -> usize {
         let said = unsafe { std::slice::from_raw_parts(show.bytes, show.n) };
@@ -757,38 +659,30 @@ mod tests {
         wire.next(Duration::from_secs(5), MOST).unwrap().expect("something")
     }
 
-    /// The PC's window: gives its list and key, or None after a wrong code.
-    fn window(listener: &TcpListener, port: u16, code: impl Fn() -> String) -> Option<(Key, List)> {
-        let mut wire = accept(listener);
-        let request = Request::read(&must(&mut wire)).unwrap();
-        assert_eq!(request.name, "Test phone");
-        let (answered, half) = request.typed(&code()).unwrap();
-        wire.stream.write_all(&frame(&half)).unwrap();
-        let joined = answered.keys(&must(&mut wire)).ok()?;
-        let (key, mut list) = (Key::new(), List::default());
-        list.add(&joined, "S-1").unwrap();
-        let pc = Pc { key: key.public, name: "desk".into(), port };
-        wire.stream.write_all(&frame(&joined.done(&pc).unwrap())).unwrap();
-        Some((key, list))
+    fn prompt(port: u16) -> (String, Hand) {
+        let (pc, mine) = (Key::new(), Key::new());
+        let public = chip().verifying_key().to_public_key_der().unwrap();
+        let mut grants = Grants::default();
+        grants.update(Change::On("S-1"), |_| Some(vec![Pairing {
+            key: mine.public, name: "Phone".into(), person: Offer::P256(Base64::encode_string(public.as_bytes())),
+        }])).unwrap();
+        let kept = Kept::Prompt {
+            prompt_key: Base64::encode_string(&mine.save()[..]),
+            pc: Pc { key: pc.public, name: String::new(), port },
+            sign: true,
+        };
+        let mut hand = Hand::new(pc);
+        hand.windows(&grants, Some("S-1"), vec![PairedDevice { key: mine.public }]);
+        (serde_json::to_string(&kept).unwrap(), hand)
     }
-    /// Joins, with the code as typed there. The kept string, and the PC's side.
-    fn joined(port: u16, typed: fn(String) -> String) -> (End<String>, Option<(Key, List)>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let at = listener.local_addr().unwrap().port();
-        let (send, code) = std::sync::mpsc::channel();
-        std::thread::scope(|s| {
-            let pc = s.spawn(move || window(&listener, port, || typed(code.recv().unwrap())));
-            let (chip, person) = chip();
-            let kept = locked().join(("127.0.0.1", at), "Test phone", person, &mut |show, out| match show.what {
-                LockedWhat::Code => {
-                    let digits = unsafe { std::slice::from_raw_parts(show.bytes, show.n) };
-                    send.send(String::from_utf8(digits.to_vec()).unwrap()).unwrap();
-                    0
-                }
-                _ => signed(&chip, show, out),
-            });
-            (kept, pc.join().unwrap())
-        })
+
+    #[test]
+    fn a_legacy_credential_is_refused_before_dialing() {
+        let old = serde_json::json!({
+            "key": Base64::encode_string(&Key::new().save()[..]),
+            "pc": {"key": Key::new().public, "name":"PC", "port":8795},
+        });
+        assert!(serde_json::from_value::<Kept>(old).is_err());
     }
 
     #[test]
@@ -834,13 +728,11 @@ mod tests {
     }
 
     #[test]
-    fn it_joins_sees_a_prompt_and_answers() {
+    fn a_paired_device_sees_a_prompt_and_answers() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let (kept, pc) = joined(listener.local_addr().unwrap().port(), |code| code);
-        let (kept, (key, list)) = (kept.unwrap(), pc.unwrap());
+        let (kept, mut hand) = prompt(listener.local_addr().unwrap().port());
         // A PC with a prompt up, until it is answered.
         let pc = std::thread::spawn(move || {
-            let mut hand = Hand::new(key, list.here(Some("S-1")));
             let mut wire = accept(&listener);
             let (start, size) = (Instant::now(), (640, 400));
             hand.opened(1, 0);
@@ -868,7 +760,7 @@ mod tests {
                 }
             }
         });
-        let (l, (chip, _)) = (locked(), chip());
+        let (l, chip) = (locked(), chip());
         let mut seen = vec![];
         let end = std::thread::scope(|s| {
             s.spawn(|| {
@@ -893,20 +785,9 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_code_a_no_and_a_stop_end_it() {
-        let wrong = |code: String| if code == "1234" { "4321".into() } else { "1234".into() };
-        let (kept, pc) = joined(1, wrong);
-        assert_eq!((kept, pc.is_none()), (Err(LockedEnd::WrongCode), true));
-
-        // A key that no PC takes: nobody has to type a code first.
-        let bad = Person { kind: Kind::P256, public: vec![1; 91] };
-        assert_eq!(locked().join(("127.0.0.1", 1), "x", bad, &mut |_, _| panic!()), Err(LockedEnd::Disagreed));
-
+    fn a_no_and_a_stop_end_it() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (kept, pc) = joined(port, |code| code);
-        let (kept, (key, list)) = (kept.unwrap(), pc.unwrap());
-        let mut hand = Hand::new(key, list.here(Some("S-1")));
+        let (kept, mut hand) = prompt(listener.local_addr().unwrap().port());
         let pc = std::thread::spawn(move || {
             for conn in 1..=3 {
                 let mut wire = accept(&listener);
@@ -928,7 +809,7 @@ mod tests {
         assert_eq!(end, LockedEnd::Stopped);
         assert_eq!(l.open(&kept, "127.0.0.1", &mut |_, _| 0), LockedEnd::Stopped);
         // It closes after the first answer, as for a device off the list.
-        let (chip, _) = chip();
+        let chip = chip();
         let end = locked().open(&kept, "127.0.0.1", &mut |show, out| signed(&chip, show, out));
         assert_eq!(end, LockedEnd::Refused);
         pc.join().unwrap();
@@ -942,7 +823,7 @@ mod tests {
         let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         stream.set_write_timeout(Some(WRITE)).unwrap();
         let _silent = accept(&listener);
-        let (view, _) = View::new(&Key::new(), &Key::new().public, 0).unwrap();
+        let (view, _) = View::login(&Key::new(), &Key::new().public, 0).unwrap();
         let l = locked();
         l.stop.lock().unwrap().1 = Some(stream.try_clone().unwrap());
         *l.talk() = Some((view, stream));

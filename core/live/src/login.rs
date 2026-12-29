@@ -83,11 +83,10 @@ impl Published {
     fn sync(&mut self, dir: &Path, saved: &[u8], control: bool) -> Result<Vec<String>> {
         let mut pending = vec![];
         let mut devices = vec![];
-        // Version 3 rejects unknown fields in paired.json. Wait for the
-        // administrator to upgrade the service before publishing person keys.
+        // Publish person keys once the installed service supports prompt grants.
         #[cfg(windows)]
         let supports = dir.parent().and_then(Path::parent)
-            .and_then(|home| fs::read(home.join("allowed.json")).ok())
+            .and_then(|home| fs::read(home.join(allow::PROMPTS)).ok())
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|list| list["prompts"].is_array());
         if let Ok(vault) = serde_json::from_slice::<Vault>(saved) {

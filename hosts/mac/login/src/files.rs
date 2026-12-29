@@ -1,7 +1,7 @@
 //! Nothing is installed from a path the signed-in person can still change.
 use crate::{Done, login_session, login_version};
-use laminar_keeper::{KEY, LIST};
-use laminar_locked::{allow::List, line::Key};
+use laminar_keeper::{KEY, OLD_LIST, remove_file};
+use laminar_locked::line::Key;
 use std::{
     ffi::CString,
     fs::{self, File, OpenOptions, Permissions},
@@ -15,7 +15,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-pub const VERSION: i32 = 3;
+pub const VERSION: i32 = 4;
 const DEVICES: &str = "devices.json";
 const FOLDER: &str = "/Library/Application Support/Laminar/Login";
 const AGENTS: &str = "/Library/LaunchAgents";
@@ -62,7 +62,6 @@ fn check(root: &Path, path: &Path, uid: u32, create: bool) -> Done {
 enum Lock {
     Install,
     Change,
-    Repair,
 }
 
 fn lock(why: Lock) -> Done<File> {
@@ -70,12 +69,7 @@ fn lock(why: Lock) -> Done<File> {
     let path = folder().join("allowed.lock");
     let turn =
         OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&path)?;
-    if matches!(why, Lock::Repair) {
-        // Never hold up the hand for a file only the settings page uses.
-        turn.try_lock()?;
-    } else {
-        turn.lock()?;
-    }
+    turn.lock()?;
     if turn.metadata()?.ino() != path.symlink_metadata()?.ino() {
         return Err("The folder was removed".into());
     }
@@ -95,11 +89,12 @@ fn read(name: &str) -> Done<Vec<u8>> {
 pub fn key() -> Done<Key> {
     Key::load(&Zeroizing::new(read(KEY)?)).map_err(|_| "The key can't be read".into())
 }
-pub fn bytes() -> Done<Vec<u8>> {
-    read(LIST)
-}
-pub fn list() -> Done<List> {
-    List::read(&bytes()?).map_err(|_| "The list can't be read".into())
+
+// Both files are obsolete. Remove even a broken link without opening its target.
+pub(super) fn clear_old(dir: &Path) -> Done {
+    remove_file(&dir.join(OLD_LIST))?;
+    remove_file(&dir.join(DEVICES))?;
+    Ok(())
 }
 
 fn owner(file: &File, mode: u32) -> io::Result<()> {
@@ -122,80 +117,6 @@ fn write(path: &Path, bytes: &[u8], mode: u32) -> Done {
     file.sync_all()?;
     fs::rename(new, path)?;
     Ok(())
-}
-
-// Only these two fields may be read without an administrator.
-pub(super) fn devices(list: &List) -> String {
-    use std::fmt::Write;
-    let mut json = String::from("[");
-    for (i, d) in list.devices().iter().enumerate() {
-        if i != 0 {
-            json.push(',');
-        }
-        write!(json, r#"{{"id":{},"name":""#, d.id).unwrap();
-        for c in d.name.chars() {
-            match c {
-                '"' => json.push_str("\\\""),
-                '\\' => json.push_str("\\\\"),
-                '\0'..='\x1f' => write!(json, "\\u{:04x}", c as u32).unwrap(),
-                _ => json.push(c),
-            }
-        }
-        json.push_str("\"}");
-    }
-    json.push(']');
-    json
-}
-
-fn write_devices(dir: &Path, list: &List, write: impl FnOnce(&Path, &[u8], u32) -> Done) -> Done {
-    let path = dir.join(DEVICES);
-    if let Err(e) = write(&path, devices(list).as_bytes(), 0o644) {
-        // Never show the old names after a failed write.
-        if let Err(remove) = fs::remove_file(path)
-            && remove.kind() != io::ErrorKind::NotFound
-        {
-            return Err(format!("{e}. Couldn't remove {DEVICES}: {remove}").into());
-        }
-        return Err(e);
-    }
-    Ok(())
-}
-
-fn show(list: &List) {
-    // The private list has already changed.
-    if let Err(e) = write_devices(folder(), list, write) {
-        crate::note(&format!("Couldn't write {DEVICES}: {e}"));
-    }
-}
-
-pub fn repair() {
-    let path = folder().join(DEVICES);
-    // Check again under the lock. An administrator may just have made a change.
-    if !path.exists()
-        && let Ok(_turn) = lock(Lock::Repair)
-        && !path.exists()
-        && let Ok(list) = list()
-    {
-        show(&list);
-    }
-}
-
-fn change(what: impl FnOnce(&mut List) -> Done) -> Done {
-    let _turn = lock(Lock::Change)?;
-    let mut list = list()?;
-    what(&mut list)?;
-    write(&folder().join(LIST), &list.write(), 0o600)?;
-    show(&list);
-    Ok(())
-}
-pub fn drop_device(id: u32) -> Done {
-    change(|list| {
-        if !list.devices().iter().any(|d| d.id == id) {
-            return Err("There is no device with that number".into());
-        }
-        list.remove(id);
-        Ok(())
-    })
 }
 
 /// Which program is installed now. After an update macOS gives the old one no picture any more.
@@ -304,9 +225,6 @@ pub fn install(on: Option<u32>) -> Done {
         }
         let public = laminar_locked::allow::login::encode(&key()?.public);
         let mac = format!(r#"{{"key":"{public}","port":{}}}"#, laminar_keeper::PORT);
-        let empty = List::default();
-        write(&folder().join(LIST), &empty.write(), 0o600)?;
-        show(&empty);
         write(&folder().join("mac.json"), mac.as_bytes(), 0o644)
     };
     let result = enable();
@@ -323,10 +241,7 @@ fn install_program(if_older: bool) -> Done {
     }
     ensure_key(folder(), write)?;
     key()?;
-    if !folder().join(LIST).try_exists()? {
-        write(&folder().join(LIST), &List::default().write(), 0o600)?;
-    }
-    show(&list()?);
+    clear_old(folder())?;
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -459,7 +374,7 @@ fn clear(dir: &Path) -> Done {
     }
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        if entry.file_name() == KEY || entry.file_name() == "allowed.lock"
+        if entry.file_name() == "allowed.lock"
             || entry.file_name().as_bytes().starts_with(b"removing-") { continue; }
         if entry.file_type()?.is_dir() {
             fs::remove_dir_all(entry.path())?;
@@ -473,27 +388,32 @@ fn clear(dir: &Path) -> Done {
     Ok(())
 }
 
-fn disable(dir: &Path, uid: u32) -> Done<bool> {
+fn disable(dir: &Path, uid: Option<u32>) -> Done<bool> {
+    clear_old(dir)?;
     retry(dir)?;
     let paired = dir.join("Paired");
     if paired.try_exists()? {
-        let account = paired.join(uid.to_string());
-        if account.try_exists()? { revoke(dir, &account)?; }
+        if let Some(uid) = uid {
+            let account = paired.join(uid.to_string());
+            if account.try_exists()? { revoke(dir, &account)?; }
+        }
         if fs::read_dir(paired)?.next().is_some() { return Ok(false); }
     }
-    let mac = dir.join("mac.json");
-    if mac.try_exists()? { fs::remove_file(mac)?; }
+    remove_file(&dir.join("mac.json"))?;
     Ok(true)
 }
 
-pub fn off(uid: u32) -> Done {
+/// With no UID, remove only the obsolete files and leave every switch alone.
+pub fn off(uid: Option<u32>) -> Done {
     if !folder().try_exists()? { return Ok(()); }
     let _turn = lock(Lock::Change)?;
-    if person()? != uid { return Err("The signed-in account changed".into()); }
+    if let Some(uid) = uid && person()? != uid { return Err("The signed-in account changed".into()); }
     if folder().join("Paired").try_exists()? { check(folder(), &folder().join("Paired"), 0, false)?; }
-    if disable(folder(), uid)? && (!folder().join(LIST).try_exists()? || list()?.devices().is_empty()) {
+    if disable(folder(), uid)? {
         uninstall()?;
         clear(folder())?;
+    } else if version(&app(), false) < VERSION {
+        install_program(true)?;
     }
     Ok(())
 }
@@ -542,7 +462,7 @@ mod tests {
             symlink(&outside, folder.join("link")).unwrap();
             mark(&file);
             mark(&folder);
-            if all { clear(&dir).unwrap(); } else { assert!(disable(&dir, 501).unwrap()); }
+            if all { clear(&dir).unwrap(); } else { assert!(disable(&dir, Some(501)).unwrap()); }
             assert!(!folder.exists());
             assert!(fs::read_dir(&dir).unwrap().all(|e| e.unwrap().file_name() == "Paired"));
             assert!(fs::remove_file(&outside).is_err());
@@ -562,21 +482,21 @@ mod tests {
         fs::hard_link(&outside, folder.join("paired.json")).unwrap();
         assert_eq!(unsafe { libc::lchflags(name(&outside).as_ptr(), libc::UF_IMMUTABLE) }, 0);
         fs::write(dir.join("mac.json"), "{}").unwrap();
-        assert!(disable(&dir, 501).unwrap());
+        assert!(disable(&dir, Some(501)).unwrap());
         assert!(!folder.exists() && !dir.join("mac.json").exists());
         clear(&dir).unwrap();
         let gone = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
         assert!(gone.file_name().unwrap().as_bytes().starts_with(b"removing-"));
         assert!(fs::remove_file(&outside).is_err());
         assert_eq!(unsafe { libc::lchflags(name(&outside).as_ptr(), 0) }, 0);
-        assert!(disable(&dir, 501).unwrap());
+        assert!(disable(&dir, Some(501)).unwrap());
         assert!(!gone.exists());
         fs::remove_file(outside).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 
     #[test]
-    fn off_and_on_keep_the_same_key() {
+    fn only_last_off_removes_the_key() {
         let root = std::env::current_dir().unwrap().join(format!("test-key-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let on = || ensure_key(&root, |path, bytes, _| Ok(fs::write(path, bytes)?)).unwrap();
@@ -585,31 +505,21 @@ mod tests {
         fs::create_dir_all(root.join("Paired/501")).unwrap();
         fs::create_dir_all(root.join("Paired/502")).unwrap();
         fs::write(root.join("mac.json"), "{}").unwrap();
-        assert!(!disable(&root, 501).unwrap());
+        fs::write(root.join(OLD_LIST), [0xff]).unwrap();
+        fs::write(root.join(DEVICES), [0xff]).unwrap();
+        assert!(!disable(&root, None).unwrap());
+        assert!(root.join("Paired/501").exists() && root.join("Paired/502").exists());
+        assert!(!root.join(OLD_LIST).exists() && !root.join(DEVICES).exists());
+        assert!(!disable(&root, Some(501)).unwrap());
         assert!(root.join("mac.json").exists());
-        assert!(disable(&root, 502).unwrap());
+        assert_eq!(key, fs::read(root.join(KEY)).unwrap());
+        assert!(disable(&root, Some(502)).unwrap());
         assert!(!root.join("mac.json").exists());
         clear(&root).unwrap();
+        assert!(!root.join(KEY).exists());
         on();
-        assert_eq!(key, fs::read(root.join(KEY)).unwrap());
+        assert_ne!(key, fs::read(root.join(KEY)).unwrap());
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_failed_write_leaves_no_old_names() {
-        let dir = std::env::current_dir().unwrap().join(format!("test-devices-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let path = dir.join(DEVICES);
-        fs::write(&path, "old").unwrap();
-        let failed = write_devices(&dir, &List::default(), |to, data, mode| {
-            assert_eq!(to, path);
-            assert_eq!(data, b"[]");
-            assert_eq!(mode, 0o644);
-            Err("out of space".into())
-        });
-        assert!(failed.is_err());
-        assert!(!path.exists());
-        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

@@ -12,7 +12,7 @@ struct heard {
     jobject by;
     jmethodID it;
 };
-// On the thread that runs `open` or `join`, which is one of Java's.
+// On the thread that runs `open`, which is one of Java's.
 static size_t call(void *context, const LockedShow *s, uint8_t *out, size_t room) {
     struct heard *h = context;
     JNIEnv *e = h->e;
@@ -70,7 +70,7 @@ static void stop(JNIEnv *e, jobject o, jlong l) {
 }
 extern int32_t android_login(const char *, const char *, bool, char *, size_t);
 
-// With no host this just asks which entry to use. Zero and -3 allow an existing code.
+// With no host this just asks which entry to use.
 static jint login(JNIEnv *e, jobject o, jlong l, jbyteArray dir, jbyteArray address, jboolean prompt, jbyteArray host, jobject by) {
     (void)o;
     char kept[1024] = "";
@@ -85,31 +85,6 @@ static jint login(JNIEnv *e, jobject o, jlong l, jbyteArray dir, jbyteArray addr
     }
     wipe(kept, sizeof kept);
     return result;
-}
-static jint start(JNIEnv *e, jobject o, jlong l, jbyteArray kept, jbyteArray host, jobject by) {
-    (void)o;
-    struct heard h = hears(e, by);
-    if (!h.it) return LockedEnd_Stopped;
-    char *k = text(e, kept), *at = text(e, host);
-    jint end = k && at ? live_locked_open((struct Locked *)l, k, at, call, &h) : LockedEnd_Stopped;
-    gone(e, kept, k), free(at);
-    return end;
-}
-static jint join(JNIEnv *e, jobject o, jlong l, jbyteArray host, jbyteArray name, jbyteArray key, jobject by, jbyteArray kept) {
-    (void)o;
-    struct heard h = hears(e, by);
-    if (!h.it) return LockedEnd_Stopped;
-    char out[4096] = "";
-    char *at = text(e, host), *my = text(e, name), *public = text(e, key);
-    jint end = at && my && public
-        ? live_locked_join((struct Locked *)l, at, my, 0, (const uint8_t *)public, (size_t)(*e)->GetArrayLength(e, key), call, &h, out, sizeof out)
-        : LockedEnd_Stopped;
-    free(at), free(my), free(public);
-    jsize n = (jsize)strlen(out), room = (*e)->GetArrayLength(e, kept);
-    if (n < room) (*e)->SetByteArrayRegion(e, kept, 0, n, (const jbyte *)out);
-    else if (end == LockedEnd_Joined) end = LockedEnd_Lost;
-    wipe(out, sizeof out);
-    return end;
 }
 static void shown(JNIEnv *e, jobject o, jlong l, jint picture) {
     (void)e, (void)o;
@@ -141,8 +116,6 @@ bool locked_load(JNIEnv *e) {
         {"finish", "(J)V", (void *)finish},
         {"stop", "(J)V", (void *)stop},
         {"login", "(J[B[BZ[BLin/kix/laminar/Hears;)I", (void *)login},
-        {"open", "(J[B[BLin/kix/laminar/Hears;)I", (void *)start},
-        {"join", "(J[B[B[BLin/kix/laminar/Hears;[B)I", (void *)join},
         {"shown", "(JI)V", (void *)shown},
         {"ready", "(J)Z", (void *)ready},
         {"answer", "(JZ)V", (void *)answer},

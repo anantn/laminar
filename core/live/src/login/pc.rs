@@ -70,14 +70,14 @@ pub(crate) fn offer() -> Option<Value> {
 }
 
 // An indication for the UI and the sealed Hello. Only the hand grants access.
-fn grants() -> Option<(allow::List, String)> {
+fn grants() -> Option<(allow::Grants, String)> {
     let dir = account().ok()?;
     let owner = dir.file_name()?.to_str()?.to_owned();
-    let bytes = fs::read(dir.parent()?.parent()?.join("allowed.json")).ok()?;
-    Some((allow::List::read(&bytes).ok()?, owner))
+    let bytes = fs::read(dir.parent()?.parent()?.join(allow::PROMPTS)).ok()?;
+    Some((allow::Grants::read(&bytes).ok()?, owner))
 }
 
-fn right(list: &allow::List, sid: &str, device: &crate::pair::Contact) -> locked::Prompts {
+fn right(list: &allow::Grants, sid: &str, device: &crate::pair::Contact) -> locked::Prompts {
     use locked::Prompts;
     let Some(key) = locked::public(&device.login_key) else { return Prompts::Off };
     let Some(d) = list.prompts().iter().find(|d| d.owner == sid && d.key == key) else { return Prompts::Off };

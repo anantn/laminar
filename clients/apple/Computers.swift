@@ -1042,22 +1042,20 @@ struct ComputerList: View {
       : state == .streaming && link.stats.rtt > 0 ? Int(link.stats.rtt.rounded()) : nil
     return state.name + (ms.map { " · " + T("\($0) ms") } ?? "")
   }
-  @ViewBuilder private func actions(_ computer: Computer, connect: Bool = true) -> some View {
+  @ViewBuilder private func actions(_ computer: Computer) -> some View {
     if let saved = computers.saved.first(where: { $0.id == computer.id }) {
       #if os(macOS)
       let link = connection(computer)
-      if connect {
-        Button(link.active ? T("Show session") : link.waking != nil ? T("Stop") : computer.paired ? T("Connect") : T("Pair…")) {
-          choose(computer)
-        }.disabled(unavailable(computer))
-      }
+      Button(link.active ? T("Show session") : link.waking != nil ? T("Stop") : computer.paired ? T("Connect") : T("Pair…")) {
+        choose(computer)
+      }.disabled(unavailable(computer))
       Group {
         Button(T("Edit…")) { editor = Editor(computer: saved, pair: false) }
         Divider()
         Button(T("Remove…"), role: .destructive) { removal = saved }
       }.disabled(link.desired || link.active || unavailable(computer))
       #else
-      if connect { Button(T("Connect")) { choose(saved) }.disabled(busy || link.active) }
+      Button(T("Connect")) { choose(saved) }.disabled(busy || link.active)
       Button(T("Edit…")) { editor = Editor(computer: saved, pair: false) }
       Divider()
       Button(T("Remove…"), role: .destructive) { removal = saved }
@@ -1227,7 +1225,7 @@ struct ComputerList: View {
     if name.hasPrefix("mac-login") || ["page", "editor", "forgotten", "busy", "sessions", "failed", "waking", "elsewhere"].contains(name) { selection = first.id }
     let pc = computers.saved.first { $0.windows == true }
     switch name {
-    case "locked": selection = pc?.id  // A PC’s page.
+    case _ where name.hasPrefix("locked-"): selection = pc?.id  // A PC’s page.
     case "editor": editor = Editor(computer: first, pair: false)
     case "add": add()
     case _ where name.hasPrefix("pair"): editor = Editor(computer: computers.rows.last!, pair: true)
@@ -1625,13 +1623,11 @@ struct ComputerList: View {
         if computer.paired {
           ConnectionOptions(computer: computer, choice: options(computer))
             .disabled(busy || link.active)
+          LockedRow(computer: computer)
           HistoryRowLink(computer: computer, live: current)
             #if os(macOS)
             .id(computer.id)
             #endif
-          #if !os(tvOS)
-          LockedRow(computer: computer)
-          #endif
         }
       } header: {
         VStack(spacing: 6) {
@@ -1652,12 +1648,23 @@ struct ComputerList: View {
             #endif
             .padding(.top, 12)
           messages.font(.callout).foregroundStyle(.secondary).padding(.top, 4)
+          #if os(iOS)
+          if computer.paired && GCKeyboard.coalesced != nil { Text(hint).font(.footnote).foregroundStyle(.secondary) }
+          #endif
         }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, headerTop).padding(.bottom, 16)
           .textCase(nil)
-      } footer: {
-        #if os(iOS)
-        if computer.paired && GCKeyboard.coalesced != nil { Text(hint) }
-        #endif
+      }
+      if computer.paired {
+        Section {
+          Button(T("Remove…"), role: .destructive) { removal = computer }
+            .foregroundStyle(Color.lostText)
+            #if os(macOS)
+            .buttonStyle(.borderless)
+            .disabled(link.desired || link.active || unavailable(computer))
+            #else
+            .disabled(busy || link.active)
+            #endif
+        }
       }
     }
     .formStyle(.grouped)
@@ -1684,10 +1691,9 @@ struct ComputerList: View {
       ToolbarSpacer(.flexible)
       if computer.paired {
         ToolbarItem(placement: .primaryAction) {
-          Menu {
-            actions(computer, connect: false)
-          } label: { Label(T("More"), systemImage: "ellipsis") }.menuIndicator(.hidden)
-            .help(T("Edit or remove \(computer.title)"))
+          Button(T("Edit…"), systemImage: "pencil") { editor = Editor(computer: computer, pair: false) }
+            .disabled(link.desired || link.active || unavailable(computer))
+            .help(T("Edit \(computer.title)"))
         }
       }
     }
@@ -1697,9 +1703,7 @@ struct ComputerList: View {
     .toolbar(removing: .title)
     .toolbar {
       if computer.paired {
-        Menu {
-          actions(computer, connect: false)
-        } label: { Label(T("More"), systemImage: "ellipsis") }
+        Button(T("Edit…"), systemImage: "pencil") { editor = Editor(computer: computer, pair: false) }
       }
     }
     #endif

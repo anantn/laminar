@@ -549,7 +549,6 @@ impl Settings {
 }
 
 pub fn forget_access(address: &str) {
-    let _ = super::locked::forget(address);
     let _ = change(|set| set.set_system(address, System::Other));
 }
 
@@ -602,6 +601,18 @@ fn device(p: &mut Painter, c: &mut sdl3::render::WindowCanvas, x: f32, y: f32, s
 
 fn host_name(c: &Computer) -> String {
     if c.name.is_empty() { short_name(&c.address) } else { c.name.clone() }
+}
+
+fn login_row(system: System, saved: &[u8], name: &str) -> Option<(&'static str, String)> {
+    if system != System::Windows { return None }
+    Some(super::bridge::login(system, saved, name))
+}
+
+#[test]
+fn only_windows_has_a_login_row() {
+    assert!(login_row(System::Windows, b"{}", "desk").is_some());
+    assert!(login_row(System::Mac, b"{}", "desk").is_none());
+    assert!(login_row(System::Other, b"{}", "desk").is_none());
 }
 
 pub fn run(
@@ -1555,6 +1566,9 @@ fn draw(
             if !status.is_empty() {
                 p.text(c, &trim(&laminar_live::texts::said(status), 80), cx + 216., y + 10., Font::Ui(12), HAZE)?;
             }
+            if pad.is_none() && status.is_empty() && cw > 440. {
+                p.text(c, tr!("Press Ctrl twice for the menu"), cx + 216., y + 10., Font::Ui(12), HAZE)?;
+            }
             y += 60.;
             // One grouped list, the same rows and words as every viewer, then
             // Sessions and Remove.
@@ -1570,14 +1584,26 @@ fn draw(
                     }
                 })
                 .collect();
-            if set.system(&host.address) == System::Windows && let Ok(Some(key)) = laminar_live::locked::prompts(&host.saved) {
-                rows.push((tr!("Permission prompts").into(), if key.is_some() { tr!("On") } else { tr!("Off") }.into(), Hit::Status));
+            let system = set.system(&host.address);
+            let login = rows.len();
+            let mut note = vec![];
+            if let Some((value, why)) = login_row(system, &host.saved, &name) {
+                rows.push((tr!("Sign in remotely").into(), value.into(), Hit::Status));
+                if !why.is_empty() {
+                    note = super::hud::wrap(p, &why, Font::Ui(12), cw - 32., 4)?;
+                }
             }
             rows.push((tr!("Sessions").into(), "\u{203a}".into(), Hit::Sessions));
-            let list = FRect::new(cx, y, cw, (rows.len() + 1) as f32 * ROW);
+            let extra = note.len() as f32 * 18.;
+            let list = FRect::new(cx, y, cw, rows.len() as f32 * ROW + extra);
             p.card(c, list, 12., SURFACE, LINE)?;
             for (i, (k, v, hit)) in rows.into_iter().enumerate() {
-                let yy = list.y + i as f32 * ROW;
+                let yy = list.y + i as f32 * ROW + if i > login { extra } else { 0. };
+                if i == login {
+                    for (n, line) in note.iter().enumerate() {
+                        p.text(c, line, list.x + 16., yy + 34. + n as f32 * 18., Font::Ui(12), HAZE)?;
+                    }
+                }
                 if i > 0 {
                     p.rrect(c, FRect::new(list.x + 16., yy, list.w - 32., 1.), 0., LINE)?;
                 }
@@ -1598,8 +1624,7 @@ fn draw(
                 }
                 if !matches!(hit, Hit::Status) { hits.push((FRect::new(list.x + 2., yy + 2., list.w - 4., ROW - 4.), hit)); }
             }
-            let yy = list.y + list.h - ROW;
-            p.rrect(c, FRect::new(list.x + 16., yy, list.w - 32., 1.), 0., LINE)?;
+            let yy = list.y + list.h + 12.;
             let mid = yy + (ROW - 18.) / 2.;
             if confirm {
                 p.text(c, &tr!("Remove {name}?", name = trim(&name, 30)), list.x + 16., mid, Font::Ui(14), MIST)?;
@@ -1614,9 +1639,6 @@ fn draw(
             } else {
                 p.text(c, &tr!("Remove {name}…", name = trim(&name, 30)), list.x + 16., mid, Font::Ui(14), CORAL)?;
                 hits.push((FRect::new(list.x + 2., yy + 2., list.w - 4., ROW - 4.), Hit::ForgetAsk));
-            }
-            if pad.is_none() {
-                p.text(c, tr!("Press Ctrl twice for the menu"), cx, list.y + list.h + 20., Font::Ui(12), HAZE)?;
             }
         }
         Screen::Sessions(s) => {

@@ -181,8 +181,9 @@ struct TVHome: View {
     .buttonStyle(TVTileStyle()).focused($focus, equals: computer.id)
     .contextMenu {
       if let saved = computers.saved.first(where: { $0.id == computer.id }) {
-        Button(T("Sessions")) { history = saved }
         Button(T("Edit \(saved.title)")) { editing = saved }
+        Button(T("Sessions")) { history = saved }
+        Divider()
         Button(T("Remove \(saved.title)"), role: .destructive) { removal = saved }
       }
     }
@@ -671,7 +672,7 @@ struct SessionView: View {
                 .task(id: number) { prompt.shown(number) }
             } else { ProgressView() }
             HStack(spacing: 40) {
-              Button(T("Close")) { prompt.close() }.focused($focus, equals: "closePrompt")
+              Button(T("Close")) { prompt.stop() }.focused($focus, equals: "closePrompt")
               Button(T("No")) { prompt.answer(false) }.disabled(!prompt.ready)
               Button(T("Yes")) { prompt.answer(true) }.disabled(!prompt.ready)
             }.buttonStyle(TVKeyStyle(width: 260, height: 80))
@@ -695,7 +696,7 @@ struct SessionView: View {
     .onChange(of: link.hostAsks, initial: true) { refreshPrompt() }
     .onReceive(NotificationCenter.default.publisher(for: Session.savedPairing).receive(on: RunLoop.main)) { _ in refreshPrompt() }
     .onExitCommand {
-      if prompt.open { prompt.close(); return }
+      if prompt.open { prompt.stop(); return }
       if typing { return }
       if open { close(); return }
       if link.lost { link.disconnect() }

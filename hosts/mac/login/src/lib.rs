@@ -44,15 +44,10 @@ fn run(args: &[&str]) -> Done {
         ["hand"] => hand::run()?,
         ["allow", "install"] => files::install(None)?,
         ["allow", "on"] => files::install(Some(files::person()?))?,
-        ["allow", "off"] => files::off(files::person()?)?,
-        ["allow", "list"] => {
-            for d in files::list()?.devices() {
-                println!("{}\t{}", d.id, d.name);
-            }
-        }
-        ["allow", "drop", id] => files::drop_device(id.parse()?)?,
+        ["allow", "off"] => files::off(Some(files::person()?))?,
+        ["allow", "clear"] => files::off(None)?,
         ["allow", "remove"] => files::remove()?,
-        _ => return Err("laminar-login hand | allow install | on | off | list | drop ID | remove | version".into()),
+        _ => return Err("laminar-login hand | allow install | on | off | clear | remove | version".into()),
     }
     Ok(())
 }

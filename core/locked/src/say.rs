@@ -75,11 +75,11 @@ impl std::fmt::Debug for Text {
 /// The viewer to the hand.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Ask {
-    /// Always first. The handshake alone could be an old one repeated.
+    /// First for Mac login or a Windows prompt. The handshake alone could be a replay.
     Here,
     /// A Windows pairing requests only the lock and sign-in screens.
     Paired,
-    /// For every device allowed by code, the signature must come second.
+    /// A Windows prompt with a registered person key requires this after Here.
     Agreed(Vec<u8>),
     /// Nothing new, but still there: every [crate::hand::ALIVE] while nothing
     /// else is said.

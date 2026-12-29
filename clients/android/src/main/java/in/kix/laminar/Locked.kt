@@ -1,6 +1,5 @@
 package `in`.kix.laminar
 
-import android.app.KeyguardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -62,12 +61,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -96,7 +93,7 @@ import kotlin.math.min
 // connection of their own (core/live/src/locked.rs), as in
 // clients/apple/Locked.swift.
 
-/** src/locked.c calls it on the thread that runs `open` or `join`. */
+/** src/locked.c calls it on the thread that runs `open`. */
 @Keep
 interface Hears {
     /** `LockedWhat` in Live.h, then kind, x, y, width, height, last and picture. A signature goes back. */
@@ -110,9 +107,6 @@ object LockedCore {
     external fun finish(run: Long)
     external fun stop(run: Long)
     external fun login(run: Long, dir: ByteArray, address: ByteArray, prompt: Boolean, host: ByteArray?, by: Hears?): Int
-    external fun open(run: Long, kept: ByteArray, host: ByteArray, by: Hears): Int
-    /** What to keep goes into `kept`. */
-    external fun join(run: Long, host: ByteArray, name: ByteArray, key: ByteArray, by: Hears, kept: ByteArray): Int
     external fun shown(run: Long, picture: Int)
     external fun ready(run: Long): Boolean
     external fun answer(run: Long, yes: Boolean)
@@ -121,110 +115,78 @@ object LockedCore {
 }
 
 /** `LockedEnd` in Live.h. */
-private enum class End { Stopped, Unreachable, Refused, Lost, Disagreed, Busy, Joined, WrongCode, Slow, Changed }
+private enum class End { Stopped, Unreachable, Refused, Lost, Disagreed, Busy, Changed }
 
-enum class Login { Off, Paired, Code, Changed }
+enum class Login { Off, Paired, Changed }
 
-fun loginChanged(name: String) = F("{name} looks like a different computer. Remove it here and pair again to sign in remotely.", name)
-private fun loginOff(name: String) = F("Turn on “Sign in remotely” in Laminar on {name}.", name)
+fun loginChanged(name: String) = F("{name} looks like a different computer. Remove it here and pair again.", name)
+private fun loginOff(name: String) = F("Turn on “Sign in remotely” on {name}, then connect once.", name)
 
 fun login(context: Context, computer: String, mac: Boolean, prompt: Boolean = false): Login {
     val status = LockedCore.login(0, context.filesDir.path.utf8, computer.utf8, !mac && prompt, null, null)
     return when (status) {
         1 -> Login.Paired
         -1 -> Login.Changed
-        0, -3 -> if (Access.of(context, computer) != null) Login.Code else Login.Off
         else -> Login.Off
     }
 }
 
-/**
- * What this phone keeps for one PC: a key that never leaves its security chip and
- * signs only after a finger, a face or the screen lock, and what the PC gave.
- */
-class Access(val key: String, val pc: String) {
-    companion object {
-        private fun kept(context: Context) = context.getSharedPreferences("locked", Context.MODE_PRIVATE)
-        private val chip get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+/** The pairing's key for permission prompts. */
+object Access {
+    private val chip get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-        fun of(context: Context, computer: String) =
-            kept(context).getString(computer, null)?.let { JSONObject(it) }?.let { Access(it.getString("key"), it.getString("pc")) }
-        /** False if it can't be kept. The one from before stays then. */
-        fun save(context: Context, computer: String, new: Access): Boolean {
-            val old = of(context, computer)
-            val done = put(context, computer, new)
-            // What isn't on the disk is still in memory.
-            if (!done) if (old == null) kept(context).edit().remove(computer).apply() else put(context, computer, old)
-            (if (done) old else new)?.let { drop(it.key) }
-            return done
-        }
-        private fun put(context: Context, computer: String, it: Access) =
-            kept(context).edit().putString(computer, JSONObject(mapOf("key" to it.key, "pc" to it.pc)).toString()).commit()
-        fun forget(context: Context, computer: String) {
-            of(context, computer)?.let { drop(it.key) }
-            kept(context).edit().remove(computer).apply()
-        }
-        private fun promptKeys(context: Context) = context.getSharedPreferences("promptKeys", Context.MODE_PRIVATE)
-        fun promptKey(context: Context, computer: String) = promptKeys(context).getString(computer, null)
-        fun unpair(context: Context, computer: String) {
-            forget(context, computer)
-            promptKey(context, computer)?.let { drop(it) }
-            promptKeys(context).edit().remove(computer).apply()
-        }
-        // Only key creation and the public certificate. Signing is the one operation that asks.
-        // Empty: this phone can't have a key, as it has no screen lock.
-        fun offer(context: Context, computer: String): String? = runCatching {
-            val old = promptKey(context, computer)
-            if (old == null && !context.getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure) return ""
-            val public = if (old != null) chip.getCertificate(old).publicKey.encoded else {
-                val (alias, bytes) = make()
-                if (!promptKeys(context).edit().putString(computer, alias).commit()) {
-                    drop(alias)
-                    return null
-                }
-                bytes
-            }
-            android.util.Base64.encodeToString(public, android.util.Base64.NO_WRAP)
-        }.getOrNull()
-
-        fun drop(key: String) { runCatching { chip.deleteEntry(key) } }
-        fun private(key: String) = chip.getKey(key, null) as? PrivateKey
-        /** A new key's name and its public half. It fails without a screen lock. */
-        fun make(): Pair<String, ByteArray> {
-            val name = "locked ${java.util.UUID.randomUUID()}"
-            fun with(own: Boolean) = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
-                initialize(
-                    KeyGenParameterSpec.Builder(name, KeyProperties.PURPOSE_SIGN).setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                        .setDigests(KeyProperties.DIGEST_SHA256).setUserAuthenticationRequired(true)
-                        .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL)
-                        .setUnlockedDeviceRequired(true).setIsStrongBoxBacked(own).build(),
-                )
-                generateKeyPair().public.encoded
-            }
-            // A chip of its own where the phone has one, else a safe part of its processor.
-            val public = try { with(true) } catch (e: StrongBoxUnavailableException) { with(false) }
-            runCatching {
-                val key = private(name)!!
-                val info = KeyFactory.getInstance(key.algorithm, "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java)
-                Log.i("Laminar", "locked: key at level " + if (Build.VERSION.SDK_INT >= 31) "${info.securityLevel}" else if (@Suppress("DEPRECATION") info.isInsideSecureHardware) "hardware" else "software")
-            }
-            return name to public
-        }
+    private fun promptKeys(context: Context) = context.getSharedPreferences("promptKeys", Context.MODE_PRIVATE)
+    fun promptKey(context: Context, computer: String) = promptKeys(context).getString(computer, null)
+    fun unpair(context: Context, computer: String) {
+        promptKey(context, computer)?.let { drop(it) }
+        promptKeys(context).edit().remove(computer).apply()
     }
+    // Only key creation and the public certificate. Signing is the one operation that asks.
+    // Empty: this phone can't have a key, as it has no screen lock.
+    fun offer(context: Context, computer: String): String? = runCatching {
+        val old = promptKey(context, computer)
+        if (old == null && !context.getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure) return ""
+        val public = if (old != null) chip.getCertificate(old).publicKey.encoded else {
+            val (alias, bytes) = make()
+            if (!promptKeys(context).edit().putString(computer, alias).commit()) {
+                drop(alias)
+                return null
+            }
+            bytes
+        }
+        android.util.Base64.encodeToString(public, android.util.Base64.NO_WRAP)
+    }.getOrNull()
 
+    private fun drop(key: String) { runCatching { chip.deleteEntry(key) } }
+    fun private(key: String) = chip.getKey(key, null) as? PrivateKey
+    /** A new key's name and its public half. It fails without a screen lock. */
+    private fun make(): Pair<String, ByteArray> {
+        val name = "locked ${java.util.UUID.randomUUID()}"
+        fun with(own: Boolean) = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
+            initialize(
+                KeyGenParameterSpec.Builder(name, KeyProperties.PURPOSE_SIGN).setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                    .setDigests(KeyProperties.DIGEST_SHA256).setUserAuthenticationRequired(true)
+                    .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL)
+                    .setUnlockedDeviceRequired(true).setIsStrongBoxBacked(own).build(),
+            )
+            generateKeyPair().public.encoded
+        }
+        // A chip of its own where the phone has one, else a safe part of its processor.
+        val public = try { with(true) } catch (e: StrongBoxUnavailableException) { with(false) }
+        runCatching {
+            val key = private(name)!!
+            val info = KeyFactory.getInstance(key.algorithm, "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java)
+            Log.i("Laminar", "locked: key at level " + if (Build.VERSION.SDK_INT >= 31) "${info.securityLevel}" else if (@Suppress("DEPRECATION") info.isInsideSecureHardware) "hardware" else "software")
+        }
+        return name to public
+    }
 }
 
 // A socket can still be opening when the Lost page takes over from reconnecting.
 private val looking = Mutex()
-suspend fun loginAnswers(context: Context, computer: String, route: Login, hosts: List<String>) = looking.withLock {
+suspend fun loginAnswers(hosts: List<String>) = looking.withLock {
     withContext(Dispatchers.IO) {
-        // The port is fixed for paired Macs. Older entries carry their own.
-        val code = if (route == Login.Code) Access.of(context, computer) else null
-        val port = if (route == Login.Paired) 8795 else runCatching {
-            JSONObject(code!!.pc).getJSONObject("pc").getInt("port")
-        }.getOrNull()
-        port != null && hosts.map(::bare).distinct().any { host -> runCatching { Socket().use { it.connect(InetSocketAddress(host, port), 2000) } }.isSuccess }
-            && (code == null || code.key == Access.of(context, computer)?.key)
+        hosts.map(::bare).distinct().any { host -> runCatching { Socket().use { it.connect(InetSocketAddress(host, 8795), 2000) } }.isSuccess }
     }
 }
 
@@ -236,9 +198,8 @@ private fun bare(address: String) = when {
 }
 private val String.utf8 get() = toByteArray()
 
-/** One run of `open` or `join`, on a thread of its own. What it hears is told on the main thread, in order. */
+/** One run of `open`, on a thread of its own. What it hears is told on the main thread, in order. */
 private class Run(private val context: Context, private val reason: String) : Hears {
-    var code: (String) -> Unit = {}
     var ready: () -> Unit = {}
     var begin: (kind: Int, IntSize) -> Unit = { _, _ -> }
     var picture: (Int, Bitmap, Rect?) -> Unit = { _, _, _ -> }
@@ -256,52 +217,30 @@ private class Run(private val context: Context, private val reason: String) : He
     private var canvas: Bitmap? = null
     private var kind = 0
 
-    private fun start(over: (End) -> Unit, stoppedFirst: () -> Unit = {}, body: () -> Int) = Thread {
+    private fun start(over: (End) -> Unit, body: () -> Int) = Thread {
         val end = End.entries.getOrElse(runCatching(body).getOrElse { Log.w("Laminar", "locked", it); End.Disagreed.ordinal }) { End.Stopped }
         synchronized(gate) { freed = true }
         // Nobody is inside any more: `act` holds the gate for as long as it is.
         LockedCore.finish(core)
         input.shutdown()
-        main.post { if (stopped) stoppedFirst() else over(end) }
+        main.post { if (!stopped) over(end) }
     }.start()
 
     /** Tries the addresses in turn until one answers. */
     fun open(computer: String, mac: Boolean, prompt: Boolean, hosts: List<String>, over: (End) -> Unit) = start(over) {
         val route = login(context, computer, mac, prompt)
         if (route == Login.Changed) return@start End.Changed.ordinal
-        val access = if (route == Login.Code) Access.of(context, computer) else null
-        if (route != Login.Paired && access == null) return@start End.Refused.ordinal
+        if (route != Login.Paired) return@start End.Refused.ordinal
         var end = End.Unreachable.ordinal
         for (host in hosts) {
             if (end != End.Unreachable.ordinal || stopped) break
-            if (access != null) {
-                key = access.key
-                val kept = access.pc.utf8
-                end = try { LockedCore.open(core, kept, host.utf8, this) } finally { kept.fill(0) }
-            } else {
-                // None on a phone that had no screen lock when it was paired. The PC doesn't ask it to sign.
-                if (prompt) key = Access.promptKey(context, computer) ?: ""
-                end = LockedCore.login(core, context.filesDir.path.utf8, computer.utf8, prompt, host.utf8, this)
-                if (prompt && missing) return@start End.Changed.ordinal
-                if (end == -1) return@start End.Changed.ordinal
-            }
+            // None on a phone that had no screen lock when it was paired. The PC doesn't ask it to sign.
+            if (prompt) key = Access.promptKey(context, computer) ?: ""
+            end = LockedCore.login(core, context.filesDir.path.utf8, computer.utf8, prompt, host.utf8, this)
+            if (prompt && missing) return@start End.Changed.ordinal
+            if (end == -1) return@start End.Changed.ordinal
         }
         end
-    }
-    fun join(host: String, name: String, over: (End, Access?) -> Unit) {
-        val kept = ByteArray(4096)
-        start({ end ->
-            val made = if (end == End.Joined) Access(key, String(kept, 0, kept.indexOf(0))) else null
-            if (made == null && key.isNotEmpty()) Access.drop(key)
-            over(end, made)
-        }, {
-            // Nobody waits for it any more, also if the PC has just said yes.
-            if (key.isNotEmpty()) Access.drop(key)
-        }) {
-            val (name0, public) = Access.make()
-            key = name0
-            LockedCore.join(core, host.utf8, name.utf8, public, this, kept)
-        }
     }
     fun stop() {
         stopped = true
@@ -322,7 +261,6 @@ private class Run(private val context: Context, private val reason: String) : He
     override fun heard(what: Int, about: IntArray, bytes: ByteArray?): ByteArray? {
         fun say(it: () -> Unit) = main.post { if (!stopped) it() }
         when (what) {
-            0 -> String(bytes!!).let { say { code(it) } }
             1 -> return if (key.isEmpty()) null else sign(bytes!!)
             2 -> say { ready() }
             3 -> {
@@ -430,7 +368,6 @@ class LockedLink(private val context: Context) {
     private var place = ""
     private var seen = false
     private var cleared = false
-    private var paired = false
     private var prompting = false
     var mac = false
         private set
@@ -440,10 +377,9 @@ class LockedLink(private val context: Context) {
     /** `session` as in `told`. */
     fun show(computer: String, title: String, hosts: List<String>, mac: Boolean, session: Int, then: () -> Unit) {
         if (mac && session >= 0) return
-        val usePairing = login(context, computer, mac, session == 2) == Login.Paired
-        if (computer != place || mac != this.mac || usePairing != paired || prompting != (session == 2)) stop()
+        if (computer != place || mac != this.mac || prompting != (session == 2) ||
+            run != null && login(context, computer, mac, session == 2) != Login.Paired) stop()
         prompting = session == 2
-        paired = usePairing
         this.mac = mac
         place = computer
         says = ""
@@ -499,10 +435,7 @@ class LockedLink(private val context: Context) {
         Handler(Looper.getMainLooper()).postDelayed({ if (run === mine && session < 0 && waits) leave() }, 6000)
     }
     private fun leave() {
-        if (mac || paired) stop() else {
-            shut()
-            clear()
-        }
+        stop()
         done()
     }
     /** With the desktop back, there is nothing to wait for. A second later, as a
@@ -512,15 +445,9 @@ class LockedLink(private val context: Context) {
         // Connecting again takes a while, and the fingers may not have stopped since.
         if (session < 0 && locked >= 0 && closed != 0L && SystemClock.uptimeMillis() - closed < 60_000) closed = SystemClock.uptimeMillis()
         session = locked
-        if (paired && locked > 0 && (locked == 2) != prompting && run != null) stop()
+        if (locked > 0 && (locked == 2) != prompting && run != null) stop()
         if (locked < 0) soon()
         if (locked == 0 && waits) Handler(Looper.getMainLooper()).postDelayed({ if (session == 0 && waits) leave() }, 1000)
-    }
-    /** The page goes, the place stays until the session ends or the PC says so. */
-    fun close() {
-        shut()
-        password = ""
-        if (mac || paired || !seated) stop()
     }
     fun stop() {
         run?.stop()
@@ -542,7 +469,7 @@ class LockedLink(private val context: Context) {
         if (shown) when (end) {
             End.Unreachable -> over(F("Can’t reach {name}", name) + "\n" + T("It may be off or on another network."))
             End.Changed -> over(if (prompting) T("Remove this computer and pair again.") else loginChanged(name))
-            End.Refused -> over(T("This phone is no longer allowed") + "\n" + if (mac || paired) loginOff(name) else T("Set it up again here."))
+            End.Refused -> over(T("This phone is no longer allowed") + "\n" + loginOff(name))
             End.Busy -> over(T("Another device is using this screen"))
             // The login window can disappear with its connection.
             End.Lost -> if (signingIn) done() else over(F("Lost connection to {name}", name))
@@ -675,7 +602,7 @@ fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedL
     LaunchedEffect(locked, computer) {
         while (locked != 0) {
             val route = login(context, computer, false, locked == 2)
-            allowed = route == Login.Paired || route == Login.Code
+            allowed = route == Login.Paired
             if (allowed || locked == 2) break
             delay(1000)
         }
@@ -706,7 +633,7 @@ fun LockedPage(link: LockedLink) {
     val asks = link.kind == 1
     val view = LocalView.current
     val window = LocalActivity.current?.window
-    BackHandler { link.close() }
+    BackHandler { link.stop() }
     // Nothing of another app may lie over the answers, or take the touch.
     DisposableEffect(window) {
         val was = view.filterTouchesWhenObscured
@@ -778,7 +705,7 @@ private fun LockedMark(link: LockedLink, modifier: Modifier, reserve: Boolean = 
                 Text(F("{name} didn’t accept that", link.name), fontSize = 14.sp)
             } else if (more.isNotEmpty()) Text(more, color = haze, fontSize = 14.sp)
         }
-        IconButton({ link.close() }, Modifier.semantics { contentDescription = T("Close") }) { Icon("xmark", haze) }
+        IconButton({ link.stop() }, Modifier.semantics { contentDescription = T("Close") }) { Icon("xmark", haze) }
     }
 }
 
@@ -875,106 +802,18 @@ private fun LockedPicture(link: LockedLink, picture: Bitmap, clearance: Int? = n
     }
 }
 
-/** On that PC's page: let this phone in, or stop using it from here. */
 @Composable
-fun LockedRow(computer: String, title: String, addresses: List<String>, mac: Boolean, end: @Composable (String) -> Unit) {
+fun LockedRow(computer: String, title: String, windows: Boolean, end: @Composable (String) -> Unit) {
     val context = LocalContext.current
-    if (mac) {
-        var route by remember(computer) { mutableStateOf(login(context, computer, true)) }
-        var menu by remember { mutableStateOf(false) }
-        val note = when (route) {
-            Login.Off -> loginOff(title)
-            Login.Changed -> loginChanged(title)
-            else -> null
-        }
-        Row(if (route == Login.Code) ({ menu = true }) else null, T("Sign in remotely"), note) {
-            end(if (note == null) T("On") else T("Off"))
-            DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem({ Text(T("Turn off"), color = coral) }, {
-                    menu = false
-                    Access.forget(context, computer)
-                    route = login(context, computer, true)
-                })
-            }
-        }
-        return
+    fun status(prompt: Boolean) = LockedCore.login(0, context.filesDir.path.utf8, computer.utf8, prompt, null, null)
+    val login = status(false)
+    val prompts = if (windows && login == 1) status(true) else 0
+    val (value, note) = when {
+        login == -1 -> T("Off") to loginChanged(title)
+        login == 1 && windows && prompts == -1 -> T("On") to F("Can’t answer permission prompts. Remove {name} here and pair again.", title)
+        login == 1 && windows && prompts != 1 -> T("On") to F("Can’t answer permission prompts yet. Choose “Allow…” on {name}.", title)
+        login == 1 -> T("On") to null
+        else -> T("Off") to loginOff(title)
     }
-    var allowed by remember(computer) { mutableStateOf(Access.of(context, computer) != null) }
-    var setting by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
-    val route = login(context, computer, false)
-    val note = when (route) {
-        Login.Paired -> null
-        Login.Changed -> loginChanged(title)
-        else -> loginOff(title)
-    }
-    Row(null, T("Sign in remotely"), note) {
-        end(when (route) {
-            Login.Paired -> T("On")
-            Login.Changed -> T("Changed")
-            else -> T("Off")
-        })
-    }
-    val reach = T("Permission prompts")
-    val status = LockedCore.login(0, context.filesDir.path.utf8, computer.utf8, true, null, null)
-    if (status == 1 || status == -1 || status == -3 && !allowed) {
-        Row(null, reach, if (status == -1) T("Remove this computer and pair again.") else null) {
-            end(if (status == 1) T("On") else T("Off"))
-        }
-        return
-    }
-    Row({ if (allowed) menu = true else setting = true }, reach) {
-        end(if (allowed) T("On") else T("Set up"))
-        DropdownMenu(menu, { menu = false }) {
-            if (status == 0) DropdownMenuItem({ Text(T("Set up again")) }, { menu = false; setting = true })
-            DropdownMenuItem({ Text(T("Turn off"), color = coral) }, { menu = false; Access.forget(context, computer); allowed = false })
-        }
-    }
-    if (setting) LockedSetup(computer, title, addresses, reach) { setting = false; allowed = Access.of(context, computer) != null }
-}
-
-/** Letting this phone in, once for each PC: the digits here, typed there. */
-@Composable
-private fun LockedSetup(computer: String, pc: String, addresses: List<String>, reach: String, close: () -> Unit) {
-    val context = LocalContext.current
-    var code by remember { mutableStateOf("") }
-    var end by remember { mutableStateOf<End?>(null) }
-    var tries by remember { mutableIntStateOf(0) }
-    val lock = remember(tries) { context.getSystemService(KeyguardManager::class.java).isDeviceSecure }
-    DisposableEffect(tries) {
-        code = ""
-        end = null
-        val run = if (lock) Run(context, reach) else null
-        run?.code = { code = it }
-        run?.join(bare(addresses.first()), context.device) { how, access ->
-            end = if (access == null || Access.save(context, computer, access)) how else End.Lost
-        }
-        onDispose { run?.stop() }
-    }
-    val view = LocalView.current
-    DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
-    }
-    val (title, text) = when {
-        !lock -> T("Set a screen lock first") to F("This phone must confirm it’s you before it can open {name}’s lock screen.", pc)
-        end == null -> F("Type this code on {name}", pc) to F("At {name} itself, open Laminar, click Allow a device, and type this code.", pc)
-        end == End.Joined -> F("{name} is ready", pc) to F("You can now unlock {name}, sign in, and answer permission prompts from this phone.", pc)
-        end == End.WrongCode -> T("That code didn’t match") to F("Get a new code and type it in Laminar on {name}.", pc)
-        end == End.Unreachable -> F("Can’t reach {name}", pc) to T("It may be off or on another network.")
-        end == End.Slow -> T("That didn’t work") to T("That took too long. Try again with a new code.")
-        end == End.Disagreed -> T("That didn’t work") to T("This phone needs to verify it’s you with your face, fingerprint, or screen lock.")
-        else -> T("That didn’t work") to T("Try again with a new code.")
-    }
-    AlertDialog(
-        close,
-        { TextButton({ if (end == End.Joined) close() else tries++ }, enabled = !lock || end != null) { Text(if (end == End.Joined) T("Done") else if (!lock) T("Try again") else T("New code")) } },
-        dismissButton = { if (end != End.Joined) TextButton(close) { Text(T("Cancel")) } }, title = { Text(title) },
-        text = {
-            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
-                if (end == null && code.isNotEmpty()) Text(code, Modifier.align(Alignment.CenterHorizontally), color = mist, style = MaterialTheme.typography.displayMedium, fontFamily = FontFamily.Monospace, letterSpacing = 10.sp, textAlign = TextAlign.Center)
-                Text(text)
-            }
-        },
-    )
+    Row(null, T("Sign in remotely"), note) { end(value) }
 }

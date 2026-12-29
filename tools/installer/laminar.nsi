@@ -346,11 +346,10 @@ Section "Uninstall"
     SetErrorLevel 2
     Abort
   ${EndIf}
-  ; Without a window nobody can be asked for an administrator. The service for the lock
-  ; screen would stay and go on answering the devices that were let in, with nothing here
-  ; to remove them. So then nothing goes. An administrator can: "Laminar Setup.exe" remove.
+  ; A silent uninstall can't ask an administrator to remove the service.
+  ; Run "Laminar Setup.exe" remove first.
   ${If} ${Silent}
-  ${AndIf} ${FileExists} "$PROGRAMFILES64\Laminar\allowed.json"
+  ${AndIf} ${FileExists} "$PROGRAMFILES64\Laminar\laminar-keeper.exe"
     SetErrorLevel 3
     Abort
   ${EndIf}
@@ -384,7 +383,7 @@ Section "Uninstall"
   ; What sharing set up needs the administrator again. Without sharing nothing is asked.
   StrCpy $R3 ""
   ${If} ${FileExists} "$LOCALAPPDATA\Laminar\Share\share.json"
-  ${OrIf} ${FileExists} "$PROGRAMFILES64\Laminar\laminar-allow.exe"
+  ${OrIf} ${FileExists} "$PROGRAMFILES64\Laminar\laminar-keeper.exe"
     StrCpy $R3 "set up"
   ${EndIf}
   ${If} $R3 != ""
@@ -393,12 +392,12 @@ Section "Uninstall"
     ClearErrors
     ExecShellWait "runas" "$INSTDIR\Laminar Setup.exe" "--remove-setup" SW_HIDE
     IfErrors 0 asked
-    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION|MB_SETFOREGROUND "Without administrator permission, Laminar’s firewall rule and drivers may stay on this PC. They do nothing without Laminar. Devices you allowed to use this PC when it’s locked may still be able to.$\r$\n$\r$\nChoose Retry to ask again, or Cancel to leave them there." IDRETRY again
+    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION|MB_SETFOREGROUND "Without administrator permission, Laminar’s firewall rule and drivers may stay. Paired devices may still be able to unlock this PC.$\r$\n$\r$\nChoose Retry to ask again or Cancel to continue." IDRETRY again
     Goto left
     asked:
-    ; Its list is the last to go, so while that is there the service may be too.
-    ${If} ${FileExists} "$PROGRAMFILES64\Laminar\allowed.json"
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_SETFOREGROUND "Windows couldn’t remove everything. Devices you allowed to use this PC when it’s locked may still be able to.$\r$\n$\r$\nChoose Retry to try again, or Cancel to leave the rest there." IDRETRY again
+    ; Only after the service stops does remove delete or rename its program.
+    ${If} ${FileExists} "$PROGRAMFILES64\Laminar\laminar-keeper.exe"
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_SETFOREGROUND "Windows couldn’t remove everything. Paired devices may still be able to unlock this PC.$\r$\n$\r$\nChoose Retry to try again or Cancel to continue." IDRETRY again
     ${EndIf}
     left:
   ${EndIf}

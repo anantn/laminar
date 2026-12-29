@@ -100,9 +100,6 @@ private func authorize(_ args: [String]) throws -> Int32 {
     task.waitUntilExit()
     guard task.terminationStatus == 0 else { return 1 }
     if String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .newlines) == "cancelled" { return 2 }
-    if args == ["allow", "list"] {
-        for line in String(decoding: bytes, as: UTF8.self).split(whereSeparator: { $0.isNewline }) { print(line) }
-    }
     return 0
 }
 
@@ -110,13 +107,10 @@ private func authorize(_ args: [String]) throws -> Int32 {
 struct Login {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
-        if geteuid() != 0, args.first == "allow", args.count >= 2 {
-            let setup = args.count == 2 && ["install", "on", "off", "list", "remove"].contains(args[1])
-            let drop = args.count == 3 && args[1] == "drop" && UInt32(args[2]) != nil
-            if setup || drop {
-                do { exit(try authorize(args)) }
-                catch { fputs("Couldn't ask for an administrator\n", stderr); exit(1) }
-            }
+        if geteuid() != 0, args.count == 2, args.first == "allow",
+           ["install", "on", "off", "clear", "remove"].contains(args[1]) {
+            do { exit(try authorize(args)) }
+            catch { fputs("Couldn't ask for an administrator\n", stderr); exit(1) }
         }
         guard args == ["hand"] else { exit(login_run()) }
         guard geteuid() == 0 else { fputs("An administrator is needed\n", stderr); exit(1) }

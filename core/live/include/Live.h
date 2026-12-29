@@ -107,7 +107,7 @@
 #define LIVE_SEARCH_FIELD 0.25
 
 /**
- * What live_locked_open and live_locked_join give back.
+ * What live_locked_open gives back.
  */
 enum LockedEnd
 #ifdef __cplusplus
@@ -140,17 +140,9 @@ enum LockedEnd
    */
   LockedEnd_Busy,
   /**
-   * Join: it worked.
-   */
-  LockedEnd_Joined,
-  /**
-   * Join: other digits were typed at the PC.
-   */
-  LockedEnd_WrongCode,
-  /**
    * The person took longer than a minute to agree.
    */
-  LockedEnd_Slow,
+  LockedEnd_Slow = 8,
 };
 #ifndef __cplusplus
 typedef int32_t LockedEnd;
@@ -165,17 +157,13 @@ enum LockedWhat
 #endif // __cplusplus
  {
   /**
-   * Join: show these digits (`bytes`), to be typed at the PC.
-   */
-  LockedWhat_Code = 0,
-  /**
    * Let the security chip sign `bytes` (SHA-256 with P-256, or RSA with
    * PKCS#1 v1.5), for which the person shows a face or a finger. Write the
    * signature to `out` and return its length, or 0 if the person doesn't
    * agree. It may take its time, up to a minute. live_locked_stop can't end
    * this call: take the question for the face or finger away yourself.
    */
-  LockedWhat_Sign,
+  LockedWhat_Sign = 1,
   /**
    * The PC has let this device in.
    */
@@ -385,7 +373,7 @@ typedef struct LockedShow {
 } LockedShow;
 
 /**
- * Called on the thread that runs live_locked_open or live_locked_join.
+ * Called on the thread that runs live_locked_open.
  */
 typedef size_t (*LockedCall)(void *context, const struct LockedShow *show, uint8_t *out, size_t room);
 
@@ -958,7 +946,6 @@ void live_locked_stop(const struct Locked *l);
  * No Sign callback for this secret. Wipe it after use. No extra storage needed.
  * 0 means unavailable. -1 means the login key changed. Refuse all login attempts
  * until unpaired and paired again. -2 means the buffer is too small.
- * Credentials from live_locked_join still require Sign. Never change their format.
  */
 int32_t live_locked_mac(const uint8_t *saved, size_t length, char *out, size_t room);
 
@@ -970,30 +957,13 @@ int32_t live_locked_prompt(const uint8_t *saved, size_t length, char *out, size_
 
 /**
  * Runs until it is over, on a thread of its own. Returns why it ended.
- * Pass kept from live_locked_join or live_locked_mac and a host without a port.
+ * Pass kept from live_locked_mac or live_locked_prompt and a host without a port.
  */
 LockedEnd live_locked_open(const struct Locked *l,
                            const char *kept,
                            const char *host,
                            LockedCall call,
                            void *context);
-
-/**
- * Lets this device into the PC at `host`, for its locked screens. On a thread
- * of its own, as long as the person needs. `rsa` 0: the chip's public key is
- * for P-256. `public` is that key as SubjectPublicKeyInfo (DER). With
- * LockedEnd_Joined `out` has what to keep, as a string: a secret (2 kB is enough).
- */
-LockedEnd live_locked_join(const struct Locked *l,
-                           const char *host,
-                           const char *name,
-                           int32_t rsa,
-                           const uint8_t *public_,
-                           size_t n,
-                           LockedCall call,
-                           void *context,
-                           char *out,
-                           size_t room);
 
 /**
  * This picture is on the screen now.

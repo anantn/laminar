@@ -1146,7 +1146,6 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
- "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -1180,7 +1179,6 @@ dependencies = [
  "if-addrs",
  "jpeg-decoder",
  "jpeg-encoder",
- "laminar-code",
  "laminar-locked",
  "p256",
  "windows",
@@ -1243,7 +1241,6 @@ name = "laminar-locked"
 version = "0.15.0"
 dependencies = [
  "base64ct",
- "laminar-code",
  "p256",
  "rsa",
  "serde",
@@ -1260,7 +1257,6 @@ dependencies = [
  "laminar-keeper",
  "laminar-locked",
  "libc",
- "p256",
  "zeroize",
 ]
 

@@ -64,6 +64,9 @@ windows-core = "0.62" # what #[implement] writes names it
 tempfile = "3"
 png = "0.18"
 
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+laminar-locked = { path = "../locked", features = ["win-login"] }
+
 [dev-dependencies]
 laminar-harness = { path = "../../tests/harness" }
 proptest = { version = "1", default-features = false, features = ["std"] }

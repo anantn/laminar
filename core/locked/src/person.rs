@@ -19,11 +19,6 @@ pub const PUBLIC: usize = 400;
 pub fn connecting(mark: &Mark) -> Vec<u8> {
     [&b"laminar/locked/1/connect/"[..], mark].concat()
 }
-/// And when it is let in: that its key works, before anyone writes it down.
-pub fn joining(secret: &[u8]) -> Vec<u8> {
-    [&b"laminar/locked/1/join/"[..], &Sha256::digest(secret)].concat()
-}
-
 /// Which kind of key the viewer's system has.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Kind {
@@ -130,7 +125,6 @@ pub(crate) mod tests {
         person.sound().unwrap();
         person.agreed(&said, &signature).unwrap();
         assert!(person.agreed(&connecting(&[8; 32]), &signature).is_err());
-        assert!(person.agreed(&joining(&[7; 32]), &signature).is_err());
         assert!(Chip::new(2).person().agreed(&said, &signature).is_err());
         for bad in [&[][..], &signature[1..], &[0; 300]] {
             assert!(person.agreed(&said, bad).is_err());
