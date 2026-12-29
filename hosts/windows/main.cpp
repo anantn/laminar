@@ -238,7 +238,7 @@ static int32_t letIn(const char *added) {
     std::string who;
     {
       std::lock_guard l(sh.m);
-      who = sh.viewer;
+      who = sh.viewerId;
     }
     sh.list(onFile, who);
     return 1;
@@ -264,7 +264,7 @@ static bool takeRemovals(Settings &s, bool idle) {
       std::lock_guard l(sh.m);
       if (sh.removals.empty() || (idle && !sh.waiting) || GetTickCount64() < sh.retry) return false;
       gone.swap(sh.removals);
-      who = sh.viewer;
+      who = sh.viewerId;
     }
     try {
       // As it is on file: a device may have been let in since.
@@ -875,10 +875,11 @@ int main(int argc, char **argv) try {
         std::lock_guard l(sh.m);
         sh.state = "streaming";
         sh.viewer = who;
+        sh.viewerId = id;
         sh.controlling = control;
         sh.stats = std::to_string(s.width) + "\u00d7" + std::to_string(s.height);
       }
-      sh.list(s, who);
+      sh.list(s, id);
     }
     Serving serving;
     std::unique_ptr<DisplayAwake> awake;
@@ -903,6 +904,7 @@ int main(int argc, char **argv) try {
           std::lock_guard l(sh.m);
           sh.state = "ready";
           sh.viewer.clear();
+          sh.viewerId.clear();
           sh.stats.clear();
         }
         sh.list(s, "");
@@ -1086,6 +1088,7 @@ int main(int argc, char **argv) try {
           std::lock_guard l(sh.m);
           sh.state = "ready";
           sh.viewer.clear();
+          sh.viewerId.clear();
           sh.stats.clear();
         }
         sh.list(s, "");
@@ -1346,6 +1349,7 @@ int main(int argc, char **argv) try {
         std::lock_guard l(sh.m);
         sh.state = "ready";
         sh.viewer.clear();
+        sh.viewerId.clear();
         sh.stats.clear();
       }
       sh.list(s, "");

@@ -48,7 +48,7 @@ struct State {
   std::mutex m;
   std::condition_variable changed;
   ShareServer *server = nullptr;
-  std::string name, state = "ready", viewer, stats, devices = "[]";
+  std::string name, state = "ready", viewer, viewerId, stats, devices = "[]";
   bool loginPossible = false;
   std::string pending = "{}";
   bool allow = true, controlling = false;
@@ -163,6 +163,7 @@ struct State {
   static constexpr const char *seenFile = "last-seen.txt";
 
   // "id  name" lines from live_viewers, less removals pending.
+  // `live`: the id of the one with us now, as two can have the same name.
   void list(const Settings &s, const std::string &live) {
     Settings copy = s;
     char names[8192] = {};
@@ -181,7 +182,7 @@ struct State {
         line = end ? end + 1 : line + row.size();
         if (row.size() < 18 || removals.count(row.substr(0, 16))) continue;
         auto id = row.substr(0, 16), who = row.substr(18);
-        bool now = who == live && !live.empty();
+        bool now = id == live;
         if (now ? here.insert(id).second : here.erase(id) > 0) {
           seen[id] = std::time(nullptr);
           news = true;
