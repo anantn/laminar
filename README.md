@@ -14,7 +14,7 @@ Change the text, build, look at it, and commit both.
 - `media/` has the home page's pictures, recordings and fonts. A recording that isn't there is left out of the page, or its words stand alone. `PICTURES=FOLDER ./build.py SOMEWHERE` shows the page with others.
 - The branch keeps every version of a recording for good. So add one only when it is final, and small: a few MB.
 - `WHEN` in `build.py` says if there are downloads. `later`, the usual one, shows the buttons, `now` tells people to build Laminar. Text that differs stands as `{{now: …}}{{later: …}}`. `FILES` has the names of the files: the links always lead to the newest release, so `VERSION` has to change with each one, and the page must not go up before those files are there.
-- The old addresses /testflight/ and /#testflight lead to the iPhone, iPad, and Apple TV entry.
+- The old addresses /testflight/ and /#testflight lead to the iPhone and iPad entry.
 - `static/preview.jpg` is the picture for links, 1800x945. It names the platforms, so it changes when they do, under a new file name, because X keeps old previews. `card.jpg` is the one before it; old previews may still load it.
 
 What a page says:

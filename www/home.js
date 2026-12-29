@@ -18,7 +18,7 @@ if (main && matches.length) {
   const choice = row.querySelector('.choose');
   const labels = { mac: 'Download for Mac', windows: 'Download for Windows',
     deck: 'Download for Steam Deck', linux: 'Get Laminar for Linux',
-    ios: 'Join the open beta', android: 'Join the open beta' };
+    ios: 'Get it on the App Store', android: 'Join the open beta' };
   main.href = own === 'linux' || own === 'android' ? `#${own}` : choice.getAttribute('href');
   main.textContent = labels[own] || choice.textContent;
   main.prepend(row.querySelector('svg').cloneNode(true));

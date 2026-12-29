@@ -172,7 +172,7 @@ main > section, .gallery { padding-block: var(--gap) }
 .gets h3 { display: inline; font-size: 20px; line-height: 1.14; letter-spacing: -.032em }
 .role { margin-left: 12px; font-size: 14px; font-weight: 530; color: var(--teal) }
 .gets p { color: var(--dim); line-height: 1.45; margin-top: 5px; max-width: 37em; font-size: 14px }
-.choose { gap: 8px; min-height: 46px; padding: 10px 14px; font-size: 15px; font-weight: 640; letter-spacing: -.015em; max-width: 178px; text-align: center }
+.choose { gap: 8px; min-height: 46px; padding: 10px 14px; font-size: 15px; font-weight: 640; letter-spacing: -.015em; max-width: 210px; text-align: center }
 .gets code { font-family: Mono, monospace; font-size: .94em; white-space: nowrap }
 .choose .dl { flex: none }
 @container (max-width: 650px) {
@@ -263,15 +263,6 @@ main > section, .gallery { padding-block: var(--gap) }
   .foot ul { column-gap: 20px }
   .foot a { overflow-wrap: anywhere }
 }
-/* Keep the two mobile test options together below the available platforms. */
-@media (min-width: 374px) and (max-width: 680px) {
-  .runs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px 0 }
-  .runs li { grid-column: span 2; justify-self: center }
-  .runs li:nth-child(4) { grid-column: 2/4 }
-  .runs li:nth-child(5) { grid-column: 4/6 }
-  .runs li:has(small) { grid-column: span 3; margin-top: 6px }
-  .runs a:has(small) { gap: 5px; font-size: 13px }
-}
 @media (max-width: 620px) {
   .device.monitor { width: 100% }
   .device.folded { width: 48% }
@@ -288,3 +279,7 @@ main > section, .gallery { padding-block: var(--gap) }
   .stage video, .tap video, .desktop video { display: none }
 }
 .desktop .mobile-video { display: none } @media (max-width: 620px) { .desktop img { object-position: 15% center } .desktop > img { object-position: 83% center } } @media (max-width: 620px) and (prefers-reduced-motion: no-preference) { .desktop video:not(.mobile-video) { display: block; inset: 0 auto 0 0; width: 54%; object-position: 15% center } .desktop .mobile-video { display: block; inset: 0 0 0 auto; width: 46%; object-position: 83% center; border-left: 1px solid #788296 } }
+/* On a phone the platforms always break into the same three lines. */
+@media (max-width: 500px) {
+  .runs { max-width: 360px; margin-inline: auto }
+}

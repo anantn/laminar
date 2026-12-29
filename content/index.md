@@ -2,7 +2,7 @@
 title: Laminar: remote desktop and game streaming in one open source app
 nav: Home
 description: Use your Mac, Windows, or Linux computer from another computer, phone, tablet, or TV without an account. Text stays crisp beside video and games.
-updated: 2026-12-26
+updated: 2026-12-28
 ---
 
 # Your desktop, on every screen.
@@ -40,8 +40,9 @@ Apps on the host can use your phone’s mic. Swipe in from the edge or press ⌘
 Install Laminar on the **host** (the computer you control) and the **viewer** (the device you control it from). On the host, enter the four digits shown on the viewer.
 
 - Hosts include a Mac with Apple silicon and macOS 26 or later, a Windows 11 PC with a 64-bit Intel or AMD processor, and a 64-bit Intel or AMD computer running Ubuntu 24.04, or Debian 13 or newer.
-- Viewers include Mac, Windows, Linux, iPhone, iPad, Apple TV, Android, a browser, and Steam Deck.
+- Viewers include Mac, Windows, Linux, iPhone, iPad, Android, Apple TV, Steam Deck, and a browser.
 - {{now: Downloads are on their way. [Build it yourself](https://github.com/anantn/laminar/blob/main/docs/build.md) today.}}{{later: [Download Laminar for Mac, Windows, Linux, and Steam Deck]({{base}}/#start).}}
-- [Browser setup](https://github.com/anantn/laminar/blob/main/docs/connecting.md#in-a-browser) uses Tailscale on both devices.
+- iPhone and iPad with iOS or iPadOS 26 or later. [Get it on the App Store](https://apps.apple.com/app/id6852198796). Or [build it yourself](https://github.com/anantn/laminar/blob/main/docs/build.md#on-your-iphone-ipad-or-apple-tv).
 - Android 11 or newer, 64-bit ARM. Use your Play Store Google account in both steps: [join the testers’ group](https://groups.google.com/g/laminar-testers/about), open the [test page](https://play.google.com/apps/testing/com.dreambard.laminar) and tap “Become a tester”, then install Laminar from the Google Play link. If Google says that it’s not found or can’t be downloaded, check the account and try again later. Google can take several hours. Or [build it yourself](https://github.com/anantn/laminar/blob/main/docs/build.md#on-your-android-phone-or-tablet).
-- iPhone, iPad, and Apple TV with iOS, iPadOS, or tvOS 26 or later. [Get it on TestFlight](https://testflight.apple.com/join/gZu9yyCe). For Apple TV, join TestFlight on your iPhone or iPad first. Or [build it yourself](https://github.com/anantn/laminar/blob/main/docs/build.md#on-your-iphone-ipad-or-apple-tv).
+- Apple TV with tvOS 26 or later. Join TestFlight on your iPhone or iPad first, then [get it on TestFlight](https://testflight.apple.com/join/gZu9yyCe). Or [build it yourself](https://github.com/anantn/laminar/blob/main/docs/build.md#on-your-iphone-ipad-or-apple-tv).
+- [Browser setup](https://github.com/anantn/laminar/blob/main/docs/connecting.md#in-a-browser) uses Tailscale on both devices.

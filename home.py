@@ -44,6 +44,7 @@ def main_button():
     return f'<a class="button" id="main" href="{REPO}">{CAT}Get it on GitHub</a>' if site.WHEN == "now" else '<a class="button" id="main" href="#start">Download Laminar</a><a class="other" href="#start">All platforms</a>'
 
 
+APP_STORE = "https://apps.apple.com/app/id6852198796"
 TESTFLIGHT = "https://testflight.apple.com/join/gZu9yyCe"
 ANDROID_TEST = "https://groups.google.com/g/laminar-testers/about"
 ANDROID_APP = "https://play.google.com/apps/testing/com.dreambard.laminar"  # opens only for members of the group
@@ -54,10 +55,10 @@ DOWNLOAD = ('<svg class="dl" viewBox="0 0 20 20" width="18" height="18" aria-hid
 
 def runs():
     """Link the platform marks to the right download or setup instructions."""
-    targets = ["#mac", "#windows", "#linux", BROWSER, "#deck", TESTFLIGHT, "#android"]
+    targets = ["#mac", "#windows", "#linux", "#ios", "#android", "#appletv", "#deck", BROWSER]
     if site.WHEN == "now":
-        targets = ["#start", "#start", "#start", BROWSER, "#start", TESTFLIGHT, ANDROID_TEST]
-    notes = {TESTFLIGHT: "Join the open beta", ANDROID_TEST: "Join the open beta", "#android": "Join the open beta"}
+        targets = ["#start", "#start", "#start", "#ios", ANDROID_TEST, "#appletv", "#start", BROWSER]
+    notes = {"#ios": "On the App Store", "#appletv": "On TestFlight", ANDROID_TEST: "Join the open beta", "#android": "Join the open beta"}
     links = []
     for (name, icon), href in zip(icons.RUNS, targets, strict=True):
         note = f"<small>{notes[href]}</small>" if href in notes else ""
@@ -96,13 +97,17 @@ def android():
 
 
 def gets():
-    """The downloads. TestFlight stands there even without the ones for computers."""
-    ios = choice("ios", "iPhone, iPad, and Apple TV", icons.APPLE, "Viewer",
-                 f'iOS, iPadOS, or tvOS 26 or later<br>For Apple TV, join TestFlight on your iPhone or iPad first.<br>Or, <a href="{APPLE_BUILD}">build it yourself</a>.',
-                 TESTFLIGHT, "Get it on TestFlight")
+    """The downloads."""
+    ios = choice("ios", "iPhone and iPad", icons.APPLE, "Viewer",
+                 f'iOS or iPadOS 26 or later<br>Or, <a href="{APPLE_BUILD}">build it yourself</a>.',
+                 APP_STORE, "Get it on the App Store")
+    tv = choice("appletv", "Apple TV", icons.APPLE, "Viewer",
+                "tvOS 26 or later<br>Join TestFlight on your iPhone or iPad first.<br>"
+                f'Or, <a href="{APPLE_BUILD}">build it yourself</a>.',
+                TESTFLIGHT, "Get it on TestFlight")
     ios = ios.replace("<h3>", '<h3 id="testflight">', 1)  # an old address of this entry
     if site.WHEN == "now":
-        return f'<ul class="gets">{ios}</ul>'
+        return f'<ul class="gets">{ios}{tv}</ul>'
     computers = [
         choice("mac", "Mac", icons.APPLE, "Host and viewer", "Apple silicon · macOS 26 or later", "{{file mac}}", "Download .dmg"),
         choice("windows", "Windows", icons.WINDOWS, "Host and viewer",
@@ -111,13 +116,14 @@ def gets():
         linux(),
     ]
     viewers = [
-        android(),
         ios,
+        android(),
+        tv,
+        choice("deck", "Steam Deck", icons.DECK, "Viewer", "Install the Flatpak in Desktop Mode.<br>It’s also the viewer for other Linux computers.",
+               "{{file flatpak}}", "Get Flatpak"),
         choice("browser", "Browser", icons.BROWSER, "Viewer",
                "Use <a href='https://tailscale.com'>Tailscale</a> on both devices.",
                BROWSER, "Browser setup"),
-        choice("deck", "Steam Deck", icons.DECK, "Viewer", "Install the Flatpak in Desktop Mode.<br>It’s also the viewer for other Linux computers.",
-               "{{file flatpak}}", "Get Flatpak"),
     ]
     def group(title, rows):
         return f'<div><h3 class="groupname">{title}</h3><ul class="gets">{"".join(rows)}</ul></div>'
