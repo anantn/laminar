@@ -285,9 +285,6 @@
                 </StackPanel>
               </Border>
 
-              <TextBlock Text="{local:Tr Text='Paired devices'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
-              <Border Style="{StaticResource Group}"><StackPanel x:Name="DeviceList" /></Border>
-
               <TextBlock Text="{local:Tr Text='This PC'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
               <Border Style="{StaticResource Group}">
                 <StackPanel x:Name="PcGroup">
@@ -321,6 +318,10 @@
                   </Border>
                 </StackPanel>
               </Border>
+
+              <!-- Always last. -->
+              <TextBlock Text="{local:Tr Text='Paired devices'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
+              <Border Style="{StaticResource Group}"><StackPanel x:Name="DeviceList" /></Border>
             </StackPanel>
           </StackPanel>
           </Grid>

@@ -722,9 +722,11 @@ private final class OffscreenWindow: NSWindow {
     link.disconnect()
     print("The clock doesn't close a PC's lock screen")
 
+    let off = Computer(id: "off", address: "192.168.1.42", name: "Workshop", pinID: "d", lastConnected: Date())
+    precondition(!off.canSignIn)
     var mac = pc("Workshop", "d")
     mac.windows = false
-    precondition(!mac.canSignIn)
+    precondition(mac.canSignIn, "a Linux computer that remote sign-in is on for")
     mac.mac = true
     precondition(mac.canSignIn)
     precondition(LockedAccess.Route.choose(1) == .paired)

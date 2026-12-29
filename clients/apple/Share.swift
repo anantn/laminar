@@ -744,7 +744,6 @@ struct SharePage: View {
           now(status)
           if !share.missing.isEmpty { Section { ForEach(share.missing) { row($0) } } }
           reach(status)
-          devices(status)
         }.disabled(!share.sharing)  // nobody hears it while the engine restarts
       } else {
         off
@@ -756,6 +755,7 @@ struct SharePage: View {
           ForEach(status.steps.filter { !$0.done && !share.missing.contains($0) }) { row($0) }
           dictation(status.dictation)
         }.disabled(!share.sharing)
+        devices(status).disabled(!share.sharing)  // always last
       } else if login.on || login.shown {
         Section(T("This Mac")) { loginSwitch(nil) }
       } else if !login.error.isEmpty {
