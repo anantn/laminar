@@ -43,7 +43,8 @@ A paired phone gains nothing it couldn't do by opening the computer and typing t
 ## How it is built
 
 - **A grant is on file before anyone hears of it.** The host's app stores the new device (prompt event 6: 1 stored, 0 refused, -1 couldn't be saved), and only then the phone and the device get their yes. An answer that got lost and a second ask leave one pairing.
-- **Removed stays removed.** After `live_open` a host keeps only the devices on file and those that this open paired (`live_settle_pairings`, `live_paired_now`), so one that was let in and removed while the host waited is gone.
+- **The list on file counts, not a host's copy.** Before a host saves anything it reads the file again and changes only what this connect or this removal is about (`live_settle_pairings`, `live_paired_now`). So one that was let in and removed while the host waited is gone, one that another program let in stays, and a known device that brings a new login key is updated only while it is still on file. Reading, changing and writing happen under one lock, which `--remove-viewer` takes too: a second file on Windows (`phone.dpapi.lock`) and Linux (`host-….lock`), `laminar-pairings.lock` in the account's temporary folder on a Mac.
+- **A list that can't be read is never written over.** The host tries a few times, saves nothing, and goes on with the list it had. Only a file or Keychain entry that doesn't exist counts as an empty list.
 - **Limits at the host:** four requests at once, three of them from the local network; two checks at once from one address, and a crowded host says so (33 `~` bytes) instead of closing.
 - **C interface:** `live_desk_*` for the card, `live_invite_*` for the QR code, `live_vouch_*` for the phone, prompt event 5 for the list of requests (on a host) or the code to show (on a new device).
 - **QR text:** `LAMINAR:` and base32, so it fits the QR code's compact letters. The camera app does nothing with it.

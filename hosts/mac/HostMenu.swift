@@ -76,19 +76,12 @@ struct PairedDevice: Identifiable {
   var remove: (String, Bool) -> Void = { _, _ in }
   private let toast = Toast()
 
-  // The authenticated contact is first. A viewer removed while live_open was
-  // waiting must neither start capture nor reappear in a newly saved vault.
+  // The list as it is to be saved (live_settle_pairings), the connected viewer first.
   // `new`: the devices whose pairing this open brought (live_paired_now).
-  func accept(_ settings: inout LiveSettings, new: [String]) -> Bool {
+  func accept(_ settings: LiveSettings, new: [String]) -> Bool {
     let opened = PairedDevice.list(settings)
     guard new.isEmpty || allow, let viewer = opened.first else { return false }
-    // Everyone in the menu's list stays, and those that paired just now.
-    // Each removed device goes by itself: the list already says who went along.
-    let kept = Set(viewers.map(\.id) + new)
-    guard kept.contains(viewer.id),
-          opened.filter({ !kept.contains($0.id) }).allSatisfy({ live_remove_viewer_only(&settings, $0.id) == 1 })
-    else { return false }
-    viewers = PairedDevice.list(settings)
+    viewers = opened
     watching = viewer
     state = .connecting
     stats = ""
@@ -102,6 +95,14 @@ struct PairedDevice: Identifiable {
       }
     }
     return true
+  }
+
+  /// It wasn't saved after all: back to the list that is.
+  func refuse(_ settings: LiveSettings) {
+    viewers = PairedDevice.list(settings)
+    watching = nil
+    paired = ""
+    state = .ready
   }
 
   func install(name: String, audio: Bool) {

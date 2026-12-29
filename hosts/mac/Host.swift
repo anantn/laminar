@@ -682,16 +682,18 @@ private final class MacIO {
       if !test && account == "host" {
         ShareEngine.login = { possible in
           var names = [CChar](repeating: 0, count: 4096)
-          guard live_login_sync(&session.settings, possible, &names, names.count) == 1 else { return [] }
+          // The saved list, as another Laminar may have changed it. While it can't be read
+          // the devices stay that were there.
+          guard var now = session.onFile(tries: 1) else { return nil }
+          guard live_login_sync(&now, possible, &names, names.count) == 1 else { return [] }
           return (try? JSONDecoder().decode([String].self, from: Data(String(cString: names).utf8))) ?? []
         }
       }
     #endif
     if flags.contains("--remove-viewer") || flags.contains("--list-viewers") {
       if flags.contains("--remove-viewer") {
-        guard let id = argument("--remove-viewer"), live_remove_viewer(&session.settings, id) == 1
+        guard let id = argument("--remove-viewer"), session.change({ live_remove_viewer(&$0, id) == 1 })
         else { print("Expected a saved viewer ID from --list-viewers"); exit(2) }
-        session.saveCredentials(update: true)
         ShareEngine.syncLogin()
       }
       var viewers = [CChar](repeating: 0, count: 8192)
@@ -729,11 +731,10 @@ private final class MacIO {
       ShareEngine.syncLogin()
       menu.viewers = PairedDevice.list(session.settings)
       menu.remove = { id, only in
-        guard (only ? live_remove_viewer_only(&session.settings, id) : live_remove_viewer(&session.settings, id)) == 1 else {
+        guard session.change({ (only ? live_remove_viewer_only(&$0, id) : live_remove_viewer(&$0, id)) == 1 }) else {
           menu.error = T("Couldn’t remove the device. Try again.")
           return
         }
-        session.saveCredentials(update: true)
         ShareEngine.syncLogin()
         // A removed viewer can no longer take over the running session.
         _ = live_pairings(session.handle, &session.settings)
@@ -744,9 +745,8 @@ private final class MacIO {
       // A viewer of a Mac that is only for watching can't let another in.
       menu.letIn = { added in
         guard control else { return 0 }
-        var settings = session.settings
-        guard live_add_viewer(&settings, added) == 1 else { return 0 }
-        guard session.keep(settings) else { return -1 }
+        var known = false
+        guard session.change({ known = live_add_viewer(&$0, added) == 1; return known }) else { return known ? -1 : 0 }
         ShareEngine.syncLogin()
         menu.viewers = PairedDevice.list(session.settings)
         return 1
@@ -867,18 +867,24 @@ private final class MacIO {
       // A login key also needs saving. Only live_paired_now announces a device.
       let savePairings = live_new_pairing(session.handle)
       let new = PairedDevice.list(result).map(\.id).filter { live_paired_now(session.handle, $0) }
-      guard alone || menu.accept(&accepted, new: new) else {
+      // live_open waited with its own copy. What is saved counts: a viewer removed
+      // meanwhile never connects, and one let in meanwhile stays.
+      var ours = false
+      let saved = alone || session.change { now in
+        ours = live_settle_pairings(session.handle, &accepted, &now) == 1
+          && live_pairings(session.handle, &accepted) == 1 && menu.accept(accepted, new: new)
+        now = accepted
+        return ours && savePairings
+      }
+      // A login key that can't be saved costs nothing: the next connect brings it again.
+      guard alone || ours && (saved || new.isEmpty) else {
+        menu.refuse(session.onFile() ?? original)
         live_close(session.handle)
         continue
       }
-      session.settings = accepted
-      // live_open waited with its own copy: a viewer removed meanwhile must
-      // not take over this session.
-      _ = live_pairings(session.handle, &session.settings)
-      if savePairings && !alone {
-        session.saveCredentials(update: original.length > 0, required: !new.isEmpty)
-        ShareEngine.syncLogin()
-      }
+      if !saved || alone { session.settings = accepted }
+      if alone { _ = live_pairings(session.handle, &session.settings) }
+      if savePairings && !alone { ShareEngine.syncLogin() }
       let gameHz = live_game(session.handle, -1)
       let keepPlaying = live_speakers(session.handle, -1) == 1
       let ended = DispatchWorkItem {}
@@ -909,9 +915,7 @@ private final class MacIO {
       let once = flags.contains("--once")
       func closeSession() async {
         await Task.detached(priority: .high) { live_close(session.handle) }.value
-        if !alone && live_save_rate(session.handle, &session.settings) == 1 {
-          session.saveCredentials(update: true)
-        }
+        if !alone { _ = session.change { live_save_rate(session.handle, &$0) == 1 } }
       }
       func finishScreen() async {
         let wait = keepScreen(

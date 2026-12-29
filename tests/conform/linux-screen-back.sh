@@ -36,11 +36,11 @@ wide=1600 high=900
 # Every monitor that shows something, with its place, size and rate.
 shown() { xrandr --current | awk '/connected/ {o = $1; p = $0; sub(/^[^0-9]*[0-9]+ /, "", p); match($0, /[0-9]+x[0-9]+[+][0-9]+[+][0-9]+/); p = substr($0, RSTART, RLENGTH)} /\*/ {for (i = 2; i <= NF; ++i) if ($i ~ /\*/) {r = $i; gsub(/[^0-9.]/, "", r); print o, p, r " Hz"}}' | sort -u | paste -sd, -; }
 same() { if [ "$2" = "$3" ]; then echo "ok: $1: $2"; else echo "WRONG: $1: $2 instead of $3"; failed=1; fi; }
-start() { "$host" :97 127.0.0.1:49976 --pair --pair-auto --no-audio "$@" >host.log 2>&1 & h=$!; pids+=($h); for _ in {1..100}; do grep -aq 'listening on' host.log && break; sleep .1; done; sleep 1; }
+start() { "$host" :97 127.0.0.1:29976 --pair --pair-auto --no-audio "$@" >host.log 2>&1 & h=$!; pids+=($h); for _ in {1..100}; do grep -aq 'listening on' host.log && break; sleep .1; done; sleep 1; }
 # A viewer of that size with a screen of its own for SECONDS, or until it is killed. With 1 after it, it takes the computer's screen as it is.
 look() {
   code=$(grep -aoE '^Pair [0-9]+' host.log | tail -1 | cut -d' ' -f2)
-  SCREEN_VIEW="127.0.0.1:49976 ${code:--} $work/saved $wide $high 1 60 $1 ${2:-0}" "$view" --ignored --exact nat::conform::screen_viewer --nocapture >view.log 2>&1 & v=$!; pids+=($v)
+  SCREEN_VIEW="127.0.0.1:29976 ${code:--} $work/saved $wide $high 1 60 $1 ${2:-0}" "$view" --ignored --exact nat::conform::screen_viewer --nocapture >view.log 2>&1 & v=$!; pids+=($v)
   for _ in {1..200}; do grep -aq 'TRIAL connected' view.log && break; sleep .1; done
   grep -a 'TRIAL connected' view.log || { failed=1; tail -5 view.log host.log | sed '/Pair /d'; }
   sleep 3
@@ -58,8 +58,8 @@ one="DUMMY0 1280x1024+0+0 75.02 Hz" small="DUMMY0 1600x900+0+0 59.95 Hz"
 same "set up" "$(shown)" "$one"
 echo "0. The port is taken"
 python3 -c 'import socket, time
-s = socket.create_server(("127.0.0.1", 49976)); time.sleep(4)' & pids+=($!); sleep .5
-"$host" :97 127.0.0.1:49976 --no-audio >host.log 2>&1 & h=$!; pids+=($h); sleep 2
+s = socket.create_server(("127.0.0.1", 29976)); time.sleep(4)' & pids+=($!); sleep .5
+"$host" :97 127.0.0.1:29976 --no-audio >host.log 2>&1 & h=$!; pids+=($h); sleep 2
 grep -aq "listening on" host.log && { echo "WRONG: it says that it listens"; failed=1; }
 sleep 4; grep -aq "listening on" host.log && echo "ok: it says so once the port is free" || { echo "WRONG: it doesn't listen later"; failed=1; }
 stop

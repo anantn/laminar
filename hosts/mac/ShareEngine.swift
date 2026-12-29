@@ -8,13 +8,14 @@ import Combine
 @MainActor enum ShareEngine {
   private static var server: OpaquePointer?
   private static var watch: AnyCancellable?
-  static var login: ((Bool) -> [String])?
+  /// nil: the list of devices can't be read at the moment.
+  static var login: ((Bool) -> [String]?)?
   private static var pending: [String] = []
   private static var possible = false
 
   static func syncLogin() {
     possible = login != nil && control && ControlAccess.whole
-    pending = login?(possible) ?? []
+    if let login { pending = login(possible) ?? pending }
   }
 
   /// Extra things sharing needs, in the order Share asks for them. The virtual

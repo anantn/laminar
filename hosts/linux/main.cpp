@@ -264,17 +264,13 @@ struct Host : Session<Host> {
   const Vault *vault = nullptr;
   Settings *settings = nullptr;
   timespec pairingsSeen{};
-  bool pairingsChanged() {
-    struct stat st{};
-    if (!vault || stat(vault->file.c_str(), &st)) return false;
-    bool c = st.st_mtim.tv_sec != pairingsSeen.tv_sec || st.st_mtim.tv_nsec != pairingsSeen.tv_nsec;
-    pairingsSeen = st.st_mtim;
-    return c;
-  }
   void reloadPairings() {
-    if (beside || !pairingsChanged()) return;
+    struct stat st{};
+    if (beside || !vault || stat(vault->file.c_str(), &st) ||
+        (st.st_mtim.tv_sec == pairingsSeen.tv_sec && st.st_mtim.tv_nsec == pairingsSeen.tv_nsec)) return;
     try {
       vault->load(*settings);
+      pairingsSeen = st.st_mtim; // only now: a read that failed is tried again
       live_pairings(live, settings);
     } catch (const std::exception &e) {
       fprintf(stderr, "Pairings unchanged: %s\n", e.what());
@@ -295,18 +291,18 @@ struct Host : Session<Host> {
     rootSize(d, nowW, nowH);
     if (nowW != rootW || nowH != rootH) fprintf(stderr, "The screen changed to %ux%u\n", nowW, nowH), failed = true;
   }
-  bool saveRateOnFile(Live *l, Settings &s) {
+  void saveRateOnFile(Live *l, Settings &s) {
     try {
+      auto one = vault->lock();
       Settings onFile = s;
       onFile.length = 0;
       vault->load(onFile);
-      if (!onFile.length) return false;
+      if (!onFile.length) return;
       s = onFile;
+      if (live_save_rate(l, &s) == 1) vault->save(s);
     } catch (const std::exception &e) {
       fprintf(stderr, "Pairings unreadable, rate not saved: %s\n", e.what());
-      return false;
     }
-    return live_save_rate(l, &s) == 1;
   }
   // `laminar --pair 1234` reaches this host here. Only this user can.
   static inline const Vault *file = nullptr;
@@ -336,6 +332,7 @@ struct Host : Session<Host> {
   static int letIn(const char *added) {
     if (viewOnly || !file) return 0;
     try {
+      auto one = file->lock();
       Settings onFile{};
       file->load(onFile);
       if (live_add_viewer(&onFile, added) != 1) return 0;
@@ -400,8 +397,7 @@ struct Host : Session<Host> {
         1);
     this->vault = &vault;
     settings = &s;
-    pairingsChanged();
-    if (!beside) vault.load(s);
+    if (!beside) vault.refresh(s);
     if (static bool found = false; lanToo && !std::exchange(found, true)) live_announce(l, &s);
     const Settings before = s;
     while (live_open(l, addr, "", "", "", &s) < 0)
@@ -410,16 +406,18 @@ struct Host : Session<Host> {
     Renew::Serving on;
     if (!on.admitted) return live_end(l, 4), live_close(l), 0;
     beat();
-    // live_open waited with its own copy of the list. Take removals saved
-    // meanwhile (--remove-viewer) before serving or saving: a removed viewer
-    // never connects, and a new pairing adds only itself to what is on file.
+    // live_open waited with its own copy of the list. What is on file counts: a
+    // viewer removed meanwhile never connects, one let in meanwhile stays, and a
+    // new pairing adds only itself.
     // A file that can't be read or a check that fails refuses this session:
     // never carry on with the list from before the wait.
     if (!beside) try {
+      auto one = vault.lock();
       Settings onFile = before;
       onFile.length = 0;
       vault.load(onFile);
       if (live_settle_pairings(l, &s, &onFile) < 1) throw std::runtime_error("settle failed");
+      if (live_pairings(l, &s) > 0 && live_new_pairing(l)) vault.save(s);
     } catch (const std::exception &e) {
       fprintf(stderr, "Pairings unreadable after the wait, session refused: %s\n", e.what());
       live_close(l);
@@ -430,7 +428,6 @@ struct Host : Session<Host> {
       live_close(l);
       return 2;
     }
-    if (!beside && live_new_pairing(l)) vault.save(s);
     auto hz = live_game(l, -1);
     // Muting a Pulse sink also silences its monitor, which is what we stream.
     // A headless host plays into a null sink, so its speakers are already silent.
@@ -527,7 +524,7 @@ struct Host : Session<Host> {
     source.end();
     // Save the rate onto the list as it is on file now: our copy may still
     // hold a viewer removed during the session.
-    if (!beside && saveRateOnFile(l, s)) vault.save(s);
+    if (!beside) saveRateOnFile(l, s);
     if (failed) say(State::Lost, "viewer", "capture or encoder stopped; ready again in 1 s");
     else say(State::Ready, "viewer", "session ended");
     return failed || !video.image;
@@ -596,6 +593,8 @@ int main(int argc, char **argv) try {
   }).detach();
   Vault vault(argv[1], addr);
   Settings settings{};
+  std::optional<Vault::Lock> removing;
+  if (remove) removing.emplace(vault.file);
   if (!beside) vault.load(settings);
   if (list || remove) {
     if (remove) {

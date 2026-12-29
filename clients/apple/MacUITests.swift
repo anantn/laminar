@@ -1202,7 +1202,7 @@ private final class OffscreenWindow: NSWindow {
     try snapshot("ready", HostPopover(menu: menu))
     precondition(menu.prompt(1, "04827139", 120) == 0) // a code of this Mac's own shows nowhere
     menu.allow = false
-    precondition(!menu.accept(&settings, new: ["0000000000000033"]))
+    precondition(!menu.accept(settings, new: ["0000000000000033"]))
     var audio: Bool?
     menu.shareAudio = { audio = $0 }
     menu.audio = false
@@ -1210,16 +1210,11 @@ private final class OffscreenWindow: NSWindow {
     menu.audio = true
     menu.allow = true
     let before = menu.viewers
-    var stale = Session.credentials(data)!
-    menu.viewers = [before[1]]
-    precondition(!menu.accept(&stale, new: []))
+    let onList = Session.credentials(data)!
     menu.viewers = [before[0]]
-    precondition(menu.accept(&stale, new: []))
-    precondition(PairedDevice.list(stale).map(\.name) == ["MacBook Air"])
+    precondition(menu.accept(onList, new: []) && menu.viewers.map(\.id) == before.map(\.id), "one let in elsewhere shows")
     // One that paired while the last session ran, and isn't the one connecting.
-    var late = Session.credentials(data)!
-    precondition(menu.accept(&late, new: [before[1].id]) && menu.paired.isEmpty)
-    precondition(PairedDevice.list(late).count == 2)
+    precondition(menu.accept(onList, new: [before[1].id]) && menu.paired.isEmpty)
     menu.viewers = before
     // New devices that show a code: the card, the wait after wrong ones, and
     // the notice of a device that a paired one let in.
@@ -1254,8 +1249,12 @@ private final class OffscreenWindow: NSWindow {
     menu.viewers = before
     try snapshot("remove", HostPopover(menu: menu, removal: before[1]))
     menu.devices = false
-    precondition(menu.accept(&stale, new: [before[0].id]) && menu.paired == before[0].name)
+    precondition(menu.accept(onList, new: [before[0].id]) && menu.paired == before[0].name)
     try snapshot("paired", HostPopover(menu: menu))
+    var fewer = onList
+    precondition(live_remove_viewer(&fewer, before[0].id) == 1)
+    menu.refuse(fewer)
+    precondition(menu.viewers.map(\.id) == PairedDevice.list(fewer).map(\.id) && menu.watching == nil && menu.paired.isEmpty, "one that couldn't be saved is gone again")
 
     let live = Sessions()
     let link = live.link("mac")

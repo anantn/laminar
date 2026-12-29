@@ -1,12 +1,16 @@
 // Per private X display and listener. Retain the identity after the last removal.
 #pragma once
 #include "Live.h"
+#include "note.h"
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -24,16 +28,35 @@ struct Vault {
       throw std::runtime_error("Expected private ~/.laminar directory");
     file = dir + "/host-" + display + "-" + address;
   }
+  // Held from reading the list to writing it: --remove-viewer is a process of its own.
+  struct Lock {
+    int fd;
+    explicit Lock(const std::string &file) : fd(open((file + ".lock").c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600)) {
+      while (fd >= 0 && flock(fd, LOCK_EX) && errno == EINTR) {}
+      if (fd < 0) note("The list of paired devices has no lock: %s\n", strerror(errno));
+    }
+    Lock(const Lock &) = delete;
+    ~Lock() { if (fd >= 0) close(fd); }
+  };
+  Lock lock() const { return Lock(file); }
   void load(Settings &s) const {
     int fd = open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0 && errno == ENOENT) return;
     struct stat st{};
+    Settings now = s; // a file that is no list changes nothing
+    char names[8192];
     bool ok = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
-              !(st.st_mode & 077) && st.st_size > 0 && size_t(st.st_size) <= sizeof(s.saved) &&
-              read(fd, s.saved, st.st_size) == st.st_size;
+              !(st.st_mode & 077) && st.st_size > 0 && size_t(st.st_size) <= sizeof(now.saved) &&
+              read(fd, now.saved, now.length = st.st_size) == st.st_size && live_viewers(&now, names) == 1;
     if (fd >= 0) close(fd);
     if (!ok) throw std::runtime_error("Cannot read private host vault");
-    s.length = st.st_size;
+    s = now;
+  }
+  // Before a wait: the list on file, or the one from before while that can't be read.
+  void refresh(Settings &s) const try {
+    load(s);
+  } catch (const std::exception &e) {
+    fprintf(stderr, "Pairings unchanged: %s\n", e.what());
   }
   void save(const Settings &s) const {
     auto tmp = file + ".XXXXXX";

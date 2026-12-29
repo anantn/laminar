@@ -164,6 +164,39 @@ final class Session {
     let n = settings.length
     return withUnsafeMutablePointer(to: &settings) { Data(bytes: live_credentials($0), count: n) }
   }
+  #if os(macOS) && !VIEWER
+  /// Host: the saved list as it is now, in a copy of the settings, or empty if there is
+  /// none. nil: it can't be read at the moment, and then nobody may write over it.
+  func onFile(tries: Int = 5) -> Settings? {
+    var read = query
+    read[kSecReturnData as String] = true
+    for left in (0..<tries).reversed() {
+      var value: CFTypeRef?
+      let result = Self.withoutQuestions { SecItemCopyMatching(read as CFDictionary, &value) }
+      var now = settings
+      now.length = 0
+      if result == errSecItemNotFound { return now }
+      if result == errSecSuccess, let data = value as? Data, !data.isEmpty, data.count <= 8192 {
+        now.length = data.count
+        withUnsafeMutablePointer(to: &now) { data.copyBytes(to: live_credentials($0), count: data.count) }
+        return now
+      }
+      if left > 0 { usleep(100_000) }
+    }
+    if tries > 1 { note("Pairings unreadable, nothing saved") }
+    return nil
+  }
+  /// Changes the saved list as it is now, not this program's older copy, while no
+  /// other Laminar does. False: `body` said no, or it can't be read or saved.
+  func change(_ body: (inout Settings) -> Bool) -> Bool {
+    let lock = open(NSTemporaryDirectory() + "laminar-pairings.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+    if lock < 0 { note("The list of paired devices has no lock:", errno) }
+    if lock >= 0 { flock(lock, LOCK_EX) }
+    defer { if lock >= 0 { close(lock) } }
+    guard var now = onFile(), body(&now) else { return false }
+    return keep(now)
+  }
+  #endif
   /// Saves these pairings and goes on with them, or changes nothing.
   func keep(_ changed: Settings) -> Bool {
     let before = settings

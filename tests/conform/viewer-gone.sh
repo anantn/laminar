@@ -8,7 +8,7 @@ host=$(realpath "$1") new=$(realpath "$2")
 work=$(mktemp -d)
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY LAMINAR_SHARE_SOCK
 export HOME=$work XDG_CACHE_HOME=$work/cache XDG_RUNTIME_DIR=$work LAMINAR_TRIAL=1 LAMINAR_CLIPBOARD=none LAMINAR_NO_HARDWARE=1
-at=127.0.0.1:49978
+at=127.0.0.1:29978
 pids=()
 trap 'code=$?; kill -9 "${pids[@]}" 2>/dev/null; wait; [ $code = 0 ] || tail -n 40 "$work"/*.log; rm -rf "$work"' EXIT
 cd "$work"

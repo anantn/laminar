@@ -684,28 +684,18 @@ pub(super) unsafe extern "C" fn live_paired_now(l: &Live, id: *const c_char) -> 
     u64::from_str_radix(&id, 16).is_ok_and(|id| l.fresh.contains(&id))
 }
 /// Host, after live_open: `opened` is the list it came back with, `file` the
-/// one saved now. Only devices on file stay, and those this open paired: one
-/// removed during the wait is gone, also if it was let in during the same
-/// wait, and saving `opened` cannot bring it back.
+/// one saved now, which counts. `opened` becomes that list, with the devices this
+/// open paired, and with the login key the connected one brought if it's still on
+/// file. So saving it brings back nobody who was removed, and loses nobody who was
+/// let in, however old the host's own copy is. The connected device is first.
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn live_settle_pairings(l: &Live, opened: &mut Settings, file: &Settings) -> i32 {
     status(|| {
         // Nothing on file yet: the first pairing.
-        if opened.length == 0 || file.length == 0 {
-            return Ok(1);
-        }
-        let file: pair::Vault = serde_json::from_slice(file.credentials()?)?;
-        let mut vault: pair::Vault = serde_json::from_slice(opened.credentials()?)?;
-        let mut removed = false;
-        for line in vault.list().lines() {
-            let id = u64::from_str_radix(&line[..16], 16)?;
-            if !file.has(id) && !l.fresh.contains(&id) {
-                vault.remove(&line[..16])?;
-                removed = true;
-            }
-        }
-        if removed {
-            opened.store(&serde_json::to_vec(&vault)?)?;
+        if opened.length > 0 && file.length > 0 {
+            let brought = l.link.as_ref().is_some_and(|link| link.login_changed);
+            let settled = pair::Vault::settled(file.credentials()?, opened.credentials()?, &l.fresh, brought)?;
+            opened.store(&settled)?;
         }
         Ok(1)
     })

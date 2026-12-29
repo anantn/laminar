@@ -205,7 +205,7 @@ struct Host : Session<Host> {
       if (event == 3) say(State::Ready, "Pairing", "too many attempts, locked for 30 s");
       return int(event != 2);
     }, 1);
-    if (!beside) vault.load(s);
+    if (!beside) vault.refresh(s);
     if (!live_listening(live)) Reach::wait(addr);
     say(State::Ready, "Sharing " + first.id, std::string("listening on ") + addr);
     reach.announce(live, s);
@@ -216,15 +216,16 @@ struct Host : Session<Host> {
     if (!on.admitted) return live_end(live, 4), live_close(live), 0;
     // As in the X11 host: the list on file counts, not the one from before the wait.
     if (!beside) try {
+      auto one = vault.lock();
       Settings onFile = before;
       onFile.length = 0;
       vault.load(onFile);
       if (live_settle_pairings(live, &s, &onFile) < 1) throw std::runtime_error("settle failed");
+      if (live_pairings(live, &s) > 0 && live_new_pairing(live)) vault.save(s);
     } catch (const std::exception &e) {
       return fprintf(stderr, "Pairings unreadable after the wait, session refused: %s\n", e.what()), live_close(live), 2;
     }
     if (live_pairings(live, &s) < 1) return live_close(live), 2;
-    if (!beside && live_new_pairing(live)) vault.save(s);
     home.stay();
     home.keep(KEEP_MS);
     char wanted[256]{};
@@ -377,6 +378,8 @@ int main(int argc, char **argv) try {
   const std::string addr = Reach::address(given ? argv[1] : "", reach.lan, beside);
   Vault vault("wayland", addr);
   Settings settings{};
+  std::optional<Vault::Lock> removing;
+  if (remove) removing.emplace(vault.file);
   if (!beside) vault.load(settings);
   if (list || remove) return Reach::viewers(vault, settings, remove);
   int av1 = getenv("LAMINAR_NO_HARDWARE") ? -1 : Video::av1();

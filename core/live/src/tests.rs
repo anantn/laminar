@@ -1926,6 +1926,57 @@ mod pairing_tests {
         Ok(())
     }
 
+    // The host's own copy can be older than the file: a read of it failed, or another
+    // program let a device in. What is saved after an open must not lose that device.
+    #[test]
+    fn a_host_with_an_older_list_loses_nobody() -> Result<()> {
+        let (_listener, _addr, hs, vs) = pair_viewers(3)?;
+        let number = |s: &Settings| anyhow::Ok(serde_json::from_slice::<pair::Vault>(s.credentials()?)?.viewer_id());
+        let id = |s: &Settings| anyhow::Ok(format!("{:016x}", number(s)?));
+        let all = ids(&hs)?;
+        let mut host = Live::new(true);
+        // c pairs while the host doesn't know that a is on file.
+        let file = without(&hs, &vs[2])?;
+        let mut opened = without(&hs, &vs[0])?;
+        host.fresh = vec![number(&vs[2])?];
+        assert_eq!(unsafe { live_settle_pairings(&host, &mut opened, &file) }, 1);
+        let mut got = ids(&opened)?;
+        assert_eq!(got[0], id(&vs[2])?, "the connected one is first");
+        got.sort();
+        let mut want = all.clone();
+        want.sort();
+        assert_eq!(got, want);
+        // b, which is known, brings a new key for signing in. The key is kept, and so is a.
+        let settle = |opened: &mut Settings, file: &Settings, brought: bool| {
+            opened.store(&pair::Vault::settled(file.credentials()?, opened.credentials()?, &[], brought)?)
+        };
+        let key = |s: &Settings| {
+            anyhow::Ok(serde_json::from_slice::<serde_json::Value>(s.credentials()?)?["login_key"].clone())
+        };
+        let with_key = |s: &Settings, key: &str| {
+            let mut vault: serde_json::Value = serde_json::from_slice(s.credentials()?)?;
+            vault["login_key"] = key.into();
+            let mut s = settings_with(s);
+            s.store(&serde_json::to_vec(&vault)?)?;
+            anyhow::Ok(s)
+        };
+        let older = without(&without(&hs, &vs[0])?, &vs[2])?;
+        let mut opened = with_key(&older, "new")?;
+        settle(&mut opened, &hs, true)?;
+        assert_eq!((ids(&opened)?.len(), ids(&opened)?.remove(0)), (3, id(&vs[1])?));
+        assert_eq!(key(&opened)?, "new");
+        // It brought none this time, and the host's copy has an old one: the saved key stays.
+        let first = without(&without(&hs, &vs[0])?, &vs[2])?;
+        let mut opened = with_key(&older, "old")?;
+        settle(&mut opened, &with_key(&first, "new")?, false)?;
+        assert_eq!(key(&opened)?, "new");
+        // Removed meanwhile, its new key doesn't bring it back.
+        let mut opened = with_key(&older, "new")?;
+        settle(&mut opened, &without(&hs, &vs[1])?, true)?;
+        assert!(!ids(&opened)?.contains(&id(&vs[1])?) && ids(&opened)?.len() == 2);
+        Ok(())
+    }
+
     // A viewer removed on the host during a session can no longer take it
     // over, and removing the session's own viewer ends the session.
     #[test]

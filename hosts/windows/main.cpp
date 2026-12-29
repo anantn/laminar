@@ -142,29 +142,25 @@ struct PhoneSession {
 };
 
 void vault(Settings &s, const char *name, bool save);
+static void vaultOnce(Settings &s, const char *name, bool save);
 // --remove-viewer runs as its own process: pick up its change before the
 // next session, and while serving, so a removed viewer cannot take over.
 struct Pairings {
   const char *name;
   FILETIME seen = {};
-  bool changed() {
-    WIN32_FILE_ATTRIBUTE_DATA a;
-    if (!GetFileAttributesExA(name, GetFileExInfoStandard, &a)) return false;
-    bool c = CompareFileTime(&a.ftLastWriteTime, &seen) != 0;
-    seen = a.ftLastWriteTime;
-    return c;
-  }
   void reload(Settings &s, Live *l) {
-    if (!changed()) return;
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExA(name, GetFileExInfoStandard, &a) || !CompareFileTime(&a.ftLastWriteTime, &seen)) return;
     try {
-      vault(s, name, false);
+      vaultOnce(s, name, false); // without a wait, which a running session would show
+      seen = a.ftLastWriteTime;  // only now: a read that failed is tried again
       if (l) live_pairings(l, &s);
     } catch (const std::exception &e) {
       fprintf(stderr, "Pairings unchanged: %s\n", e.what());
     }
   }
 };
-void vault(Settings &s, const char *name, bool save) {
+static void vaultOnce(Settings &s, const char *name, bool save) {
   DATA_BLOB a = {}, b = {};
   if (save) {
     a = {DWORD(s.length), s.saved};
@@ -193,13 +189,46 @@ void vault(Settings &s, const char *name, bool save) {
     LocalFree(b.pbData);
   }
 }
+// Another program, such as a virus scanner, may hold the file for a moment. A list that
+// can't be read is never written over: whoever wanted to change it hears of it.
+void vault(Settings &s, const char *name, bool save) {
+  static std::atomic<bool> told = false;
+  for (int left = 5;; Sleep(100)) try {
+      vaultOnce(s, name, save);
+      told = false;
+      return;
+    } catch (const std::exception &e) {
+      if (--left) continue;
+      if (!told.exchange(true)) note("The list of paired devices stays as it is: %s\n", e.what());
+      throw;
+    }
+}
 // A paired device lets a new one in: onto the list on file, and only then yes.
 // On whichever thread waits in live_open or runs the session. The main loop
 // reads the file again when it changes.
 static const char *pairingsFile = nullptr;
 static bool letsIn = false;
-// Held from reading the list to writing it, as several threads change it.
-static std::mutex listOnFile;
+// Held from reading the list to writing it. Several threads change it, and
+// --remove-viewer is a process of its own, which the lock on the second file keeps out.
+static struct {
+  std::mutex threads;
+  HANDLE file = INVALID_HANDLE_VALUE;
+  void lock() {
+    threads.lock();
+    file = CreateFileA("phone.dpapi.lock", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    OVERLAPPED start = {};
+    if (file == INVALID_HANDLE_VALUE || !LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &start)) {
+      static bool told = false; // the thread that watches comes here every second
+      if (!std::exchange(told, true)) note("The list of paired devices has no lock: %lu\n", GetLastError());
+    }
+  }
+  void unlock() {
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    file = INVALID_HANDLE_VALUE;
+    threads.unlock();
+  }
+} listOnFile;
 // The pairing wait can last all day. Notice the switch even during that wait.
 static void publishLogin(const Settings &settings) {
   char names[16384]{};
@@ -444,6 +473,8 @@ int main(int argc, char **argv) try {
   // Open the log before anything can fail: under the logon task it is all that is ever seen.
   if (!listViewers && !removeViewer && !play && live_reports(std::unique_ptr<Live, decltype(&live_free)>(live_new(1), live_free).get(), ".") < 1)
     throw std::runtime_error("The log can't be opened");
+  std::unique_lock removing(listOnFile, std::defer_lock);
+  if (removeViewer) removing.lock();
   if (!beside) vault(s, file, false);
   if (listViewers || removeViewer) {
     if (removeViewer) {
@@ -752,7 +783,6 @@ int main(int argc, char **argv) try {
     return live_viewers(&copy, names) != 1 || ("\n" + std::string(names)).find("\n" + id) == std::string::npos;
   };
   Pairings pairings{file};
-  pairings.changed();
   uint64_t pairingsChecked = 0;
   std::string current; // the connected viewer's id, when sharing
   // How long the display outlives a session that ended without the viewer
@@ -823,10 +853,11 @@ int main(int argc, char **argv) try {
       if (!first && listen.empty())
         return 1;
       Sleep(500);
+      if (!beside) pairings.reload(s, nullptr);
     }
-    // live_open waited with its own copy of the list. Take removals saved
-    // meanwhile (--remove-viewer) before serving or saving: a removed viewer
-    // never connects, and a new pairing adds only itself to what is on file.
+    // live_open waited with its own copy of the list. What is on file counts: a
+    // viewer removed meanwhile never connects, one let in meanwhile stays, and a
+    // new pairing adds only itself.
     // A file that can't be read or a check that fails refuses this session:
     // never carry on with the list from before the wait.
     waits(false);
@@ -836,9 +867,15 @@ int main(int argc, char **argv) try {
       onFile.length = 0;
       vault(onFile, file, false);
       if (live_settle_pairings(live.get(), &s, &onFile) < 1) throw std::runtime_error("settle failed");
+      if (live_pairings(live.get(), &s) > 0 && live_new_pairing(live.get())) {
+        vault(s, file, true);
+        publishLogin(s);
+        first = false;
+      }
     } catch (const std::exception &e) {
-      fprintf(stderr, "Pairings unreadable after the wait, session refused: %s\n", e.what());
+      fprintf(stderr, "Pairings not read or saved after the wait, session refused: %s\n", e.what());
       s = before;
+      pairings.seen = {};
       live_close(live.get());
       continue;
     }
@@ -847,11 +884,6 @@ int main(int argc, char **argv) try {
       live_end(live.get(), 3);
       live_close(live.get());
       continue;
-    }
-    if (!beside && live_new_pairing(live.get())) {
-      vault(s, file, true);
-      publishLogin(s);
-      first = false;
     }
     one.unlock();
     if (shared) {

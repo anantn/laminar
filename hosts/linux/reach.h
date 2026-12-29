@@ -92,6 +92,7 @@ struct Reach {
   static int letIn(const char *added) {
     if (!file) return 0;
     try {
+      auto one = file->lock();
       Settings onFile{};
       file->load(onFile);
       if (live_add_viewer(&onFile, added) != 1) return 0;

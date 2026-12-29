@@ -299,6 +299,28 @@ impl Vault {
         }
         vault.bytes()
     }
+    /// The list on `file` after a connect that came back with `opened`: `fresh` are the
+    /// devices it paired, and `brought` says that the connected one has a new login key
+    /// (live_settle_pairings).
+    pub fn settled(file: &[u8], opened: &[u8], fresh: &[u64], brought: bool) -> Result<Vec<u8>> {
+        let mut vault: Vault = serde_json::from_slice(&Self::adopt(file, opened, fresh)?)?;
+        let now = serde_json::from_slice::<Vault>(opened)?.current;
+        if vault.select(now.id).is_ok() && vault.current.pin == now.pin {
+            let kept = &mut vault.current;
+            // The host's own copy may be older than the file in this too.
+            if brought {
+                kept.login_key = now.login_key;
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    kept.person = now.person;
+                }
+            }
+            if kept.name.is_empty() {
+                kept.name = now.name;
+            }
+        }
+        vault.bytes()
+    }
     /// `saved` without the viewers `ids`. None: it has none of them.
     #[cfg(not(target_family = "wasm"))]
     pub fn without(saved: &[u8], ids: &[u64]) -> Result<Option<Vec<u8>>> {
@@ -1897,6 +1919,20 @@ mod tests {
             assert!(live_new_pairing(&live));
             assert!(!unsafe { live_paired_now(&live, id.as_ptr()) });
             assert!(live.gate.asks.desk.news().is_empty());
+            // Onto a list with another key: the new one, and the saved one if it brought none.
+            let mut new = serde_json::from_slice::<Vault>(settings.credentials()?)?;
+            let (key, bytes) = (new.current.login_key.clone(), new.bytes()?);
+            let mut other = serde_json::from_slice::<Vault>(&bytes)?;
+            other.current.login_key = "other".into();
+            let mut file = crate::tests::settings(320, 240);
+            file.store(&other.bytes()?)?;
+            for (brought, key) in [(true, key.as_str()), (false, "other")] {
+                live.link.as_mut().unwrap().login_changed = brought;
+                let mut opened = crate::tests::settings(320, 240);
+                opened.store(&bytes)?;
+                assert_eq!(unsafe { crate::live_settle_pairings(&live, &mut opened, &file) }, 1);
+                assert_eq!(serde_json::from_slice::<Vault>(opened.credentials()?)?.current.login_key, key);
+            }
         }
         Ok(())
     }

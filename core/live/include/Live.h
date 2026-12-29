@@ -1478,9 +1478,10 @@ bool live_paired_now(const struct Live *l, const char *id);
 
 /**
  * Host, after live_open: `opened` is the list it came back with, `file` the
- * one saved now. Only devices on file stay, and those this open paired: one
- * removed during the wait is gone, also if it was let in during the same
- * wait, and saving `opened` cannot bring it back.
+ * one saved now, which counts. `opened` becomes that list, with the devices this
+ * open paired, and with the login key the connected one brought if it's still on
+ * file. So saving it brings back nobody who was removed, and loses nobody who was
+ * let in, however old the host's own copy is. The connected device is first.
  */
 int32_t live_settle_pairings(const struct Live *l,
                              struct Settings *opened,

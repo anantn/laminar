@@ -9,7 +9,7 @@ host=$(realpath "$1") new=$(realpath "$2") phone=$(realpath "$3")
 work=$(mktemp -d)
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY LAMINAR_SHARE_SOCK
 export HOME=$work XDG_CACHE_HOME=$work/cache XDG_RUNTIME_DIR=$work LAMINAR_TRIAL=1
-at=127.0.0.1:49977
+at=127.0.0.1:29977  # under 32768, where Linux takes none for outgoing connections
 pids=()
 trap 'code=$?; kill "${pids[@]}" 2>/dev/null; wait; [ $code = 0 ] || tail -n 40 "$work"/*.log; rm -rf "$work"' EXIT
 cd "$work"
@@ -44,7 +44,8 @@ wrong=0000; [ "$first" != 0000 ] || wrong=0001
 "$host" --pair $wrong || true
 for _ in {1..100}; do second=$(until_line tv.log '^code' | cut -d' ' -f2); [ "$(grep -c ^code tv.log)" = 2 ] && break; sleep .1; done
 [ "$(grep -c ^code tv.log)" = 2 ]
-"$host" --pair "$second"
+# The device shows its code before it dials. Until the host knows it, --pair says "No device is asking".
+for _ in {1..50}; do "$host" --pair "$second" 2>pair.log && break; grep -q 'No device is asking' pair.log; sleep .1; done
 wait $tv
 "$new" again $at tv
 echo "3. Removing the phone removes that device, not the other"
@@ -54,5 +55,16 @@ sleep 1.5
 "$new" again $at given >>fails.log 2>&1 || true
 sleep 1
 fails "$new" again $at given
+"$new" again $at tv
+echo "4. A list that can't be read is never written over"
+list=$(find "$HOME/.laminar" -name 'host-*' ! -name '*.lock' ! -name '*.screen' -type f)
+cp "$list" kept && echo damaged >"$list" && cp "$list" damaged
+fails "$host" "$d" $at --remove-viewer "$(grep 'Test phone$' viewers | cut -c1-16)"
+"$new" again $at tv >>fails.log 2>&1 || true
+cmp "$list" damaged
+cp kept "$list.new" && chmod 600 "$list.new" && mv "$list.new" "$list"
+# As above, the first dial may find the host with what it read before.
+"$new" again $at tv >>fails.log 2>&1 || true
+sleep 1
 "$new" again $at tv
 echo ok
