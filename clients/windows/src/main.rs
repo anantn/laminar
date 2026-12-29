@@ -122,6 +122,8 @@ struct App {
     v1_notice: Option<String>,
     /// When the link went quiet.
     v1_since: Option<std::time::Instant>,
+    /// The buttons and action on the last frame, across waits and dials.
+    v1_sheet: Option<LostSheet>,
     /// The computer didn't answer and was sent the packet that wakes it.
     v1_waking: bool,
     /// Whether a computer that is lost only waits for someone to sign in.
@@ -586,6 +588,47 @@ fn dial_event(retry: u32) -> &'static str {
     if retry > 0 { "reconnecting" } else { "connecting" }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LostPress { Back, Pair, SignIn, Reconnect }
+
+#[derive(Clone, Copy)]
+struct LostSheet {
+    buttons: (FRect, FRect),
+    main: LostPress,
+}
+
+fn lost_main(cause: &str, offer: Option<locked::Offer>) -> LostPress {
+    if hud::forgotten(cause) {
+        LostPress::Pair
+    } else if matches!(offer, Some(locked::Offer::SignIn | locked::Offer::Unlock)) {
+        LostPress::SignIn
+    } else {
+        LostPress::Reconnect
+    }
+}
+
+// Between dials the shortcut works even before the sheet shows. A click
+// always goes by the last frame, never the one about to be drawn.
+fn lost_press(e: &Event, k: f32, sheet: Option<LostSheet>, shortcut: Option<LostPress>) -> Option<LostPress> {
+    use sdl3::gamepad::Button as B;
+    match *e {
+        Event::KeyDown { keycode: Some(Key::Escape), .. }
+        | Event::GamepadButtonDown { button: B::East, .. } => Some(LostPress::Back),
+        Event::KeyDown { keycode: Some(Key::Return), .. }
+        | Event::GamepadButtonDown { button: B::South | B::Start, .. } => sheet.map(|s| s.main).or(shortcut),
+        Event::MouseButtonDown { x, y, .. } => {
+            let LostSheet { buttons: (again, back), main } = sheet?;
+            let point = (x / k, y / k);
+            if cursor::inside(again, point) {
+                Some(main)
+            } else {
+                cursor::inside(back, point).then_some(LostPress::Back)
+            }
+        }
+        _ => None,
+    }
+}
+
 fn connect(
     ui: &RefCell<App>,
     host: Computer,
@@ -626,6 +669,7 @@ fn dial(
     // The first attempt and a Reconnect press are a person's own connect,
     // which takes the session from another device. Automatic retries are not.
     let mut person = true;
+    let mut sign_in = false;
     let mut connected = false;
     // The first picture can come several dials after the first connection.
     let mut streamed = false;
@@ -636,9 +680,7 @@ fn dial(
     // When a stream that ran was lost: dial every REDIAL_MS for REDIAL_FOR_MS,
     // the same on every viewer, then back off.
     let mut lost: Option<std::time::Instant> = None;
-    ui.borrow_mut().v1_since = None;
-    ui.borrow_mut().v1_waking = false;
-    ui.borrow_mut().v1_look = None;
+    ui.borrow_mut().v1_reconnect();
     ui.borrow_mut().v1_signed = None;
     'dial: loop {
         // Before any stream the wait counts from the first try, so Can't
@@ -646,12 +688,13 @@ fn dial(
         if !streamed {
             ui.borrow_mut().v1_since.get_or_insert_with(std::time::Instant::now);
         }
-        if retry > 0 && ui.borrow().switch.is_none() {
+        let wait = sign_in || retry > 0 && ui.borrow().switch.is_none();
+        if wait {
             let quick = restarting.is_some_and(|t| t.elapsed() < Duration::from_secs(30))
                 || ui.borrow().v1_signed.is_some_and(|t| std::time::Instant::now() < t);
             let steady = lost.is_some_and(|t| t.elapsed() < Duration::from_millis(laminar_live::REDIAL_FOR_MS.into()));
             let delay = retry_delay(retry, quick || ui.borrow().v1_waking, steady, resized.map(|t| t.elapsed()));
-            if !ui.borrow_mut().v1_wait(delay, &last, streamed, &host)? {
+            if !ui.borrow_mut().v1_wait(delay, &last, streamed, &host, std::mem::take(&mut sign_in))? {
                 // The computer doesn't know this device: the list offers
                 // pairing again (the saved pairing stays until that works).
                 if hud::forgotten(&last) {
@@ -659,16 +702,12 @@ fn dial(
                 }
                 return Ok(());
             }
-            // v1_wait clears the count only for a Reconnect press.
+            // Reconnect and signing in clear the count.
             // A person's own connect stays theirs until one succeeds.
             person |= ui.borrow().v1_since.is_none();
             // Nothing answered a person's own connect: it may sleep. The other
             // computers paired here wake it too, for one that is on its network.
             let mut app = ui.borrow_mut();
-            if app.v1_since.is_none() {
-                app.v1_waking = false;
-                app.v1_look = None;
-            }
             if person && !connected && !app.v1_waking && !app.waiting_for_mac() && laminar_live::wake::silent(&last) {
                 app.v1_waking = laminar_live::wake::start(&host.saved, None);
                 if app.v1_waking {
@@ -682,7 +721,10 @@ fn dial(
             }
         }
         emit(serde_json::json!({"event": dial_event(retry), "cause": last}));
-        ui.borrow_mut().v1_connecting(streamed, &last)?;
+        // After a wait, take events for its last frame before drawing the next.
+        if !wait || ui.borrow().v1_since.is_none() {
+            ui.borrow_mut().v1_connecting(streamed, &last)?;
+        }
         // A fixed picture size chosen for this computer, or the window's.
         let chosen = shell::size(&shell::settings(), &host.address);
         *shell::CURRENT.lock().unwrap() = host.address.clone();
@@ -767,32 +809,39 @@ fn dial(
             trace("session moved to a fresh dial after an outage");
         }
         let attempt = loop {
-            match result.recv_timeout(Duration::from_millis(50)) {
+            let received = result.recv_timeout(Duration::from_millis(50));
+            let mut app = ui.borrow_mut();
+            // A press on the sheet still counts if the dial just answered.
+            let press = if received.is_err() || app.v1_sheet.is_some() {
+                let k = ui_scale(app.canvas.window());
+                app.v1_lost_events(k, None)
+            } else {
+                None
+            };
+            if app.quit || matches!(press, Some(LostPress::Back | LostPress::Pair | LostPress::SignIn)) {
+                *WORDS.lock().unwrap() = None;
+                // A late Dialed drops on the connecting thread and its Viewer sends Leave.
+                // If it just arrived, don't wait for Leave on the window thread either.
+                std::thread::spawn(move || drop((received, result)));
+                if press == Some(LostPress::SignIn) && !app.quit {
+                    sign_in = true;
+                    continue 'dial;
+                }
+                laminar_live::viewer::stop_asking();
+                return Ok(());
+            }
+            // This dial already has its flag. If it fails, the next is ours.
+            person |= press == Some(LostPress::Reconnect);
+            match received {
                 Ok(dialed) => break dialed,
                 // The redial took too long.
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) if switching => continue 'dial,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err(anyhow::anyhow!("connect stopped")),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
-            let mut app = ui.borrow_mut();
-            let mut back = false;
-            while let Some(e) = app.event() {
-                app.v1_code_event(&e);
-                // A try takes seconds, so this can't wait for the pause after it.
-                back |= matches!(
-                    e,
-                    Event::KeyDown { keycode: Some(Key::Escape), .. }
-                        | Event::GamepadButtonDown { button: sdl3::gamepad::Button::East, .. }
-                );
-            }
-            if app.quit || back && app.v1_code.is_none() {
-                laminar_live::viewer::stop_asking();
-                // The attempt finishes or fails on its own; nothing waits for it.
-                *WORDS.lock().unwrap() = None;
-                return Ok(());
-            }
             match heard.try_recv() {
                 Ok((5, digits)) => {
+                    app.v1_sheet = None;
                     let until = std::time::Instant::now() + Duration::from_secs(180);
                     let ssh = app.v1_code.as_ref().map_or_else(|| std::env::args().any(|a| a == "--ui-presses=x"), |c| c.ssh);
                     #[cfg(target_os = "linux")]
@@ -825,6 +874,7 @@ fn dial(
         }
         let mut viewer = match attempt {
             Ok(viewer) => {
+                ui.borrow_mut().v1_sheet = None;
                 person = false;
                 restarting = None;
                 resized = None;
@@ -1216,6 +1266,7 @@ fn run() -> Result<()> {
         v1_toasted: false,
         v1_notice: IGNORED.get().cloned(),
         v1_since: None,
+        v1_sheet: None,
         v1_waking: false,
         v1_look: None,
         v1_signed: None,
@@ -1306,6 +1357,7 @@ impl Drop for Wayland {
 
 impl App {
     fn v1_frame(&mut self, p: &mut ui::Painter) -> Result<(f32, f32)> {
+        self.v1_sheet = None;
         let (pw, ph) = self.canvas.output_size()?;
         let (w, h) = (pw as f32 / p.k, ph as f32 / p.k);
         self.canvas.set_draw_color(ui::ABYSS);
@@ -1333,7 +1385,8 @@ impl App {
         if offer.is_some() || lost {
             // Retrying behind the Lost sheet: keep it up while this attempt runs.
             let address = self.v1_address.clone();
-            hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, again, offer)?;
+            let buttons = hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, again, offer)?;
+            self.v1_sheet = Some(LostSheet { buttons, main: lost_main(cause, offer) });
         } else if again {
             hud::chip(&mut self.canvas, &mut p, w, h, &host, secs, cause)?;
         } else {
@@ -1491,18 +1544,53 @@ impl App {
         Ok(())
     }
 
+    fn v1_reconnect(&mut self) {
+        self.v1_since = None;
+        self.v1_sheet = None;
+        self.v1_look = None;
+        self.v1_waking = false;
+    }
+
+    /// During a dial, Sign in leaves the dial and opens the page in v1_wait.
+    fn v1_lost_events(&mut self, k: f32, mut wait: Option<(&mut locked::Locked, LostPress)>) -> Option<LostPress> {
+        while let Some(e) = self.event() {
+            if self.v1_code.is_some() {
+                self.v1_code_event(&e);
+                continue;
+            }
+            let ek = k / self.canvas.window().pixel_density().max(0.1);
+            if let Some((page, _)) = &mut wait && page.event(&e, ek) {
+                continue;
+            }
+            let shortcut = wait.as_ref().map(|(_, main)| *main);
+            let Some(press) = lost_press(&e, ek, self.v1_sheet, shortcut) else { continue };
+            match press {
+                LostPress::Back => {}
+                LostPress::Pair => self.v1_pair_again = true,
+                LostPress::SignIn => {
+                    if let Some((page, _)) = &mut wait {
+                        page.show();
+                        continue;
+                    }
+                }
+                LostPress::Reconnect => self.v1_reconnect(),
+            }
+            return Some(press);
+        }
+        None
+    }
+
     /// Reconnecting chip (Connecting before any stream ran), then
     /// the Lost sheet, which stays up through the retries behind it until
     /// Reconnect or Back. Returns false to go back to the computers; true to
     /// try again (now or after `delay`).
-    fn v1_wait(&mut self, delay: Duration, cause: &str, streamed: bool, computer: &Computer) -> Result<bool> {
+    fn v1_wait(&mut self, delay: Duration, cause: &str, streamed: bool, computer: &Computer, mut sign_in: bool) -> Result<bool> {
         let creator = self.canvas.texture_creator();
         let k = ui_scale(self.canvas.window());
         let mut p = ui::Painter::new(&creator, k);
         let since = *self.v1_since.get_or_insert_with(std::time::Instant::now);
         let start = std::time::Instant::now();
         let host = self.v1_host.clone();
-        let mut buttons = None;
         // Another device took over: offer Reconnect and wait for the person,
         // or two viewers would take the session from each other forever.
         // A busy host likewise: retrying would never get in, and taking
@@ -1516,66 +1604,25 @@ impl App {
         let signed = self.v1_signed.is_some_and(|until| start < until);
         locked::Look::turn(&mut self.v1_look, computer, self.v1_system, cause, signed);
         let mut page = locked::Locked::new(&creator, &address, &host, self.v1_system);
-        while taken || page.open || start.elapsed() < delay {
+        let mut shown = false;
+        while sign_in || taken || page.open || start.elapsed() < delay {
             let offer = self.v1_look.as_mut().and_then(|l| l.shown(streamed && !lost(since)));
-            let away = matches!(offer, Some(locked::Offer::SignIn | locked::Offer::Unlock));
+            let main = lost_main(cause, offer);
             page.poll((cause == laminar_live::ASKING).then_some(2));
+            if sign_in {
+                page.show();
+                sign_in = false;
+            }
             if page.done {
-                self.v1_since = None;
+                self.v1_reconnect();
                 self.v1_signed = Some(locked::signed_in(self.v1_system));
                 if self.v1_system == locked::System::Mac {
                     emit(serde_json::json!({"event": "signed-in"}));
                 }
                 return Ok(true);
             }
-            while let Some(e) = self.event() {
-                let ek = k / self.canvas.window().pixel_density().max(0.1);
-                if page.event(&e, ek) {
-                    continue;
-                }
-                use sdl3::gamepad::Button as B;
-                match e {
-                    Event::KeyDown { keycode: Some(Key::Escape), .. }
-                    | Event::GamepadButtonDown { button: B::East, .. } => return Ok(false),
-                    Event::KeyDown { keycode: Some(Key::Return), .. }
-                    | Event::GamepadButtonDown { button: B::South | B::Start, .. } => {
-                        // Forgotten: Pair again opens pairing, never a dial.
-                        if hud::forgotten(cause) {
-                            self.v1_pair_again = true;
-                            return Ok(false);
-                        }
-                        if away {
-                            page.show();
-                            continue;
-                        }
-                        // Reconnect: the count starts again.
-                        self.v1_since = None;
-                        return Ok(true);
-                    }
-                    Event::MouseButtonDown { x, y, .. } => {
-                        let (x, y) = (x / ek, y / ek);
-                        let hit =
-                            |r: &FRect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-                        if let Some((again, back)) = buttons {
-                            if hit(&again) && hud::forgotten(cause) {
-                                self.v1_pair_again = true;
-                                return Ok(false);
-                            }
-                            if hit(&again) && away {
-                                page.show();
-                                continue;
-                            }
-                            if hit(&again) {
-                                self.v1_since = None;
-                                return Ok(true);
-                            }
-                            if hit(&back) {
-                                return Ok(false);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+            if let Some(press) = self.v1_lost_events(k, Some((&mut page, main))) {
+                return Ok(press == LostPress::Reconnect);
             }
             if self.quit {
                 return Ok(false);
@@ -1596,16 +1643,18 @@ impl App {
                     self.v1_connecting_mark(&mut p, w, h, &host)?;
                 }
             } else {
-                if buttons.is_none() && !streamed && session().is_some() && std::env::var_os("LAMINAR_WAIT_SHOT").is_none() {
+                if !shown && !streamed && session().is_some() && std::env::var_os("LAMINAR_WAIT_SHOT").is_none() {
                     self.canvas.window().set_title(&host)?;
                     self.canvas.window_mut().show();
+                    shown = true;
                 }
-                buttons = Some(hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, streamed, offer)?);
+                let buttons = hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, streamed, offer)?;
+                self.v1_sheet = Some(LostSheet { buttons, main });
             }
             page.notice(&mut self.canvas, &mut p, (w, h), FRect::new(0., 0., 0., 0.))?;
             // LAMINAR_WAIT_SHOT=PREFIX: save PREFIX-wait.bmp and PREFIX-lost.bmp once each (Deck screenshots).
             if let Ok(prefix) = std::env::var("LAMINAR_WAIT_SHOT") {
-                let name = format!("{prefix}-{}.bmp", if buttons.is_some() { "lost" } else { "wait" });
+                let name = format!("{prefix}-{}.bmp", if self.v1_sheet.is_some() { "lost" } else { "wait" });
                 if !std::path::Path::new(&name).exists()
                     && let Ok(surface) = self.canvas.read_pixels(None)
                 {
@@ -1613,12 +1662,12 @@ impl App {
                 }
                 // LAMINAR_WAIT_PRESS=1 (with the shot): press the sheet's
                 // primary button once the Lost sheet is saved.
-                if buttons.is_some() && std::env::var_os("LAMINAR_WAIT_PRESS").is_some() {
-                    if hud::forgotten(cause) {
+                if self.v1_sheet.is_some() && std::env::var_os("LAMINAR_WAIT_PRESS").is_some() {
+                    if main == LostPress::Pair {
                         self.v1_pair_again = true;
                         return Ok(false);
                     }
-                    self.v1_since = None;
+                    self.v1_reconnect();
                     return Ok(true);
                 }
             }
@@ -1654,6 +1703,43 @@ fn the_log_never_names_a_peer() {
     assert_eq!(scrub("connect 100.64.0.12:49873: timed out"), "connect ADDR timed out");
     assert_eq!(scrub("to [fd7a:115c::1]:9, (os error 10055)"), "to ADDR (os error 10055)");
     assert_eq!(scrub("session host 1797900000000001 started"), "session host 1797900000000001 started");
+}
+
+#[test]
+fn a_press_goes_to_the_lost_sheet_that_was_drawn() {
+    use LostPress::*;
+    use locked::Offer;
+    use sdl3::gamepad::Button as B;
+    let click = |y| Event::MouseButtonDown {
+        timestamp: 0, window_id: 1, which: 0, mouse_btn: sdl3::mouse::MouseButton::Left, clicks: 1, x: 60., y,
+    };
+    let pad = |button| Event::GamepadButtonDown { timestamp: 0, which: 1.into(), button };
+    let enter = Event::KeyDown {
+        timestamp: 0, window_id: 1, which: 0, raw: 0, keycode: Some(Key::Return),
+        scancode: None, keymod: sdl3::keyboard::Mod::empty(), repeat: false,
+    };
+    let buttons = (FRect::new(20., 10., 30., 10.), FRect::new(20., 30., 30., 10.));
+    for (cause, offer, action) in [
+        ("", Some(Offer::Unlock), SignIn),
+        ("", Some(Offer::SignIn), SignIn),
+        ("", Some(Offer::Changed), Reconnect),
+        (laminar_live::BUSY, None, Reconnect),
+        (laminar_live::REMOVED, None, Pair),
+        (laminar_live::FORGOTTEN, None, Pair),
+        ("timed out", None, Reconnect),
+    ] {
+        let sheet = Some(LostSheet { buttons, main: lost_main(cause, offer) });
+        for e in [&click(30.), &enter, &pad(B::South), &pad(B::Start)] {
+            assert_eq!(lost_press(e, 2., sheet, None), Some(action));
+            assert_eq!(lost_press(e, 2., None, None), None);
+        }
+        assert_eq!(lost_press(&click(70.), 2., sheet, None), Some(Back));
+        assert_eq!(lost_press(&click(50.), 2., sheet, None), None);
+    }
+    // While waiting, shortcuts work on the chip but a click can't hit the next sheet.
+    assert_eq!(lost_press(&click(30.), 2., None, Some(SignIn)), None);
+    assert_eq!(lost_press(&enter, 2., None, Some(Reconnect)), Some(Reconnect));
+    assert_eq!(lost_press(&pad(B::East), 2., None, None), Some(Back));
 }
 
 #[test]
