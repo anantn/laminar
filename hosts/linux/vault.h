@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -39,6 +40,14 @@ struct Vault {
     ~Lock() { if (fd >= 0) close(fd); }
   };
   Lock lock() const { return Lock(file); }
+  // --remove-viewer: the list without that device, and a line in laminar.log.
+  bool remove(Settings &s, const char *id) const {
+    std::unique_ptr<Live, decltype(&live_free)> l(live_new(1), live_free);
+    live_reports(l.get(), file.substr(0, file.rfind('/')).c_str());
+    if (live_remove_viewer(&s, id) != 1) return false;
+    save(s);
+    return true;
+  }
   void load(Settings &s) const {
     int fd = open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0 && errno == ENOENT) return;

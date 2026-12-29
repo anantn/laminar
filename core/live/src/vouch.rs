@@ -275,6 +275,7 @@ impl Added {
         // Removed here a moment ago: it lets nobody in any more.
         ensure!(self.contact.by == 0 || vault.has(self.contact.by), FORGOTTEN);
         if vault.has(self.contact.id) {
+            laminar_laminar::diag::line(&format!("Device {:016x} paired again, its old pairing is gone", self.contact.id));
             vault.remove(&format!("{:016x}", self.contact.id))?;
         }
         vault.add(self.contact)?;

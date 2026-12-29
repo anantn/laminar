@@ -471,7 +471,7 @@ int main(int argc, char **argv) try {
                      : play           ? "test-lan.dpapi"
                                       : "phone.dpapi";
   // Open the log before anything can fail: under the logon task it is all that is ever seen.
-  if (!listViewers && !removeViewer && !play && live_reports(std::unique_ptr<Live, decltype(&live_free)>(live_new(1), live_free).get(), ".") < 1)
+  if (!listViewers && !play && live_reports(std::unique_ptr<Live, decltype(&live_free)>(live_new(1), live_free).get(), ".") < 1)
     throw std::runtime_error("The log can't be opened");
   std::unique_lock removing(listOnFile, std::defer_lock);
   if (removeViewer) removing.lock();

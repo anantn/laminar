@@ -658,6 +658,8 @@ pub(super) unsafe extern "C" fn live_remove_viewer(s: &mut Settings, id: *const 
 pub(super) unsafe extern "C" fn live_remove_viewer_only(s: &mut Settings, id: *const c_char) -> i32 {
     remove_viewer(s, unsafe { CStr::from_ptr(id) }, true)
 }
+/// Every removal goes through here: a person's in an app or a menu, and the command's.
+/// laminar.log says so by ID, as logs hold no names.
 fn remove_viewer(s: &mut Settings, id: &CStr, only: bool) -> i32 {
     status(|| {
         let mut vault: pair::Vault = serde_json::from_slice(s.credentials()?)?;
@@ -668,6 +670,11 @@ fn remove_viewer(s: &mut Settings, id: &CStr, only: bool) -> i32 {
             vault.remove(&format!("{id:016x}"))?;
         }
         s.store(&serde_json::to_vec(&vault)?)?;
+        let how = if std::env::args().any(|a| a == "--remove-viewer") { "with --remove-viewer" } else { "in the app" };
+        laminar_laminar::diag::line(&format!("Device {} removed {how}", id.to_lowercase()));
+        for with in &added {
+            laminar_laminar::diag::line(&format!("Device {with:016x} removed too, as that one let it in"));
+        }
         let mut removed = pair::GONE.lock().unwrap();
         removed.push(u64::from_str_radix(id, 16)?);
         removed.extend(added);

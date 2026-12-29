@@ -694,6 +694,7 @@ private final class MacIO {
     #endif
     if flags.contains("--remove-viewer") || flags.contains("--list-viewers") {
       if flags.contains("--remove-viewer") {
+        _ = live_reports(session.handle, reportDirectory())
         guard let id = argument("--remove-viewer"), session.change({ live_remove_viewer(&$0, id) == 1 })
         else { print("Expected a saved viewer ID from --list-viewers"); exit(2) }
         ShareEngine.syncLogin()

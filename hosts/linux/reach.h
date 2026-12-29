@@ -105,10 +105,7 @@ struct Reach {
   }
   // --list-viewers and --remove-viewer ID.
   static int viewers(const Vault &vault, Settings &s, const char *remove) {
-    if (remove) {
-      if (live_remove_viewer(&s, remove) != 1) return 1;
-      vault.save(s);
-    }
+    if (remove && !vault.remove(s, remove)) return 1;
     char names[8192];
     if (live_viewers(&s, names) != 1) return 1;
     fputs(names, stdout);

@@ -56,6 +56,10 @@ sleep 1.5
 sleep 1
 fails "$new" again $at given
 "$new" again $at tv
+log=$HOME/.laminar/laminar.log
+grep -q "Device $(grep 'Test phone$' viewers | cut -c1-16) removed with --remove-viewer$" "$log"
+grep -q "Device $(grep 'Test TV' viewers | cut -c1-16) removed too, as that one let it in$" "$log"
+[ "$(grep -c 'Device .* removed' "$log")" = 2 ]
 echo "4. A list that can't be read is never written over"
 list=$(find "$HOME/.laminar" -name 'host-*' ! -name '*.lock' ! -name '*.screen' -type f)
 cp "$list" kept && echo damaged >"$list" && cp "$list" damaged

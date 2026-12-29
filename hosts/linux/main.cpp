@@ -597,10 +597,7 @@ int main(int argc, char **argv) try {
   if (remove) removing.emplace(vault.file);
   if (!beside) vault.load(settings);
   if (list || remove) {
-    if (remove) {
-      if (live_remove_viewer(&settings, remove) != 1) return 1;
-      vault.save(settings);
-    }
+    if (remove && !vault.remove(settings, remove)) return 1;
     char names[8192];
     if (live_viewers(&settings, names) != 1) return 1;
     fputs(names, stdout);
