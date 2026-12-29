@@ -287,6 +287,8 @@ private final class MacIO {
     unsetenv(key)  // or the host that `open` starts would do this again
     var words = ["open", "-n", "-W", "--stdout", logs + "/host.out", "--stderr", logs + "/host.err"]
     if let path = environment[sock] { words += ["--env", "\(sock)=\(path)"] }
+    // launchd says which agent this is.
+    words += ["--env", ShareEngine.kept + "=" + (environment["XPC_SERVICE_NAME"] ?? "")]
     var all = (words + [Bundle.main.bundlePath, "--args"] + flags.dropFirst()).map { strdup($0) } + [nil]
     execv("/usr/bin/open", &all)
     exit(1)
@@ -700,6 +702,10 @@ private final class MacIO {
       guard live_viewers(&session.settings, &viewers) == 1 else { exit(1) }
       print(String(cString: viewers), terminator: "")
       return
+    }
+    if flags.contains("--share"), !test, beside == nil {
+      _ = live_reports(session.handle, reportDirectory())
+      ShareEngine.onlyOne()
     }
     if automatic { live_show_code(session.handle) }
     guard !flags.contains("--report-dir") || argument("--report-dir") != nil else {

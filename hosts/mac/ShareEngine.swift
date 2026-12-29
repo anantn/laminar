@@ -27,6 +27,91 @@ import Combine
   ]
   static var micError = ""
 
+  /// Set for a host that the app's launch agent started (`Host.throughOpen`), to the agent's name.
+  nonisolated static let kept = "LAMINAR_KEPT"
+
+  /// One sharing host for each person: two would use the same port, link and list of devices.
+  /// The app stops the old one before it starts another. But unloading the agent by hand ends
+  /// only the `open` that waits for the host. So the one that the agent starts replaces the one
+  /// that was left, as after an update, and one started in another way leaves it alone and quits.
+  /// The agent starts whatever quits again, so its own never does.
+  static func onlyOne() {
+    let agent = ProcessInfo.processInfo.environment[kept]
+    unsetenv(kept)
+    guard let old = serving() else { return }
+    guard let agent else {
+      note("Quits because process", old.pid, "shares this Mac already")
+      print("Laminar is already sharing this Mac.")
+      exit(0)
+    }
+    letGo(agent)
+    guard started(old.pid) == old.start else { return }  // It ended meanwhile.
+    note("Replaces process", old.pid, "which still shared this Mac")
+    kill(old.pid, SIGTERM)  // It tells a connected device that it restarts.
+    for _ in 0..<100 where started(old.pid) == old.start { usleep(100_000) }
+    guard started(old.pid) == old.start else { return }
+    kill(old.pid, SIGKILL)
+    usleep(500_000)
+  }
+
+  /// The download and a build of your own each have an agent (LaunchAgent in Share.swift). Both are
+  /// there if the app was stopped while it changed one for the other, and would then replace each
+  /// other's host for ever. So this one's goes on alone.
+  private static func letGo(_ agent: String) {
+    let labels = ["in.kix.laminar.share", "com.dreambard.laminar.share"]
+    guard labels.contains(agent), ProcessInfo.processInfo.environment["LAMINAR_SHARE_SOCK"] == nil else { return }
+    for other in labels where other != agent {
+      let unload = Process()
+      unload.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+      unload.arguments = ["bootout", "gui/\(getuid())/\(other)"]
+      unload.standardError = FileHandle.nullDevice // It is seldom there.
+      if (try? unload.run()) != nil { unload.waitUntilExit() }
+      try? FileManager.default.removeItem(atPath: NSHomeDirectory() + "/Library/LaunchAgents/\(other).plist")
+    }
+  }
+
+  /// The host of this person that has the link now, if it shares. A test's or one for a single viewer may have it too.
+  private static func serving() -> (pid: pid_t, start: UInt64)? {
+    let path = ProcessInfo.processInfo.environment["LAMINAR_SHARE_SOCK"] ?? NSHomeDirectory() + "/Library/Application Support/Laminar/share.sock"
+    var at = sockaddr_un()
+    at.sun_family = sa_family_t(AF_UNIX)
+    guard path.utf8.count < MemoryLayout.size(ofValue: at.sun_path) else { return nil }
+    withUnsafeMutableBytes(of: &at.sun_path) { $0.copyBytes(from: path.utf8) }
+    let link = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard link >= 0 else { return nil }
+    defer { close(link) }
+    let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+    guard withUnsafePointer(to: &at, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(link, $0, size) } }) == 0
+    else { return nil }
+    var (user, group, pid) = (uid_t(), gid_t(), pid_t())
+    var length = socklen_t(MemoryLayout<pid_t>.size)
+    guard getpeereid(link, &user, &group) == 0, user == getuid(),
+          getsockopt(link, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0, pid > 0, pid != getpid(),
+          let start = started(pid), shares(pid)
+    else { return nil }
+    return (pid, start)
+  }
+
+  /// When a process started. Its number alone may belong to another one by now.
+  private static func started(_ pid: pid_t) -> UInt64? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+    return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+  }
+
+  /// Whether it is a host that was started to share: how many words, its program, then the words.
+  private static func shares(_ pid: pid_t) -> Bool {
+    var mib = [CTL_KERN, KERN_PROCARGS2, pid]
+    var size = 0
+    guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return false }
+    var buffer = [UInt8](repeating: 0, count: size)
+    guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return false }
+    let count = Int(buffer.withUnsafeBytes { $0.load(as: Int32.self) })
+    let words = buffer[4..<size].split(separator: 0).prefix(count + 1).map { String(decoding: $0, as: UTF8.self) }
+    return words.first?.hasSuffix("/laminar-host") == true && words.contains("--share")
+  }
+
   static func start(_ menu: HostMenu, _ live: OpaquePointer?) {
     guard server == nil else { return }
     if flags.contains("--share") {
