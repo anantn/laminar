@@ -4,7 +4,17 @@
   <a href="https://laminardesktop.org"><img src="docs/pictures/hero.jpg" width="100%" alt="A TV, a Steam Deck, a Mac, a Windows laptop, a folding phone and an Android phone side by side, each showing another computer's screen: a film, a game, a terminal, a web page"></a>
 </p>
 
-<p align="center"><a href="https://laminardesktop.org"><b>laminardesktop.org</b></a></p>
+<p align="center">
+  <a href="https://laminardesktop.org"><b>laminardesktop.org</b></a> | Downloads:
+  <a href="https://github.com/anantn/laminar/releases/download/v0.15/Laminar-0.15.dmg">Mac</a>,
+  <a href="https://github.com/anantn/laminar/releases/download/v0.15/Laminar-0.15-Setup.exe">Windows</a>,
+  <a href="https://laminardesktop.org/#linux">Linux</a>,
+  <a href="https://apps.apple.com/app/id6852198796">iPhone and iPad</a>,
+  <a href="https://laminardesktop.org/#android">Android</a>,
+  <a href="https://laminardesktop.org/#appletv">Apple TV</a>,
+  <a href="https://laminardesktop.org/#deck">Steam Deck</a>,
+  <a href="docs/connecting.md#in-a-browser">Browser</a>
+</p>
 
 Laminar is a free, open-source app for remote desktop and game streaming. It is built around these principles:
 
