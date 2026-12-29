@@ -15,6 +15,7 @@ private let sideScreen = DisplayState(id: 2, uuid: "side", x: 1920, y: -200, wid
   let file: URL?
   var mirrorsByItself = false, refuses120 = false, refusesDisplay = false, refusesChanges = 0
   var reverts = true, stays = false, slow = 0
+  var oldDesktop: CGSize?, keepsOldDesktop = false
   var log: [String] = []
   var black = 0  // how often it was asked for, 0 when the picture is back
   private var late: [(Int, () -> Void)] = []
@@ -43,7 +44,17 @@ private let sideScreen = DisplayState(id: 2, uuid: "side", x: 1920, y: -200, wid
     }
   }
 
-  func all() -> [DisplayState] { state.displays }
+  func all() -> [DisplayState] {
+    var now = state.displays
+    if let v = now.first(where: { $0.id == 9 }) {
+      let desktop = CGSize(width: v.width, height: v.height)
+      for i in now.indices where now[i].id == 9 || now[i].mirrors == v.uuid {
+        now[i].desktop = desktop
+        if now[i].id == 2, let oldDesktop { now[i].desktop = oldDesktop }
+      }
+    }
+    return now
+  }
   func create(_ size: ScreenSize) -> UInt32 {
     log.append("create \(size.width)x\(size.height)@\(size.hz)")
     if refusesDisplay { return 0 }
@@ -64,7 +75,10 @@ private let sideScreen = DisplayState(id: 2, uuid: "side", x: 1920, y: -200, wid
     return 9
   }
   func black(_ on: Bool) { black = on ? black + 1 : 0 }
-  func select(_ id: UInt32, _ size: ScreenSize) { log.append("select") }
+  func select(_ id: UInt32, _ size: ScreenSize) {
+    log.append("select")
+    if id == 9 && !keepsOldDesktop { oldDesktop = nil }
+  }
   func apply(_ changes: [DisplayChange]) -> Bool {
     log.append("apply \(changes)")
     if refusesChanges > 0 { refusesChanges -= 1; return false }
@@ -150,7 +164,41 @@ private let sideScreen = DisplayState(id: 2, uuid: "side", x: 1920, y: -200, wid
     print("ok", name)
   }
 
+  @MainActor static func mirrorBounds() async throws {
+    // Only the second mirror keeps the old desktop after a fold.
+    func fold(stale: Bool, stuck: Bool = false, nudges: Int) async throws {
+      let mac = Mac([mainScreen, sideScreen]), keeper = ScreenKeeper(mac, mac, journal())
+      mac.mirrorsByItself = true
+      var ticks = 0
+      keeper.pause = { _ in ticks += 1 }
+      let first = try await keeper.show(duo)
+      if stale { mac.oldDesktop = first.desktop }
+      mac.keepsOldDesktop = stuck
+      ticks = 0
+      let next = try await keeper.show(open)
+      precondition(next.id == first.id && next.pixelWidth == open.width)
+      precondition(mac.log.filter { $0 == "select" }.count == nudges, "mirror nudges, expected \(nudges)")
+      precondition((mac.all()[1].desktop != next.desktop) == stuck)
+      precondition(ticks == (stuck ? 52 : 2 + nudges), "\(ticks) ticks")
+    }
+    try await fold(stale: true, nudges: 1)
+    try await fold(stale: true, stuck: true, nudges: 2)
+    try await fold(stale: false, nudges: 0)
+
+    let old = journal()
+    try """
+      {"displays":[{"id":1,"uuid":"main","x":0,"y":0,"width":1920,"height":1080,
+        "pixelWidth":1920,"pixelHeight":1080,"hz":60,"mirrors":""}],"windows":[]}
+      """.write(to: old.url, atomically: true, encoding: .utf8)
+    let saved = old.load()!
+    var current = mainScreen
+    current.desktop = CGSize(width: 1920, height: 1080)
+    precondition(saved.displays == [mainScreen] && returning(saved.displays, [current]).isEmpty)
+    print("ok mirror bounds and old screen record")
+  }
+
   @MainActor static func logic() async throws {
+    try await mirrorBounds()
     try await session("two screens") { _ in }
     try await session("one screen", [mainScreen]) { _ in }
     try await session("macOS mirrors by itself") { $0.mirrorsByItself = true }

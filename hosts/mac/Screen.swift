@@ -28,6 +28,7 @@ struct DisplayState: Codable, Equatable {
   var width: Int, height: Int, pixelWidth: Int, pixelHeight: Int
   var hz: Double
   var mirrors = ""  // the uuid of the display this one repeats
+  var desktop: CGSize?  // bounds in points, absent in older records
 
   func sameMode(_ o: DisplayState) -> Bool {
     (width, height, pixelWidth, pixelHeight) == (o.width, o.height, o.pixelWidth, o.pixelHeight)
@@ -229,7 +230,7 @@ final class ScreenWatch: @unchecked Sendable {
     let id = displays.create(size)
     step("made")
     guard id != 0 else { throw Failure.create }
-    var steady = 0, asked = 0, applied = -again
+    var steady = 0, asked = 0, applied = -again, nudges = 0, nudged = -again
     for turn in 0..<200 {
       let now = displays.all()
       if let ours = now.first(where: { $0.id == id }) {
@@ -239,11 +240,28 @@ final class ScreenWatch: @unchecked Sendable {
         // A second at the asked rate, then 60 Hz is good enough.
         let fast = ours.hz == 0 || ours.hz > Double(size.hz) - 1 || turn >= 50
         let changes = sharing(now, id)
-        step(!fits ? "size" : !fast ? "rate" : !changes.isEmpty ? "mirror" : "right")
         if fits && fast && changes.isEmpty {
-          steady += 1
-          if steady == 3 { return ours }
+          // After a resize a mirror can keep the old desktop's bounds, and macOS then
+          // draws the Dock below the picture. Choosing the mode again repairs it.
+          // Two tries, and after 3 s in all the display is good enough as it is.
+          let stale = now.contains { $0.mirrors == ours.uuid && $0.desktop != ours.desktop }
+          if stale && turn < 150 && (nudges < 2 || turn - nudged < again) {
+            step("bounds")
+            steady = 0
+            if turn - nudged >= again {
+              displays.select(id, size)
+              (nudges, nudged) = (nudges + 1, turn)
+            }
+          } else {
+            step("right")
+            steady += 1
+            if steady == 3 {
+              if stale { screenLog("mirror bounds still differ, using the display anyway") }
+              return ours
+            }
+          }
         } else {
+          step(!fits ? "size" : !fast ? "rate" : "mirror")
           steady = 0
           if !changes.isEmpty && turn - applied >= again {
             _ = displays.apply(changes)
@@ -314,10 +332,10 @@ func screenLog(_ text: String) { FileHandle.standardError.write(Data("Screen: \(
     guard CGGetOnlineDisplayList(32, &ids, &n) == .success else { return [] }
     return ids.prefix(Int(n)).compactMap { id in
       guard let m = CGDisplayCopyDisplayMode(id) else { return nil }
-      let at = CGDisplayBounds(id).origin
-      return DisplayState(id: id, uuid: uuid(id), x: Int32(at.x), y: Int32(at.y),
+      let bounds = CGDisplayBounds(id)
+      return DisplayState(id: id, uuid: uuid(id), x: Int32(bounds.minX), y: Int32(bounds.minY),
         width: m.width, height: m.height, pixelWidth: m.pixelWidth, pixelHeight: m.pixelHeight,
-        hz: m.refreshRate, mirrors: uuid(CGDisplayMirrorsDisplay(id)))
+        hz: m.refreshRate, mirrors: uuid(CGDisplayMirrorsDisplay(id)), desktop: bounds.size)
     }
   }
   private func modes(_ id: UInt32) -> [CGDisplayMode] {
