@@ -300,6 +300,14 @@ const PAIRING: Duration = Duration::from_secs(200);
 /// What a paired viewer says first, and the host's answer to it, as bytes.
 const CALL: usize = 42;
 const ANSWER: usize = 33;
+// Only the host serving its own page can recognise the bridge before the code
+// is typed. Match both ends of this connection, never a name or an IP alone.
+static BRIDGES: std::sync::Mutex<Vec<(SocketAddr, SocketAddr)>> = std::sync::Mutex::new(Vec::new());
+pub fn from_page(stream: &TcpStream) -> bool {
+    let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) else { return false };
+    BRIDGES.lock().unwrap().contains(&(peer, local))
+}
+
 /// `further`: at a port the page named, where something else may listen that trusts this
 /// computer. So nothing goes there but one viewer's call, until a host has answered it.
 fn bridge(mut page: TcpStream, key: &str, address: &str, further: bool) -> Result<()> {
@@ -342,12 +350,15 @@ fn bridge(mut page: TcpStream, key: &str, address: &str, further: bool) -> Resul
         let _ = to.write_all(&[0x88, 0]);
         let _ = to.shutdown(Shutdown::Both);
     });
+    let connection = (host.local_addr()?, host.peer_addr()?);
+    BRIDGES.lock().unwrap().push(connection);
     while let Ok(Some(data)) = message(&mut page) {
         total += data.len();
         if total > LIMIT || host.write_all(&data).is_err() {
             break;
         }
     }
+    BRIDGES.lock().unwrap().retain(|c| *c != connection);
     let _ = host.shutdown(Shutdown::Both);
     let _ = back.join();
     Ok(())
@@ -387,6 +398,27 @@ fn only_our_own_page_reaches_a_host() -> Result<()> {
     assert!(Request::parse("POST / HTTP/1.1\r\n\r\n").is_err());
     Ok(())
 }
+#[test]
+fn only_the_connection_from_the_embedded_page_is_known_before_pairing() -> Result<()> {
+    let host = TcpListener::bind("127.0.0.1:0")?;
+    let at = host.local_addr()?.to_string();
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut page = TcpStream::connect(listener.local_addr()?)?;
+    let (s, _) = listener.accept()?;
+    let door = thread::spawn(move || bridge(s, "dGhlIHNhbXBsZSBub25jZQ==", &at, false));
+    page.write_all(&[0x82, 129, 0, 0, 0, 0, b'R'])?;
+    let mut via = host.accept()?.0;
+    via.set_read_timeout(Some(Duration::from_secs(2)))?;
+    via.read_exact(&mut [0])?;
+    assert!(from_page(&via));
+    let _native = TcpStream::connect(host.local_addr()?)?;
+    assert!(!from_page(&host.accept()?.0));
+    drop(page);
+    door.join().unwrap()?;
+    assert!(!from_page(&via));
+    Ok(())
+}
+
 /// A page that names a port gets nothing through to a program that isn't a host.
 #[test]
 fn a_named_port_takes_only_a_viewers_call() -> Result<()> {

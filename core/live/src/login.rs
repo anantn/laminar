@@ -14,7 +14,7 @@ use std::{
 #[cfg(any(target_os = "macos",target_os = "linux"))]
 use std::{fs::OpenOptions, os::unix::fs::{MetadataExt, OpenOptionsExt}};
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod pc;
 #[cfg(windows)]
 use pc::account;
@@ -85,9 +85,14 @@ struct Published {
     bytes: Vec<u8>,
 }
 
+#[cfg(windows)]
+type Status = crate::share::Login;
+#[cfg(not(windows))]
+type Status = Vec<String>;
+
 impl Published {
-    fn sync(&mut self, dir: &Path, saved: &[u8], control: bool) -> Result<Vec<String>> {
-        let mut pending = vec![];
+    fn sync(&mut self, dir: &Path, saved: &[u8], control: bool) -> Result<Status> {
+        let mut pending = Status::default();
         let mut devices = vec![];
         // Publish person keys once the installed service supports prompt grants.
         #[cfg(windows)]
@@ -96,16 +101,18 @@ impl Published {
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|list| list["prompts"].is_array());
         if let Ok(vault) = serde_json::from_slice::<Vault>(saved) {
+            #[cfg(windows)]
+            if control { pending = pc::status(&vault); }
             for device in vault.contacts() {
                 let name = if device.name.is_empty() { "Older device" } else { &device.name };
                 if locked::public(&device.login_key).is_none() {
+                    #[cfg(not(windows))]
                     pending.push(name.to_owned());
                 } else if control {
                     let record = json!({"key": device.login_key, "name": allow::shown(&allow::name(name))});
                     #[cfg(windows)]
                     let record = {
                         let mut record = record;
-                        if device.person.pending() { pending.push(name.to_owned()); }
                         if supports { record["person"] = serde_json::to_value(&device.person)?; }
                         record
                     };
@@ -152,10 +159,8 @@ pub unsafe extern "C" fn live_login_sync(settings: &Settings, control: bool, out
     crate::ffi::status(|| {
         let pending = match account() {
             Ok(dir) => LAST.lock().unwrap().sync(&dir, settings.credentials()?, control)?,
-            Err(_) => vec![],
+            Err(_) => Status::default(),
         };
-        #[cfg(windows)]
-        let pending = pc::status(settings.credentials()?, pending, control);
         let bytes = serde_json::to_vec(&pending)?;
         ensure!(!out.is_null() && bytes.len() < room, "pending names buffer");
         unsafe {

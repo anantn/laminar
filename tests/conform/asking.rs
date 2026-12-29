@@ -103,7 +103,7 @@ fn a_typed_code_pairs_an_idle_host() -> anyhow::Result<()> {
         assert_eq!((&card.name[..], &card.via[..], card.again), ("A new device", "network", false));
         assert!(card.seconds > 170);
         assert!(!desk.type_code(card.id + 1, &code) && !desk.type_code(0, "123"));
-        assert!(desk.type_code(0, &code));
+        assert!(desk.answer(0, &code, true));
         codes
     });
     host.connect(&addr, "", "", "", &mut hs)?;
@@ -111,12 +111,14 @@ fn a_typed_code_pairs_an_idle_host() -> anyhow::Result<()> {
     opened.unwrap();
     assert_eq!(person.join().unwrap().recv()?.0, 0, "the code goes once it is used");
     assert!(host.gate.asks.desk.list().is_empty() && wrong(&host) == 0);
+    assert!(live_waiting_for_admin(&host));
     live_close(&mut host);
     // An ordinary pairing from here on: a reconnect asks for nothing.
     let at = addr.clone();
     let again = thread::spawn(move || Live::new(false).connect(&at, NEW_CODE, "", "", &mut saved).is_ok());
     host.connect(&addr, "", "", "", &mut hs)?;
     assert!(again.join().unwrap());
+    assert!(live_waiting_for_admin(&host));
     Ok(())
 }
 
@@ -208,13 +210,15 @@ fn a_typed_code_pairs_during_a_session() -> anyhow::Result<()> {
         if let [only] = &desk.list()[..]
             && only.id != last
         {
-            assert!(desk.type_code(only.id, if last == 0 { "4321" } else { "5678" }));
+            assert!(desk.answer(only.id, if last == 0 { "4321" } else { "5678" }, true));
             last = only.id;
         }
         thread::sleep(Duration::from_millis(1));
     }
     let paired = second.join().unwrap();
     assert!(paired.downcast_ref::<pair::PairedWhileBusy>().is_some(), "{paired:#}");
+    assert_eq!(desk.allowing(Instant::now()).unwrap().0, last);
+    assert!(!live_waiting_for_admin(&host));
     assert_eq!((host.session, wrong(&host)), (session, 0));
     Ok(())
 }
@@ -454,6 +458,25 @@ fn gate() -> Gate {
     g
 }
 
+#[test]
+fn a_code_for_a_device_that_just_left_gets_an_answer() {
+    let mut g = gate();
+    let now = Instant::now();
+    let (mine, _) = asks(&mut g, "192.168.1.5", "TV", now);
+    let desk = g.asks.desk.clone();
+    let id = desk.list()[0].id;
+    assert!(desk.answer(id, "1234", true));
+    drop(mine);
+    let until = Instant::now() + Duration::from_secs(3);
+    while !desk.list().is_empty() && Instant::now() < until {
+        assert!(g.typed(Instant::now()).is_none());
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(desk.tried(), Some((id, false)));
+    assert!(desk.allowing(Instant::now()).is_none());
+    assert_eq!((g.ledger.typed_wrong(), desk.wait()), (0, 0));
+}
+
 /// Nothing a stranger writes stands on the card, spelled-out codes included.
 #[test]
 fn a_name_cannot_carry_the_code() {
@@ -496,7 +519,7 @@ fn a_device_that_hangs_up_after_the_answer_still_counts() {
     let (_mine, _) = asks(&mut g, "100.100.1.2", "Duo", now);
     let id = g.asks.desk.list().last().unwrap().id;
     assert!(!g.asks.desk.type_code(id, "1234"));
-    g.typed_right();
+    g.typed_right(42);
     assert!(g.asks.desk.type_code(id, "1234"));
 }
 
@@ -640,7 +663,7 @@ fn a_code_typed_over_the_share_socket() -> anyhow::Result<()> {
             }
             thread::sleep(Duration::from_millis(5));
         };
-        if right { g.typed_right() } else { g.typed_wrong() }
+        if right { g.typed_right(42) } else { g.typed_wrong() }
         assert_eq!(typing.join().unwrap().is_ok(), right, "{}", ask.id);
         if !right {
             held.push(asks(&mut g, "100.100.1.2", "Duo", now).0);
@@ -649,5 +672,70 @@ fn a_code_typed_over_the_share_socket() -> anyhow::Result<()> {
     }
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn administrator_access_holds_only_the_paired_viewer_until_done_or_timeout() -> anyhow::Result<()> {
+    use crate::share::{Client, Command, Server, Status};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("private/s");
+    let server = Server::open(&path, |c| panic!("{c:?} reached the host"))?;
+    let mut g = gate();
+    let desk = g.asks.desk.clone();
+    server.desk(desk.clone())?;
+    let status = Status { name: "PC".into(), ..Default::default() };
+    server.publish(&status)?;
+    let (tx, rx) = channel();
+    let mut client = Client::dial(&path, move |st| { let _ = tx.send(st); })?;
+    for (tick, success, release) in [(true, false, false), (false, true, false), (true, true, true), (true, true, false)] {
+        let now = Instant::now();
+        let (_stream, _) = asks(&mut g, "192.168.1.5", "Phone", now);
+        let id = desk.list()[0].id;
+        let mut msg = serde_json::json!({"cmd":"type_code","id":id,"code":"1234"});
+        if tick { msg["allow"] = true.into(); }
+        let cmd = serde_json::from_value::<Command>(msg.clone())?;
+        assert_eq!(serde_json::to_value(&cmd)?, msg);
+        client.send(&cmd)?;
+        while g.typed(Instant::now()).is_none() {
+            assert!(now.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(desk.allowing(Instant::now()).is_none());
+        if success { g.typed_right(42); } else { g.typed_wrong(); }
+        server.publish(&status)?;
+        let result = loop {
+            let st = rx.recv_timeout(Duration::from_secs(3))?.unwrap();
+            if st.tried == id { break st; }
+        };
+        assert_eq!(result.tried_right, success);
+        if !success || !tick {
+            assert!(result.allowing.is_none() && desk.allowing(Instant::now()).is_none());
+            continue;
+        }
+        let approval = result.allowing.unwrap();
+        assert_eq!((approval.id, approval.device.as_str()), (id, "000000000000002a"));
+        assert_eq!(desk.allowing(Instant::now()), Some((id, 42)));
+        if release {
+            let done = |n| serde_json::from_value(serde_json::json!({"cmd":"allow_done","id":id,"device":format!("{n:016x}")})).unwrap();
+            client.send(&done(43))?;
+            let barrier = Command::Seen;
+            let version = desk.version();
+            client.send(&barrier)?;
+            while desk.version() == version {
+                assert!(now.elapsed() < Duration::from_secs(3));
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(desk.allowing(Instant::now()), Some((id, 42)));
+            client.send(&done(42))?;
+            while desk.allowing(Instant::now()).is_some() {
+                assert!(now.elapsed() < Duration::from_secs(3));
+                thread::sleep(Duration::from_millis(5));
+            }
+        } else {
+            assert!(desk.allowing(Instant::now() + Duration::from_secs(61)).is_none());
+        }
+    }
     Ok(())
 }

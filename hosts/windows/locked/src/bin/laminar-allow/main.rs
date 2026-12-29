@@ -24,6 +24,29 @@ fn main() {
     }
 }
 
+// On an upgrade the old paired.json can still be there, without person keys.
+// Wait for the host to publish after prompts.json appeared. Only the single
+// checked snapshot below is ever read for approval.
+#[cfg(any(windows, test))]
+fn waiting(modified: std::io::Result<std::time::SystemTime>, since: Option<std::time::SystemTime>) -> bool {
+    match modified {
+        Ok(at) => since.is_some_and(|start| at < start),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+#[test]
+fn update_waits_for_the_first_list_with_person_keys() {
+    use std::{io::ErrorKind, time::{Duration, SystemTime}};
+    let old = SystemTime::UNIX_EPOCH;
+    let new = old + Duration::from_secs(1);
+    assert!(waiting(Err(ErrorKind::NotFound.into()), None));
+    assert!(waiting(Ok(old), Some(new)));
+    assert!(!waiting(Ok(new), Some(new)));
+    assert!(!waiting(Ok(old), None));
+    assert!(!waiting(Err(ErrorKind::PermissionDenied.into()), Some(new)));
+}
+
 #[cfg(windows)]
 mod setup {
     use laminar_keeper::{
@@ -369,16 +392,17 @@ mod setup {
         if op == "on" && !open(&account) && !clean(&to, &account) {
             return Err("Another program is using Laminar's files. Restart this PC and try again".into());
         }
+        let first_prompts = op == "on" && !to.join(PROMPTS).try_exists()?;
         if !runs() { place(&to)?; } else { upgrade_or_clear(&to, installed)?; }
         check()?;
         directory(&root, "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a0;;;BU)")?;
         if op == "on" {
             // Add files, never subdirectories or reparses on the account directory itself.
             directory(&account, &format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ab;;;{sid})(A;OIIO;0x1301bf;;;{sid})"))?;
-            // Wait only for the name. Never retry a read, even a bad one.
+            let since = if first_prompts { Some(to.join(PROMPTS).symlink_metadata()?.modified()?) } else { None };
             let until = std::time::Instant::now() + Duration::from_secs(5);
             let path = account.join("paired.json");
-            while path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) && std::time::Instant::now() < until {
+            while super::waiting(path.symlink_metadata().and_then(|m| m.modified()), since) && std::time::Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }

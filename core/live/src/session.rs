@@ -232,6 +232,7 @@ impl Live {
             self.pairings = None;
             self.timing.pairings_vault = None;
             self.timing.viewer_removed = false;
+            self.gate.typed_wrong(); // A pairing in flight when the previous session ended.
             self.timing.dials = Dials::default();
         }
         let began = Instant::now();
@@ -378,7 +379,9 @@ impl Live {
             }
         }
         if let Err(e) = opened {
-            if !self.host {
+            if self.host {
+                self.gate.typed_wrong();
+            } else {
                 match e.to_string().as_str() {
                     pair::BUSY => self.path = pair::BUSY,
                     pair::FULL => self.path = pair::FULL,
@@ -388,8 +391,21 @@ impl Live {
             }
             return Err(e);
         }
+        // A correct code alone is not a pairing. Wait for both ends to confirm.
+        let typed = self.host && self.gate.trying_code();
+        let result = self.finish_open(settings, !rendezvous.is_empty());
+        if typed {
+            match &result {
+                Ok(()) => self.gate.typed_right(self.link.as_ref().unwrap().viewer),
+                Err(_) => self.gate.typed_wrong(),
+            }
+        }
+        result
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn finish_open(&mut self, settings: &mut Settings, internet: bool) -> Result<()> {
         let first = self.link.as_ref().unwrap().pairing;
-        let internet = !rendezvous.is_empty();
         if (first || internet)
             && let Err(e) = self.confirm_transport(first, internet)
         {
@@ -788,12 +804,7 @@ impl Live {
                 },
             ),
         );
-        if typed.is_some() {
-            match &result {
-                Ok(_) => self.gate.typed_right(),
-                Err(_) => self.gate.typed_wrong(),
-            }
-        } else if pairing && result.is_err() {
+        if typed.is_none() && pairing && result.is_err() {
             self.gate.failed(source, Instant::now());
         }
         let (link, remote) = result?;
@@ -1709,9 +1720,6 @@ impl Live {
                 Ok(done) => {
                     let (saved, id) = (done.saved.clone(), done.id);
                     eprintln!("paired a new device while busy");
-                    if typed {
-                        self.gate.typed_right();
-                    }
                     self.gate.clear();
                     // The next open adds it to the host's Settings; until
                     // then live_pairings keeps it, and it may take over.
@@ -1722,6 +1730,7 @@ impl Live {
                         None => self.link.as_ref().map(|l| l.saved.clone()).unwrap_or_default(),
                     };
                     let Ok(saved) = pair::Vault::adopt(&current, &saved, &[id]) else {
+                        if typed { self.gate.typed_wrong(); }
                         eprintln!("pairing made while busy dropped");
                         continue;
                     };
@@ -1743,12 +1752,17 @@ impl Live {
                         self.busy_paired = Some((saved, ids));
                     }
                     // Only now: its next dial finds the pairing.
-                    if let Err(e) = done.answer() {
-                        eprintln!("pairing answer: {e:#}");
+                    match done.answer() {
+                        Ok(()) if typed => self.gate.typed_right(id),
+                        Ok(()) => {}
+                        Err(e) => {
+                            if typed { self.gate.typed_wrong(); }
+                            eprintln!("pairing answer: {e:#}");
+                        }
                     }
                 }
                 // A right code from a viewer too old to pair here heard busy.
-                Err(e) if e.to_string() == pair::BUSY => {}
+                Err(e) if e.to_string() == pair::BUSY => { if typed { self.gate.typed_wrong(); } }
                 Err(e) if typed => {
                     self.gate.typed_wrong();
                     eprintln!("pairing with a typed code: {e:#}");
@@ -2536,7 +2550,7 @@ impl Dials {
         }
         // A code typed here for a device that waits (ask.rs). Not while
         // another pairing check runs: it is taken when that one is done.
-        if !self.pairing
+        if !self.pairing && !gate.trying_code()
             && let Some((ask, code)) = gate.typed(Instant::now())
         {
             let (tx, _) = self.results.get_or_insert_with(std::sync::mpsc::channel);

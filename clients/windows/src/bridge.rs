@@ -60,8 +60,8 @@ pub fn login(system: System, saved: &[u8], name: &str) -> (&'static str, String)
         Ok(Some(_)) if !windows => on,
         Ok(Some(_)) => match prompts(saved) {
             Ok(Some(Some(_))) => on,
-            Err(_) => (on.0, tr!("Can’t answer permission prompts. Remove {name} here and pair again.", name = name)),
-            _ => (on.0, tr!("Can’t answer permission prompts yet. Choose “Allow…” on {name}.", name = name)),
+            Err(_) => (on.0, tr!("Can’t answer permission prompts. Remove {name} here, pair again, and allow administrator access.", name = name)),
+            _ => (on.0, tr!("Can’t answer permission prompts yet. Choose “Allow administrator access” on {name}.", name = name)),
         },
         Ok(None) => (off, tr!("Turn on “Sign in remotely” on {name}, then connect once.", name = name)),
     }
@@ -276,10 +276,10 @@ fn sign_in_on_the_computers_page() {
     }
     for missing in [Value::Null, "Off".into()] { // English
         saved["login"]["prompts"] = missing;
-        assert_eq!(row(System::Windows, &saved), ("On", "Can’t answer permission prompts yet. Choose “Allow…” on desk.".into())); // English
+        assert_eq!(row(System::Windows, &saved), ("On", "Can’t answer permission prompts yet. Choose “Allow administrator access” on desk.".into())); // English
     }
     saved["login"]["prompts"] = "Changed".into(); // English
-    assert_eq!(row(System::Windows, &saved), ("On", "Can’t answer permission prompts. Remove desk here and pair again.".into())); // English
+    assert_eq!(row(System::Windows, &saved), ("On", "Can’t answer permission prompts. Remove desk here, pair again, and allow administrator access.".into())); // English
     for system in [System::Windows, System::Greeter, System::Other] {
         if system != System::Windows { assert_eq!(row(system, &saved), on); }
         saved["login"]["off"] = true.into();

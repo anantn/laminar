@@ -886,7 +886,10 @@ int main(int argc, char **argv) try {
       continue;
     }
     one.unlock();
-    if (shared) {
+    const bool physical = selectable && !s.phone_session;
+    const bool waitingForAdmin = virtualScreen && !physical && live_waiting_for_admin(live.get());
+    // A retry while Windows asks mustn't flash Connected in the app.
+    if (shared && !waitingForAdmin) {
       // Removals made while no one was connected: the viewer that just
       // authenticated is listed first; if it was removed, end it now.
       auto &sh = share::state();
@@ -946,7 +949,10 @@ int main(int argc, char **argv) try {
     // displays go back, the host keeps listening and the viewer dials again.
     // (Windows can refuse a new display for over a second, 22 Dec 2026.)
     try {
-    const bool physical = selectable && !s.phone_session;
+    if (waitingForAdmin) {
+      refuseForPrompt("waiting for administrator permission");
+      continue;
+    }
     const bool prompt = (session || (virtualScreen && !physical)) && askingNow();
     if (prompt) {
       // Decide before switching to a real monitor or changing isolation:

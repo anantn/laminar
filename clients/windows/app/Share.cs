@@ -33,6 +33,7 @@ public sealed class ShareRequest
     [JsonPropertyName("name")] public string Name { get; set; } = "";
     [JsonPropertyName("address")] public string Address { get; set; } = "";
     [JsonPropertyName("via")] public string Via { get; set; } = "";
+    [JsonPropertyName("browser")] public bool Browser { get; set; }
     /// The code typed for it just before was wrong.
     [JsonPropertyName("again")] public bool Again { get; set; }
 }
@@ -86,8 +87,15 @@ public sealed class BrowserPage
     };
 }
 
+public sealed class Approval
+{
+    [JsonPropertyName("id")] public uint Id { get; set; }
+    [JsonPropertyName("device")] public string Device { get; set; } = "";
+}
+
 public sealed class LoginStatus
 {
+    [JsonPropertyName("pending")] public List<string> Pending { get; set; } = [];
     [JsonPropertyName("keys")] public Dictionary<string, string> Keys { get; set; } = [];
 }
 
@@ -108,6 +116,9 @@ public sealed class ShareStatus
     [JsonPropertyName("waiting")] public string Waiting { get; set; } = "";
     [JsonPropertyName("page")] public BrowserPage? Page { get; set; }
     [JsonPropertyName("requests")] public List<ShareRequest> Requests { get; set; } = [];
+    [JsonPropertyName("tried")] public uint Tried { get; set; }
+    [JsonPropertyName("tried_right")] public bool TriedRight { get; set; }
+    [JsonPropertyName("allowing")] public Approval? Allowing { get; set; }
     [JsonPropertyName("request_wait")] public uint RequestWait { get; set; }
     [JsonPropertyName("news")] public List<ShareNews> News { get; set; } = [];
     [JsonPropertyName("dictation")] public ShareDictation Dictation { get; set; } = new();
@@ -402,6 +413,10 @@ public sealed class Share : IDisposable
 
     /// Sharing wasn't started, or something wasn't set up, and why.
     public void Refuse(string why) { Error = why; Changed?.Invoke(); }
+    /// Not a fault, but worth saying: it goes in the same place, without the red.
+    public void Tell(string what) { told = what; Refuse(what); }
+    string told = "";
+    public bool Noted => Error.Length > 0 && Error == told;
 
     public void Stop()
     {

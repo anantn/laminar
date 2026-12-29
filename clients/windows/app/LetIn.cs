@@ -14,7 +14,7 @@ static class LetIn
     static string Installed => Path.Combine(Path.GetDirectoryName(List)!, "laminar-allow.exe"); // English
     static string Sid => System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
     public static bool Login => Paired || Listed;
-    public static bool Paired => Shot ? MainWindow.Argument("screen") is "share-more" or "share-login-on" or "share-off-login" or "share-login-update"
+    public static bool Paired => Shot ? MainWindow.Argument("screen") is "share-ask-admin" or "share-pending" or "share-more" or "share-login-on" or "share-off-login" or "share-login-update"
         : Open(Path.Combine(Path.GetDirectoryName(List)!, "Paired", Sid)); // English
     // Access denied means setup closed the list. A busy or damaged list may still let someone in.
     public static bool Listed
@@ -38,9 +38,9 @@ static class LetIn
     public static async Task<int> Switch(bool on, string? key = null)
     {
         if (key != null && !System.Text.RegularExpressions.Regex.IsMatch(key, @"\A[A-Za-z0-9+/]{43}=\z")) return 1;
-        var words = key == null ? (on ? "on " : "off ") + Sid : $"prompts {Sid} {key}";
         try
         {
+            var words = key == null ? (on ? "on " : "off ") + Sid : $"prompts {Sid} {key}";
             var tool = File.Exists(Share.Setup) || words.StartsWith("on ") ? Share.Setup : Installed;
             return (await Share.Finished(new ProcessStartInfo(tool, words)
             {
@@ -48,6 +48,7 @@ static class LetIn
             })) switch { 0 => 0, 2 => 2, _ => 1 };
         }
         catch (System.ComponentModel.Win32Exception e) { return e.NativeErrorCode == 1223 ? 2 : 1; }
+        catch (Exception) { return 1; }
     }
 
     public static async Task<bool> Old() =>

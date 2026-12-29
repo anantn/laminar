@@ -4,7 +4,7 @@ mod common;
 use std::path::Path;
 
 /// VERSION, and the sources it stands for.
-const KNOWN: (u32, u64) = (5, 0x1ecf8e92679698a4);
+const KNOWN: (u32, u64) = (5, 0x5e1e3e6d63b2b374);
 
 #[test]
 fn a_change_of_the_service_has_a_number() {

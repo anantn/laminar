@@ -53,6 +53,8 @@ pub struct Request {
     /// `tailscale` or `network`.
     pub via: String,
     pub seconds: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
     /// The code typed for this address just before was wrong: this is its
     /// new one.
     pub again: bool,
@@ -82,7 +84,9 @@ impl Ask {
 #[derive(Default)]
 struct Open {
     list: Vec<(Request, Instant)>,
-    typed: Option<(u32, String)>,
+    typed: Option<(u32, String, bool)>,
+    /// The request, authenticated viewer and deadline while Windows asks.
+    allowing: Option<(u32, u64, Instant)>,
     declined: Vec<u32>,
     /// The last code tried here: whose, and whether it was right.
     tried: Option<(u32, bool)>,
@@ -118,6 +122,9 @@ impl Desk {
     /// waits when `id` is 0. False: not four digits, that device no longer
     /// waits, several wait and none was named, or it is too soon.
     pub fn type_code(&self, id: u32, code: &str) -> bool {
+        self.answer(id, code, false)
+    }
+    pub(crate) fn answer(&self, id: u32, code: &str, allow: bool) -> bool {
         let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         if !valid(&code) || self.wait() > 0 {
             return false;
@@ -131,8 +138,33 @@ impl Desk {
         if open.typed.is_some() || !open.list.iter().any(|(r, _)| r.id == id) {
             return false;
         }
-        open.typed = Some((id, code));
+        open.typed = Some((id, code, allow));
         true
+    }
+    pub(crate) fn allowing(&self, now: Instant) -> Option<(u32, u64)> {
+        let mut open = self.open();
+        let (id, viewer, until) = open.allowing?;
+        if now < until {
+            return Some((id, viewer));
+        }
+        open.allowing = None;
+        open.version += 1;
+        None
+    }
+    pub(crate) fn answered(&self, id: u32, device: &str) {
+        let mut open = self.open();
+        if let Some((request, viewer, _)) = open.allowing
+            && request == id && device == format!("{viewer:016x}")
+        {
+            open.allowing = None;
+            open.version += 1;
+        }
+    }
+    /// This code will never be tried. It doesn't count as a wrong one.
+    pub(crate) fn untried(&self, id: u32) {
+        let mut open = self.open();
+        open.tried = Some((id, false));
+        open.version += 1;
     }
     /// How the last typed code went: its request, and whether it was right.
     pub fn tried(&self) -> Option<(u32, bool)> {
@@ -168,7 +200,7 @@ pub struct Asks {
     pub name: String,
     last: u32,
     /// The request whose code is being tried.
-    trying: u32,
+    trying: Option<(u32, bool)>,
     /// The news from before a restart is on the desk.
     read: bool,
     /// The address whose code was wrong last, and when.
@@ -202,6 +234,10 @@ impl Asks {
                 name: a.name.clone(),
                 address: a.from.to_string(),
                 via: via.into(),
+                #[cfg(not(target_family = "wasm"))]
+                browser: laminar_web::from_page(&a.stream),
+                #[cfg(target_family = "wasm")]
+                browser: false,
                 again: a.again,
                 seconds: 0,
             };
@@ -290,9 +326,6 @@ impl Gate {
         if std::mem::take(&mut self.asks.desk.open().seen) {
             self.ledger.seen();
         }
-        if self.asks.waiting.is_empty() {
-            return None;
-        }
         let (declined, typed) = {
             let mut open = self.asks.desk.open();
             (std::mem::take(&mut open.declined), open.typed.take())
@@ -313,9 +346,10 @@ impl Gate {
                 self.asks.ignore(gone.kind, now);
                 continue;
             }
-            if let Some((id, code)) = &typed
+            if let Some((id, code, allow)) = &typed
                 && *id == ask.id
             {
+                self.asks.trying = Some((*id, *allow));
                 chosen = Some((self.asks.waiting.remove(i), code.clone()));
                 self.asks.answered();
                 continue;
@@ -332,7 +366,8 @@ impl Gate {
             // its guess fail only has to hang up, and this outlasts even a
             // crash.
             self.mistyped(ask.from, now);
-            self.asks.trying = ask.id;
+        } else if let Some((id, ..)) = typed {
+            self.asks.desk.untried(id); // Its device left before the code was taken.
         }
         chosen
     }
@@ -343,13 +378,20 @@ impl Gate {
         let wait = self.ledger.mistyped(crate::pair::unix_time());
         self.asks.desk.open().wait = (wait > 0).then(|| now + Duration::from_secs(wait));
     }
+    pub(crate) fn trying_code(&self) -> bool {
+        self.asks.trying.is_some()
+    }
     /// The device proved nothing: the code was wrong, or it left.
     pub fn typed_wrong(&mut self) {
-        self.tried(false);
+        self.tried(None);
     }
-    fn tried(&mut self, right: bool) {
+    fn tried(&mut self, viewer: Option<u64>) {
+        let Some((id, allow)) = self.asks.trying.take() else { return };
         let mut open = self.asks.desk.open();
-        open.tried = Some((self.asks.trying, right));
+        open.tried = Some((id, viewer.is_some()));
+        if allow && let Some(viewer) = viewer {
+            open.allowing = Some((id, viewer, Instant::now() + Duration::from_secs(60)));
+        }
         open.version += 1;
     }
     /// A paired device let another in: shown here until someone saw it.
@@ -361,10 +403,10 @@ impl Gate {
         open.version += 1;
     }
     /// A device paired by a typed code.
-    pub fn typed_right(&mut self) {
+    pub fn typed_right(&mut self, viewer: u64) {
         self.asks.missed = None;
         self.asks.desk.open().wait = None;
-        self.tried(true);
+        self.tried(Some(viewer));
         self.ledger.typed_right(crate::pair::unix_time());
     }
 }

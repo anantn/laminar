@@ -695,6 +695,12 @@ fn remove_viewer(s: &mut Settings, id: &CStr, only: bool) -> i32 {
         Ok(1)
     })
 }
+/// Windows host: this session belongs to the new device waiting for administrator permission.
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn live_waiting_for_admin(l: &Live) -> bool {
+    l.link.as_ref().is_some_and(|link| l.gate.asks.desk.allowing(std::time::Instant::now())
+        .is_some_and(|(_, viewer)| viewer == link.viewer))
+}
 /// Host, after live_open: whether that open brought this device's pairing, so
 /// nothing on file has it yet. `id` as live_viewers lists it.
 #[unsafe(no_mangle)]

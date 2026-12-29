@@ -24,6 +24,7 @@ const SLOW: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Login {
+    /// Windows device ids waiting for a login or person key.
     pub pending: Vec<String>,
     /// Device id to its sign-in key.
     pub keys: std::collections::BTreeMap<String, String>,
@@ -69,6 +70,9 @@ pub struct Status {
     pub tried: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tried_right: bool,
+    /// Code request and newly paired device waiting for Windows’ question.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowing: Option<Approval>,
     /// Devices that a paired one let in, until someone here says `seen`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub news: Vec<crate::gate::News>,
@@ -169,6 +173,12 @@ pub struct Step {
     pub limited: bool,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Approval {
+    pub id: u32,
+    pub device: String,
+}
+
 /// What the app asks of the engine.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -177,7 +187,15 @@ pub enum Command {
     Audio { on: bool },
     /// The four digits a new device shows. `id` is its request's, or 0 for the
     /// only one waiting.
-    TypeCode { #[serde(default)] id: u32, code: String },
+    TypeCode {
+        #[serde(default)]
+        id: u32,
+        code: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow: bool,
+    },
+    /// Only releases the wait. The elevated helper alone grants access.
+    AllowDone { id: u32, device: String },
     /// Say no to a new device.
     Decline { id: u32 },
     /// Someone saw the devices in `news`.
@@ -280,6 +298,7 @@ where
                 if board.post.lock().unwrap().closed {
                     return;
                 }
+                desk.allowing(std::time::Instant::now());
                 let now = (desk.version(), u32::from(desk.wait() > 0));
                 if now != last {
                     last = now;
@@ -297,7 +316,12 @@ where
     fn own(&self, command: &Command) -> bool {
         let Some(desk) = self.said.lock().unwrap().3.clone() else { return false };
         match command {
-            Command::TypeCode { id, code } => _ = desk.type_code(*id, code),
+            Command::TypeCode { id, code, allow } => {
+                if !desk.answer(*id, code, *allow) {
+                    desk.untried(*id);
+                }
+            }
+            Command::AllowDone { id, device } => desk.answered(*id, device),
             Command::Decline { id } => desk.decline(*id),
             Command::Seen => desk.seen(),
             _ => return false,
@@ -318,6 +342,8 @@ where
         if let Some(desk) = &said.3 {
             (status.requests, status.request_wait, status.news) = (desk.list(), desk.wait(), desk.news());
             (status.tried, status.tried_right) = desk.tried().unwrap_or_default();
+            status.allowing = desk.allowing(std::time::Instant::now())
+                .map(|(id, viewer)| Approval { id, device: format!("{viewer:016x}") });
         }
         if let Some((addresses, waiting)) = &said.1 {
             (status.addresses, status.waiting) = (addresses.clone(), waiting.clone());
@@ -999,7 +1025,7 @@ pub fn type_code(path: &Path, id: u32, code: &str, wait: Duration) -> Result<Str
             let asks = first.requests.iter().find(|r| id == 0 || r.id == id);
             let asks = asks.with_context(|| format!("That device isn't asking:{}", each().collect::<String>()))?;
             anyhow::ensure!(first.request_wait == 0, "Too many wrong codes. Try again in {} s.", first.request_wait);
-            let mut line = serde_json::to_string(&Command::TypeCode { id: asks.id, code })?;
+            let mut line = serde_json::to_string(&Command::TypeCode { id: asks.id, code, allow: false })?;
             line.push('\n');
             tx.write_all(line.as_bytes())?;
             let now = said.find(|s| s.tried == asks.id).context("no answer")?;
@@ -1187,7 +1213,7 @@ mod tests {
             controlling: true,
             login_possible: true,
             login_pending: vec!["iPhone".into()],
-            login_status: Login { pending: vec!["iPhone".into()], keys: [("000000000000002a".into(), "key".into())].into() },
+            login_status: Login { pending: vec!["0000000000000033".into()], keys: [("000000000000002a".into(), "key".into())].into() },
             stats: "1280×800 · 60 fps · 11 ms".into(),
             allow_pairing: true,
             audio: true,

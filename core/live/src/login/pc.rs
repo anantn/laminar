@@ -1,16 +1,21 @@
 //! The ordinary host reads only the public half in the installed service folder.
 use super::*;
+use crate::share::Login;
+#[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
+#[cfg(windows)]
 use windows::Win32::{
     System::Com::CoTaskMemFree,
     UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{CloseHandle, LocalFree},
     Security::{Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
+#[cfg(windows)]
 fn sid() -> Option<String> {
     let (mut token, mut text) = (std::ptr::null_mut(), std::ptr::null_mut());
     let (mut user, mut size) = ([0u64; 32], 0);
@@ -30,6 +35,7 @@ fn sid() -> Option<String> {
     }
 }
 
+#[cfg(windows)]
 fn folder() -> Result<PathBuf> {
     unsafe {
         let path = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)?;
@@ -39,6 +45,7 @@ fn folder() -> Result<PathBuf> {
     }
 }
 
+#[cfg(windows)]
 pub(super) fn account() -> Result<PathBuf> {
     let home = folder()?;
     let root = home.join("Paired");
@@ -52,6 +59,7 @@ pub(super) fn account() -> Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(windows)]
 pub(crate) fn offer() -> Option<Value> {
     if !CONTROL.load(Ordering::Acquire) {
         return None;
@@ -70,6 +78,7 @@ pub(crate) fn offer() -> Option<Value> {
 }
 
 // An indication for the UI and the sealed Hello. Only the hand grants access.
+#[cfg(windows)]
 fn grants() -> Option<(allow::Grants, String)> {
     let dir = account().ok()?;
     let owner = dir.file_name()?.to_str()?.to_owned();
@@ -86,19 +95,70 @@ fn right(list: &allow::Grants, sid: &str, device: &crate::pair::Contact) -> lock
     if d.person == device.person { Prompts::Sign } else { Prompts::Changed }
 }
 
+#[cfg(windows)]
 pub(crate) fn prompts(device: &crate::pair::Contact, on: bool) -> locked::Prompts {
     if on && let Some((list, sid)) = grants() { return right(&list, &sid, device); }
     locked::Prompts::Off
 }
 
-pub(super) fn status(saved: &[u8], pending: Vec<String>, control: bool) -> Value {
-    let mut keys = serde_json::Map::new();
-    if control && let Ok(vault) = serde_json::from_slice::<Vault>(saved) && let Some((list, sid)) = grants() {
-        for d in vault.contacts() {
-            if !d.person.pending() && locked::public(&d.login_key).is_some() && right(&list, &sid, d) == locked::Prompts::Off {
-                keys.insert(format!("{:016x}", d.id), json!(d.login_key));
+#[cfg(windows)]
+pub(super) fn status(vault: &Vault) -> Login {
+    let Some((list, sid)) = grants() else { return Login::default() };
+    devices(vault, &list, &sid)
+}
+
+fn devices(vault: &Vault, list: &allow::Grants, sid: &str) -> Login {
+    let mut status = Login::default();
+    for d in vault.contacts() {
+        let id = format!("{:016x}", d.id);
+        if locked::public(&d.login_key).is_none() {
+            if d.needs_login() { status.pending.push(id); }
+        } else if right(list, sid, d) == locked::Prompts::Off {
+            if d.person.pending() {
+                status.pending.push(id);
+            } else {
+                status.keys.insert(id, d.login_key.clone());
             }
         }
     }
-    json!({"pending": pending, "keys": keys})
+    status
+}
+
+#[test]
+fn administrator_access_on_and_update_cover_ready_devices_and_keep_approvals() {
+    use allow::login::{Change, Pairing, encode};
+    use base64ct::{Base64, Encoding};
+    use laminar_locked::{line::Key, person::Offer};
+
+    let [a, b, c, d] = std::array::from_fn(|_| Key::new().public);
+    let chip = Offer::Rsa(Base64::encode_string(include_bytes!("../../../locked/tests/rsa.der")));
+    let vault: Vault = serde_json::from_value(json!({
+        "key":[], "cert":[], "pin":"a", "secret":[], "id":1, "name":"Phone",
+        "login_key":encode(&a), "person":"Bare", "others":[
+            {"pin":"b","secret":[],"id":2,"name":"Phone","login_key":encode(&b),"person":chip},
+            {"pin":"c","secret":[],"id":3,"name":"Phone","login_key":encode(&c)},
+            {"pin":"d","secret":[],"id":4,"name":"Browser","login_key":encode(&d),"person":"Bare"},
+            {"pin":"page","secret":[],"id":5,"name":"Phone"},
+            {"pin":"vouched","secret":[],"id":6,"by":1,"name":"Phone"}
+        ]
+    })).unwrap();
+    let paired = |key, person| Pairing { key, person, name: "Phone".into() };
+    let mut list = allow::Grants::default();
+    list.update(Change::On("A"), |_| Some(vec![paired(a, Offer::Bare)])).unwrap();
+    let first = list.prompts()[0].clone();
+    let status = || json!({"pending":["0000000000000003","0000000000000006"], "keys":{}});
+    let mut before = status();
+    before["keys"] = json!({"0000000000000002":encode(&b), "0000000000000004":encode(&d)});
+    assert_eq!(json!(devices(&vault, &list, "A")), before);
+    let mut reads = 0;
+    list.update(Change::On("A"), |_| {
+        reads += 1;
+        Some(vec![paired(a, Offer::Pending), paired(b, chip.clone()), paired(c, Offer::Pending), paired(d, Offer::Bare)])
+    }).unwrap();
+    assert_eq!(reads, 1);
+    assert_eq!(list.prompts()[0], first);
+    assert_eq!(list.prompts().iter().map(|p| p.key).collect::<Vec<_>>(), [a, b, d]);
+    assert_eq!(json!(devices(&vault, &list, "A")), status());
+    list.update(Change::Clean, |_| Some(vec![paired(a, Offer::Bare), paired(c, Offer::Pending), paired(d, Offer::Bare)])).unwrap();
+    assert_eq!(list.prompts().iter().map(|p| p.key).collect::<Vec<_>>(), [a, d]);
 }

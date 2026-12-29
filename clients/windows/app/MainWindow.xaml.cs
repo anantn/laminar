@@ -62,6 +62,7 @@ public sealed partial class MainWindow : Window
         // (screenshots); otherwise it follows the engine, if one is running.
         var fixture = Environment.GetCommandLineArgs().FirstOrDefault(a => a.StartsWith("--share-fixture="))?[16..];
         // A closed bar would still leave a gap.
+        ShareError.CloseButtonClick += (_, _) => share.Refuse(""); // otherwise the next status opens it again
         ShareError.RegisterPropertyChangedCallback(InfoBar.IsOpenProperty, (_, _) => ShareError.Visibility = Shown(ShareError.IsOpen));
         share = new Share(fixture is null ? null : Preview(fixture), installed: fixture is not null && Environment.GetCommandLineArgs().Contains("--screen=share-trying"));
         if (fixture is not null && Argument("screen") == "share-more") share.Settings.Page = true;
@@ -125,6 +126,7 @@ public sealed partial class MainWindow : Window
         // The window's own ground isn't part of the picture.
         if (Content is Grid page) page.Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorBaseBrush"];
         await Task.Delay(5000);
+        if (Argument("screen") == "share-pending") SharePage.ChangeView(null, SharePage.ScrollableHeight, null, true);
         var shot = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
         // An open dialog isn't part of the window's content: it is the picture then.
         var over = VisualTreeHelper.GetOpenPopupsForXamlRoot(Content.XamlRoot).Select(p => p.Child).OfType<Control>().FirstOrDefault(c => c is ContentDialog or MenuFlyoutPresenter);
@@ -460,7 +462,7 @@ public sealed partial class MainWindow : Window
         var (value, note) = Argument("screen") switch
         {
             "locked-on" or "locked-mac-on" => (T("On"), ""),
-            "locked-without-prompts" => (T("On"), F($"Can’t answer permission prompts yet. Choose “Allow…” on {name}.")),
+            "locked-without-prompts" => (T("On"), F($"Can’t answer permission prompts yet. Choose “Allow administrator access” on {name}.")),
             "locked-off" or "locked-mac-page" => (T("Off"), F($"Turn on “Sign in remotely” on {name}, then connect once.")),
             "locked-changed" or "locked-mac-changed" => (T("Off"), F($"{name} looks like a different computer. Remove it here and pair again.")),
             _ when login.ValueKind == JsonValueKind.Object => (Text(login, "value"), Text(login, "note")),
@@ -526,7 +528,7 @@ public sealed partial class MainWindow : Window
         var possible = st?.LoginPossible == true;
         var note = st is null ? T("Still on while sharing is off.")
             : !possible ? T("Other devices can only watch. Let them control this PC first.")
-            : T("Unlock, sign in, and answer administrator prompts from paired devices.");
+            : T("Sign in and unlock from paired devices.");
         LoginOffCard.Visibility = Shown(st is null && on);
         var state = $"{on} {listed} {loginBusy} {possible} {st is null}";
         if (loginState == state) return;
@@ -562,7 +564,7 @@ public sealed partial class MainWindow : Window
             if (code == 1 || code == 0 && LetIn.Login != on)
                 share.Refuse(on ? T("Couldn’t turn on remote sign-in. Try again.") : T("Couldn’t turn off remote sign-in. Try again."));
         }
-        finally { loginBusy = false; ShowLogin(share.Shown); }
+        finally { loginBusy = false; ShowShare(); }
     }
 
     async Task<bool> AskAtThisPC()
@@ -573,7 +575,7 @@ public sealed partial class MainWindow : Window
             Text = F($"Only someone at this PC can click Yes. This disconnects {viewer}."),
             TextWrapping = TextWrapping.Wrap,
         };
-        var dialog = Dialog(T("Windows will ask for permission"), text, T("Disconnect and continue"));
+        var dialog = Dialog(T("Windows will ask for administrator permission"), text, T("Disconnect and continue"));
         dialog.DefaultButton = ContentDialogButton.Close;
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return false;
         if (share.Status is { Viewer: null }) return true;
@@ -987,13 +989,15 @@ public sealed partial class MainWindow : Window
             status.Devices[0].LastSeen = (ulong)DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds();
             status.Devices[1].LastSeen = (ulong)DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds();
         }
-        if (screen is "share-ready" or "share-login-on" or "share-login-update" or "share-ask" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
+        if (screen is "share-ready" or "share-login-on" or "share-login-update" or "share-ask" or "share-ask-admin" or "share-pending" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
         if (screen == "share-dictation-ready") (status.Dictation.State, status.Dictation.Have) = ("ready", status.Dictation.Total);
         if (screen == "share-dictation-failed") (status.Dictation.State, status.Dictation.Why) = ("failed", "Connection lost."); // English
         status.LoginPossible = true;
+        status.Login = new();
+        if (screen == "share-pending") status.Login.Pending.Add(status.Devices[1].Id);
         if (screen == "share-more") status.Login.Keys[status.Devices[1].Id] = "preview";
         if (screen == "share-news") status.News = [new() { By = "Sam’s iPhone", Name = "Sam’s Apple TV" }];
-        if (screen == "share-ask") status.Requests = [new() { Id = 3, Name = "Sam’s Apple TV", Address = "192.168.1.77", Via = "network" }];
+        if (screen is "share-ask" or "share-ask-admin") status.Requests = [new() { Id = 3, Name = "Sam’s Apple TV", Address = "192.168.1.77", Via = "network" }];
         if (screen == "share-alone") (status.Addresses, status.Waiting) = ([], "tailscale"); // nobody can reach this PC yet
         // Reachable, but not at the address it kept, or not on this network.
         if (screen is "share-moved" or "share-public") status.Waiting = screen == "share-moved" ? "address" : "public";
@@ -1009,7 +1013,7 @@ public sealed partial class MainWindow : Window
         new() { Id = "pads", Title = "Virtual controllers", Done = drivers, Optional = true }, new() { Id = "display", Title = "Virtual display", Done = drivers, Optional = true }]; // English
 
     // The new device on the card, and how long until its code is taken.
-    ShareRequest? asking;
+    ShareRequest? asking, retryAllow;
     uint askWait;
 
     void ShowAsk(ShareStatus st)
@@ -1017,7 +1021,18 @@ public sealed partial class MainWindow : Window
         NewsCard.Visibility = st.News.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         NewsText.Text = string.Join("\n", st.News.Select(n => F($"{n.By} paired {n.Name} with this PC.")));
         var first = st.AllowPairing ? st.Requests.FirstOrDefault() : null;
-        if (first?.Id != asking?.Id) AskCode.Text = "";
+        var canAllow = first is { Browser: false } && LetIn.Paired;
+        AskAllow.Visibility = Shown(canAllow);
+        if (first?.Id != asking?.Id)
+        {
+            AskCode.Text = "";
+            // The card goes away during the exchange. A wrong code gets a new id.
+            AskAllow.IsChecked = canAllow && first is { Again: true } && retryAllow is { } last
+                && st.Tried == last.Id && !st.TriedRight && first.Address == last.Address && first.Name == last.Name;
+            if (first is not null) retryAllow = null;
+        }
+        if (!canAllow) AskAllow.IsChecked = false;
+        if (!st.AllowPairing || st.TriedRight && retryAllow?.Id == st.Tried) retryAllow = null;
         (asking, askWait) = (first, st.RequestWait);
         AskCard.Visibility = first is null ? Visibility.Collapsed : Visibility.Visible;
         if (first is null) return;
@@ -1031,7 +1046,7 @@ public sealed partial class MainWindow : Window
     void AskReady()
     {
         AskPair.Content = askWait > 0 ? F($"Wait {askWait} s") : T("Pair");
-        AskPair.IsEnabled = askWait == 0 && AskCode.Text.Length == 4 && AskCode.Text.All(char.IsAsciiDigit);
+        AskPair.IsEnabled = !loginBusy && askWait == 0 && AskCode.Text.Length == 4 && AskCode.Text.All(char.IsAsciiDigit);
     }
 
     void OnAskChanged(object sender, TextChangedEventArgs e) => AskReady();
@@ -1039,12 +1054,80 @@ public sealed partial class MainWindow : Window
     {
         if (e.Key == Windows.System.VirtualKey.Enter && AskPair.IsEnabled) OnAskPair(sender, e);
     }
-    void OnAskPair(object sender, RoutedEventArgs e)
+    async void OnAskPair(object sender, RoutedEventArgs e)
     {
-        if (asking is null) return;
-        share.Send(new { cmd = "type_code", id = asking.Id, code = AskCode.Text });
-        AskCode.Text = "";
+        if (loginBusy || asking is not { } request || !AskPair.IsEnabled) return;
+        var code = AskCode.Text;
+        var allow = AskAllow.IsChecked == true && !request.Browser && LetIn.Paired;
+        share.Refuse(""); // what an earlier device was told
+        if (allow)
+        {
+            loginBusy = true;
+            AskReady();
+            ShowLogin(share.Shown);
+        }
+        try
+        {
+            if (allow && !await AskAtThisPC()) return;
+            if (share.Status?.Requests.FirstOrDefault()?.Id != request.Id) return;
+            retryAllow = allow ? request : null;
+            share.Send(new { cmd = "type_code", id = request.Id, code, allow });
+            AskCode.Text = "";
+            if (!allow) return;
+
+            // The host confirms the transport before it publishes the new device.
+            var until = Environment.TickCount64 + 60000;
+            while (share.Status is { } st && Environment.TickCount64 < until)
+            {
+                if (st.Allowing is { } approval && approval.Id == request.Id)
+                {
+                    await AllowPaired(request, approval.Device);
+                    return;
+                }
+                if (st.Tried == request.Id)
+                {
+                    if (st.TriedRight) share.Tell(F($"{request.Name} is paired without administrator access."));
+                    return;
+                }
+                await Task.Delay(100);
+            }
+        }
+        finally
+        {
+            if (allow) { loginBusy = false; ShowShare(); }
+        }
     }
+
+    async Task AllowPaired(ShareRequest request, string id)
+    {
+        var name = request.Name;
+        try
+        {
+            var until = Environment.TickCount64 + 5000;
+            while (share.Status is { } st && st.Allowing?.Device == id && Environment.TickCount64 < until)
+            {
+                if (st.Devices.FirstOrDefault(d => d.Id == id) is { } device)
+                {
+                    name = device.Name;
+                    if (st.Login.Keys.TryGetValue(id, out var key))
+                    {
+                        if (await AllowAdministrator(key) == 0) return;
+                        break;
+                    }
+                }
+                await Task.Delay(100);
+            }
+            share.Tell(F($"{name} is paired without administrator access."));
+        }
+        finally { share.Send(new { cmd = "allow_done", id = request.Id, device = id }); }
+    }
+
+    async Task<int> AllowAdministrator(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return 1;
+        using (Busy(Asking)) return await LetIn.Switch(true, key);
+    }
+
     void OnAskDecline(object sender, RoutedEventArgs e)
     {
         if (asking is not null) share.Send(new { cmd = "decline", id = asking.Id });
@@ -1093,12 +1176,19 @@ public sealed partial class MainWindow : Window
         ShareStatusText.Text = share.Busy ?? share.Line;
         ShareBusy.IsActive = share.Busy is not null;
         ShareBusy.Visibility = Shown(share.Busy is not null);
+        ShareError.Severity = share.Noted ? InfoBarSeverity.Informational : InfoBarSeverity.Error;
         ShareError.Message = share.Error;
         ShareError.IsOpen = share.Error.Length > 0;
         ShareOff.Visibility = st is null ? Visibility.Visible : Visibility.Collapsed;
         ShareOn.Visibility = st is null ? Visibility.Collapsed : Visibility.Visible;
         ShowLogin(st);
-        if (st is null) return;
+        if (st is null)
+        {
+            asking = retryAllow = null;
+            AskAllow.IsChecked = false;
+            AskCode.Text = "";
+            return;
+        }
         ViewerCard.Visibility = st.Viewer is null ? Visibility.Collapsed : Visibility.Visible;
         ViewerText.Text = st.Viewer is null ? "" : st.Controlling ? F($"{st.Viewer} is in control") : F($"{st.Viewer} is watching");
         ShowAsk(st);
@@ -1131,10 +1221,12 @@ public sealed partial class MainWindow : Window
                     share.Send(new { cmd = "remove", id = d.Id, only = answer == ContentDialogResult.Secondary });
             };
             UIElement actions = remove;
-            if (login && st.Login.Keys.TryGetValue(d.Id, out var key))
+            if (login && st.Login.Pending.Contains(d.Id))
+                seen = T("Connect from this device once to allow administrator access.");
+            else if (login && st.Login.Keys.TryGetValue(d.Id, out var key))
             {
-                seen += "\n" + T("Can’t answer permission prompts yet.");
-                var allow = new Button { Content = T("Allow…") };
+                seen = T("Can’t answer permission prompts yet.");
+                var allow = new Button { Content = T("Allow administrator access"), IsEnabled = !loginBusy };
                 allow.Click += async (_, _) =>
                 {
                     if (loginBusy) return;
@@ -1143,11 +1235,10 @@ public sealed partial class MainWindow : Window
                     try
                     {
                         if (!await AskAtThisPC()) return;
-                        int code;
-                        using (Busy(Asking)) code = await LetIn.Switch(true, key);
-                        if (code == 1) share.Refuse(T("Couldn’t allow this device. Connect from it and try again."));
+                        if (await AllowAdministrator(key) == 1)
+                            share.Refuse(T("Couldn’t allow administrator access. Connect from that device and try again."));
                     }
-                    finally { loginBusy = false; allow.IsEnabled = true; ShowLogin(share.Shown); }
+                    finally { loginBusy = false; ShowShare(); }
                 };
                 actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { allow, remove } };
             }

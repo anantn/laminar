@@ -61,6 +61,12 @@ pub struct Contact {
     by: u64,
 }
 impl Contact {
+    /// A phone can pair another device before its first connection. Otherwise
+    /// a missing login key alone can't distinguish an old device from a page.
+    #[cfg(any(windows, test))]
+    pub(crate) fn needs_login(&self) -> bool {
+        self.by != 0 || self.legacy()
+    }
     /// Paired before per-viewer ids: dials with a bare SPAKE ('A'), which
     /// a busy host never treats as a takeover.
     pub fn legacy(&self) -> bool {

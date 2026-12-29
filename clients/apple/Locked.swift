@@ -392,9 +392,9 @@ private final class LockedRun: @unchecked Sendable {
     default: break
     }
     #if os(macOS)  // macOS puts "Laminar is trying to" before it.
-    let run = LockedRun(reason: greeterOnly ? T("sign in") : T("unlock \(name) or answer its prompts"))
+    let run = LockedRun(reason: greeterOnly ? T("sign in") : T("sign in to \(name) or answer permission prompts"))
     #else
-    let run = LockedRun(reason: greeterOnly ? T("Sign in") : T("Unlock \(name) or answer its prompts"))
+    let run = LockedRun(reason: greeterOnly ? T("Sign in") : T("Sign in to \(name) or answer permission prompts"))
     #endif
     run.tell = { [weak self, weak run] in
       // One that was stopped has nothing more to say, also not about the next one.
@@ -1051,9 +1051,9 @@ struct LockedRow: View {
     if login == 1 {
       if computer.windows != true || prompts == 1 { return (T("On"), nil) }
       if prompts == -1 {
-        return (T("On"), T("Can’t answer permission prompts. Remove \(name) here and pair again."))
+        return (T("On"), T("Can’t answer permission prompts. Remove \(name) here, pair again, and allow administrator access."))
       }
-      return (T("On"), T("Can’t answer permission prompts yet. Choose “Allow…” on \(name)."))
+      return (T("On"), T("Can’t answer permission prompts yet. Choose “Allow administrator access” on \(name)."))
     }
     return (T("Off"), computer.loginOff)
   }

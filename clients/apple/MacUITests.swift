@@ -811,9 +811,9 @@ private final class OffscreenWindow: NSWindow {
     }
     precondition(row(-1, 1) == ("Off", "one looks like a different computer. Remove it here and pair again."))
     precondition(row(1, 1) == ("On", nil))
-    precondition(row(1, -1) == ("On", "Can’t answer permission prompts. Remove one here and pair again."))
+    precondition(row(1, -1) == ("On", "Can’t answer permission prompts. Remove one here, pair again, and allow administrator access."))
     for prompts: Int32 in [-3, -2, 0] {
-      precondition(row(1, prompts) == ("On", "Can’t answer permission prompts yet. Choose “Allow…” on one."))
+      precondition(row(1, prompts) == ("On", "Can’t answer permission prompts yet. Choose “Allow administrator access” on one."))
     }
     precondition(row(0, -1) == ("Off", "Turn on “Sign in remotely” on one, then connect once."))
     precondition(row(-2, 1) == ("Off", one.loginOff))

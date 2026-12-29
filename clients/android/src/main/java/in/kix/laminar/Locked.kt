@@ -399,7 +399,7 @@ class LockedLink(private val context: Context) {
         done = if (away) ({}) else then
         this.session = if (away) -1 else session
         if (run != null) return soon()
-        run = Run(context, if (greeterOnly) T("Sign in") else F("Unlock {name} or answer its prompts", title)).also {
+        run = Run(context, if (greeterOnly) T("Sign in") else F("Sign in to {name} or answer permission prompts", title)).also {
             it.ready = {
                 seated = true
                 // The desktop came back while the phone still asked for a finger.
@@ -836,8 +836,8 @@ fun LockedRow(computer: String, title: String, windows: Boolean, end: @Composabl
     val prompts = if (windows && login == 1) status(true) else 0
     val (value, note) = when {
         login == -1 -> T("Off") to loginChanged(title)
-        login == 1 && windows && prompts == -1 -> T("On") to F("Can’t answer permission prompts. Remove {name} here and pair again.", title)
-        login == 1 && windows && prompts != 1 -> T("On") to F("Can’t answer permission prompts yet. Choose “Allow…” on {name}.", title)
+        login == 1 && windows && prompts == -1 -> T("On") to F("Can’t answer permission prompts. Remove {name} here, pair again, and allow administrator access.", title)
+        login == 1 && windows && prompts != 1 -> T("On") to F("Can’t answer permission prompts yet. Choose “Allow administrator access” on {name}.", title)
         login == 1 -> T("On") to null
         else -> T("Off") to loginOff(title)
     }

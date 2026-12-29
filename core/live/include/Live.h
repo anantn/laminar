@@ -1483,6 +1483,11 @@ int32_t live_remove_viewer(struct Settings *s, const char *id);
 int32_t live_remove_viewer_only(struct Settings *s, const char *id);
 
 /**
+ * Windows host: this session belongs to the new device waiting for administrator permission.
+ */
+bool live_waiting_for_admin(const struct Live *l);
+
+/**
  * Host, after live_open: whether that open brought this device's pairing, so
  * nothing on file has it yet. `id` as live_viewers lists it.
  */
