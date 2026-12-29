@@ -80,7 +80,7 @@ These tests need no second computer, account, or recording:
 | Fuzz packets, first contact, sealed connections | `bash tests/fuzz/run.sh` | About 20 processor cores |
 | Scripts | `tools/python-tests.sh` | Python 3.12 or later, numpy, Pillow (OpenCV adds tests) |
 | Delay, smoothness, looks, data | `tests/perf/perf.py` ([guide](../tests/perf/README.md)) | OpenH264 on Linux (`libopenh264-7` on Ubuntu 24.04) |
-| Web viewer in Chrome | `node clients/web/test.mjs` (`pairing.mjs`, `voice.mjs` too) | Chrome, Node, three commands in [desk.mjs](../clients/web/desk.mjs) |
+| Web viewer in Chrome | `node clients/web/test.mjs` (`pairing.mjs`, `voice.mjs` and, without Chrome, `retry.mjs` too) | Chrome, Node, three commands in [desk.mjs](../clients/web/desk.mjs) |
 | Apple compilation | `bash clients/apple/check.sh` | Mac with Xcode |
 | Core, scripts, Windows host, Apple, Swift | `./ci.sh scripts rust windows apple swift` | Mac setup above, cbindgen 0.29.2 |
 

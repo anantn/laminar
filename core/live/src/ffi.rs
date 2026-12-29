@@ -113,8 +113,9 @@ pub(super) extern "C" fn live_close(l: &mut Live) {
     }
     // A viewer closed just after it connected (a redial that arrives after
     // End): wait up to a second for the control channel, so the host hears
-    // Leave and puts its display back now, not after KEEP_MS.
-    if !l.host && !l.abandon && l.link.is_some() && !l.ready() {
+    // Leave and puts its display back now, not after KEEP_MS. A host that
+    // refuses at once waits too, so the viewer hears why.
+    if (!l.host || l.ended.is_some()) && !l.abandon && l.link.is_some() && !l.ready() {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
         while !l.ready() && std::time::Instant::now() < until && l.transport().is_ok() {
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -139,6 +140,17 @@ pub(super) extern "C" fn live_close(l: &mut Live) {
             let _ = l.control(msg);
         }
         let _ = l.flush();
+        // Keep the link going until the viewer confirms the reason, half a second
+        // at most. A browser's channel opens a moment after the host's.
+        if l.host && l.ended.is_some() {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < until
+                && l.link.as_mut().is_some_and(|k| !k.peer.control_idle())
+                && l.transport().is_ok()
+            {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
         // Until the host confirms, when the person ends a session that still
         // works: 2 s, or ten round trips on a slow link, at most 3 s. The
         // apps take the stream off the screen first.

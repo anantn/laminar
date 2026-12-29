@@ -199,8 +199,9 @@ class Main : ComponentActivity() {
             val greeter = state.optBoolean("greeter", state.optBoolean("mac"))
             val phase = state.optString("phase")
             if (phase == "lost" || phase == "streaming" && state.optBoolean("windows")) {
-                val session = if (phase == "lost") { if (state.optString("why") == "asking") 2 else -1 } else state.optInt("locked")
-                locked.show(target.address, state.getString("text"), target.routes, greeter, session, then)
+                val prompt = state.optString("why") == "asking"
+                val session = if (phase == "lost") { if (prompt) 2 else -1 } else state.optInt("locked")
+                locked.show(target.address, state.getString("text"), target.routes, greeter, session, then, phase == "lost" && prompt)
             }
         }
         DisposableEffect(open) {
@@ -220,7 +221,10 @@ class Main : ComponentActivity() {
             var was = ""
             while (open) {
                 val now = Native.state()
-                if (now != was) state = JSONObject(now)
+                if (now != was) {
+                    state = JSONObject(now)
+                    if (locked.answering && state.optString("why") != "asking") locked.stop()
+                }
                 was = now
                 state.optString("notice").let { if (it.isNotEmpty()) Toast.makeText(this@Main, it, Toast.LENGTH_SHORT).show() }
                 if (state.getString("phase") == "ended") {
@@ -234,7 +238,7 @@ class Main : ComponentActivity() {
         // One look beside each redial. A slow one can span several turns.
         val seek = state.optLong("seek")
         if (open && seek != 0L) LaunchedEffect(target, seek) {
-            val route = login(this@Main, target.address, state.optBoolean("greeter", state.optBoolean("mac")))
+            val route = login(this@Main, target.address, state.optBoolean("greeter", state.optBoolean("mac")), state.optString("why") == "asking")
             if (route != Login.Paired) return@LaunchedEffect
             snapshotFlow { state.optInt("turn") }.first {
                 loginAnswers(target.routes)
@@ -369,7 +373,7 @@ class Main : ComponentActivity() {
         // It may be there with nobody signed in. Looks for as long as this shows.
         val greeter = state.optBoolean("greeter", state.optBoolean("mac"))
         var changed by remember(target.address, state.getString("why")) { mutableStateOf(false) }
-        var away by remember(target.address, state.getString("why")) { mutableStateOf(state.getString("why") == "signedOut") }
+        var away by remember(target.address, state.getString("why")) { mutableStateOf(state.optBoolean("offer") || state.getString("why") == "signedOut") }
         LaunchedEffect(target.address, state.getString("why")) {
             if (!greeter && !state.optBoolean("windows")) return@LaunchedEffect
             if (state.getString("why") in listOf("taken", "ended", "removed", "busy")) return@LaunchedEffect
@@ -381,11 +385,13 @@ class Main : ComponentActivity() {
                 delay(4000)
             }
         }
-        val (title, text) = if (away) {
+        val asking = state.getString("why") == "asking"
+        val (title, text) = if (asking) {
+            F("{name} is asking for permission", host) to (if (away) "" else F("Someone needs to respond at {name}.", host))
+        } else if (away) {
             if (greeter) F("No one is signed in to {name}", host) to T("Sign in from here to continue.")
             else F("{name} is locked", host) to T("No one is signed in. Sign in from here to continue.")
         } else when (state.getString("why")) {
-            "asking" -> F("{name} is asking for permission", host) to F("Someone needs to respond at {name}.", host)
             "taken" -> T("Another device took over") to F("Reconnect to use {name} here again.", host)
             "ended" -> F("{name} ended the session", host) to T("Reconnect to start a new session.")
             "removed" -> F("Removed from {name}", host) to T("Pair again to connect.")
@@ -396,8 +402,10 @@ class Main : ComponentActivity() {
         BackHandler { back() }
         Mark(0, 36f)
         Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-        Text(if (changed) loginChanged(host) else locked.says.ifEmpty { text }, Modifier.widthIn(max = 420.dp), color = haze, textAlign = TextAlign.Center)
+        val line = if (changed) loginChanged(host) else locked.says.ifEmpty { text }
+        if (line.isNotEmpty()) Text(line, Modifier.widthIn(max = 420.dp), color = haze, textAlign = TextAlign.Center)
         val again = when {
+            away && asking -> T("Answer here")
             away -> if (greeter) T("Sign in") else T("Unlock here")
             state.getString("why") == "removed" -> T("Pair again")
             state.getString("why") == "busy" -> T("Take over")

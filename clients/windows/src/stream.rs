@@ -43,7 +43,9 @@ impl App {
         &mut self,
         viewer: &mut Viewer,
         streamed: &mut bool,
-        host: &super::Computer,
+        last: &str,
+        prompt: &mut Option<super::locked::Locked>,
+        computer: &super::Computer,
         // The GPU movie plane; None (Linux `--cpu-video`) uses the BGRA texture path.
         #[cfg(not(target_vendor = "apple"))] gpu: Option<&super::gpu::Decoder>,
         #[cfg(windows)] requested: [u32; 3],
@@ -151,7 +153,7 @@ impl App {
         super::gpu::turns(&self.canvas, false); // as the session before may have left it
         #[cfg(windows)]
         let mut next_track = 0.;
-        self.frozen = None;
+        if last != laminar_live::ASKING { self.frozen = None; }
         #[cfg(windows)]
         let mut resize = None;
         #[cfg(windows)]
@@ -264,11 +266,16 @@ impl App {
         let mut switch = super::input::Switch::new();
         // A key the menu took: its text and key-up stay here.
         let mut eaten: Option<Key> = None;
+        let mut draw_prompt = 0.;
         'session: while !self.quit {
             let now = start.elapsed().as_secs_f64();
+            if let Some(page) = prompt.as_mut() && now >= draw_prompt {
+                draw_prompt = now + 0.016;
+                if self.v1_prompt(page, &mut painter)? == Some(super::LostPress::Back) || self.quit { return Ok(false) }
+            }
             let (x, y) = self.canvas.window().size();
             #[cfg(windows)]
-            if !fixed && !self.canvas.window().is_minimized() && !viewer.mirrored() {
+            if prompt.is_none() && !fixed && !self.canvas.window().is_minimized() && !viewer.mirrored() {
                 let current = super::placement::display(self.canvas.window(), None)?;
                 if current == requested {
                     resize = None;
@@ -317,7 +324,7 @@ impl App {
             // Controllers: View + Menu, and L5 or R5 on the Deck, open the menu
             // (the pad's two Ctrl taps). While it is open the host sees the
             // controller at rest.
-            if super::deck() || self.parent.front && input.focused {
+            if prompt.is_none() && (super::deck() || self.parent.front && input.focused) {
                 use super::input::{PAD_A, PAD_B, PAD_DOWN, PAD_LEFT, PAD_MENU, PAD_RIGHT, PAD_UP, PAD_VIEW};
                 let (new, held) = self.pads.pressed();
                 const BOTH: u32 = PAD_VIEW | PAD_MENU;
@@ -389,7 +396,7 @@ impl App {
             #[cfg(target_os = "linux")]
             self.news.find(self.canvas.window(), &self.pads);
             let mut fell = false;
-            loop {
+            while prompt.is_none() {
                 // What the controller chose comes first.
                 let mut event = if asked.is_some() { None } else { self.event() };
                 #[cfg(windows)]
@@ -820,7 +827,7 @@ impl App {
             }
             // A silent or stuck session: the redial's new session replaces
             // it (the host keeps its display), streamed by the next pass.
-            if let Some(r) = self.redial.as_mut()
+            if prompt.is_none() && let Some(r) = self.redial.as_mut()
                 && let Some(fresh) = r.poll_heard(viewer.redial_state())
             {
                 viewer.abandon(); // the new session replaces it: no Leave
@@ -829,7 +836,9 @@ impl App {
                 self.switch = Some(result);
                 return Ok(true);
             }
-            self.login_window(host, hud.stalled(now), now, &mut looked)?;
+            if *streamed || last != laminar_live::ASKING {
+                self.login_window(computer, hud.stalled(now), now, &mut looked)?;
+            }
             viewer.mic_switch(self.voice && self.parent.front);
             // An app there began or stopped listening: open or close at once.
             let listening = Self::listening(viewer, input.focused);
@@ -1042,7 +1051,7 @@ impl App {
                         Instant::now() - Duration::from_secs_f64(now - hud.quiet_since)
                     });
                 } else {
-                    self.v1_since = None;
+                    super::stream_started(last, *streamed, &mut self.v1_since);
                 }
             }
             #[cfg(not(target_vendor = "apple"))]
@@ -1279,6 +1288,11 @@ impl App {
                         }
                         unseen.push_back((count, s.generation, turns.came_at));
                     }
+                }
+                if prompt.take().is_some() {
+                    self.v1_reconnect();
+                    if deck { self.sdl.mouse().show_cursor(false); }
+                    super::report_connected(computer);
                 }
                 *streamed = true;
                 #[cfg(windows)]

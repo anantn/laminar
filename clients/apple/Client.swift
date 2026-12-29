@@ -490,6 +490,8 @@ final class Link: ObservableObject, @unchecked Sendable {
   private var freshEpoch = 0
   private var freshDials = 0
   private var freshAt = 0.0
+  // On the worker, a retry behind the prompt must not start a parallel dial.
+  private var promptDial = false
   private let freshQueue = DispatchQueue(label: "fresh dial", attributes: .concurrent)
   var selected: Computer? {
     didSet {
@@ -637,13 +639,11 @@ final class Link: ObservableObject, @unchecked Sendable {
     case .retrying: return title + "\n" + T("Someone needs to respond at \(hostName).")
     }
   }
+  /// The Mac login window, Linux greeter or Windows locked screens.
+  let lockedScreens = LockedLink()
   #if !os(tvOS)
   var macSession: Bool { remoteMac || selected?.mac == true }
   var windowsLocked: Bool { macLocked && !macSession && selected?.windows == true }
-  /// The Mac login window, Linux greeter or Windows locked screens.
-  let lockedScreens = LockedLink()
-  /// The host is gone, but the sign-in screen answers.
-  @Published var signedOut = false
   @Published var loginWarning = ""
   private func leaveLocked(unless computer: Computer?) {
     guard Thread.isMainThread else { return DispatchQueue.main.async { self.leaveLocked(unless: self.selected) } }
@@ -659,6 +659,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     let away = self.away
     let prompt = away ? retryAsking : hostAsks
     guard away ? (!active || lost) : (windowsLocked && selected.windows == true) else { return }
+    if away && prompt { return answerPrompt() }
     // A wake retry could dial again while the login window opens.
     if selected.greeterOnly && !active {
       waking = nil
@@ -702,14 +703,14 @@ final class Link: ObservableObject, @unchecked Sendable {
     #if UI_TEST
     if signedOut { return }  // The sheet already has its answer.
     #endif
-    if signedOut && lost { return }  // Seen while reconnecting.
+    if retryAsking || signedOut && lost { return }  // Seen while reconnecting.
     signedOut = false
     loginWarning = ""
     guard !active || lost, !takenOver, endedWhy == 0, !busyElsewhere, !mustPair, !forgotten,
       let computer = selected, computer.canSignIn else { return }
     var pause = 3.0
     while !Task.isCancelled {
-      let route = LockedAccess.route(computer, prompt: retryAsking && computer.windows == true)
+      let route = LockedAccess.route(computer)
       guard route != .off else { return }
       if route == .changed {
         if selected?.id == computer.id { loginWarning = computer.loginChanged }
@@ -962,6 +963,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   @MainActor func suspend() {
     guard !suspended else { return }
     suspended = true
+    promptRetry?.cancel()
     guard code == newCode && !active else {
       stop(drain: false, away: true)
       return
@@ -1063,6 +1065,8 @@ final class Link: ObservableObject, @unchecked Sendable {
   // HEVC decoder. Like takenOver, Lost says why and nothing retries.
   @Published var endedWhy: Int32 = 0
   @Published var retryAsking = false
+  /// The host is gone, but the sign-in screen answers.
+  @Published var signedOut = false
   // The host said it is restarting (an install): keep dialling for 30 s.
   private var restarting: Date?
   // A Mac may take a full minute to start the host after sign-in.
@@ -1084,7 +1088,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// Pair this computer again (Pair Again): the list opens its pairing.
   @Published var pairRequest: Computer?
   var lostAction: String {
-    if away { return selected?.greeterOnly == true ? T("Sign in") : T("Unlock here") }
+    if away { return retryAsking ? T("Answer here") : selected?.greeterOnly == true ? T("Sign in") : T("Unlock here") }
     return mustPair || forgotten ? T("Pair again") : busyElsewhere ? T("Take over") : T("Reconnect")
   }
   var forgottenText: String {
@@ -1116,6 +1120,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// Why a session is over, in the same words on every viewer (`lost` in
   /// clients/windows/src/hud.rs, Main.kt on Android): the title and the line under it.
   var lostTitle: String {
+    if retryAsking { return permissionNotice(.allowed) }
     if away && selected?.greeterOnly == true { return T("No one is signed in to \(hostName)") }
     if endedWhy == 6 {
       #if os(tvOS)
@@ -1130,6 +1135,7 @@ final class Link: ObservableObject, @unchecked Sendable {
       : T("Lost connection to \(hostName)")
   }
   var lostNote: String {
+    if retryAsking { return signedOut ? "" : T("Someone needs to respond at \(hostName).") }
     if endedWhy == 6 { return T("\(hostName) sends video that this device doesn’t support. Try another device.") }
     return takenOver ? T("Reconnect to use \(hostName) here again.") : endedWhy == 2 ? T("Reconnect to start a new session.")
       : endedWhy == 3 || forgotten ? T("Pair again to connect.") : busyElsewhere ? busyText : lostText
@@ -1218,6 +1224,83 @@ final class Link: ObservableObject, @unchecked Sendable {
       : stats.health < 2 ? .adapting : .streaming
   }
   var hostName: String { selected?.title ?? address }
+  @MainActor func handshake(_ token: Int, pairing: Bool) {
+    // Even a first refusal belongs on the stream page. On later dials keep
+    // its surface (and the last picture) until the new session has one.
+    guard !retryAsking else { return }
+    revision = token
+    reconnecting = nil
+    lost = false
+    finishingPair = !active && pairing
+    active = true
+  }
+  @MainActor func pictureReady(_ token: Int) {
+    guard retryAsking else { return }
+    revision = token
+    endPrompt()
+  }
+  @MainActor private func endPrompt() {
+    guard retryAsking else { return }
+    promptRetry?.cancel()
+    promptRetry = nil
+    retryAsking = false
+    signedOut = false
+    lost = false
+    reconnecting = nil
+    lockedScreens.stop()
+    #if !os(tvOS)
+    loginWarning = ""
+    #endif
+  }
+  @MainActor func refusedForPrompt(at now: Date) -> TimeInterval {
+    if !retryAsking {
+      reconnecting = now
+      retryAsking = true
+    }
+    return TimeInterval(REDIAL_ASKING_MS) / 1000
+  }
+  @MainActor func answerPrompt() {
+    guard retryAsking, signedOut, let selected else { return }
+    surface?.cancelInput()
+    // Whether answered here, at the PC, or just closed, the same wait resumes.
+    lockedScreens.done = nil
+    lockedScreens.show(selected, at: answered, prompt: true)
+  }
+  private var seeking = false
+  private var promptRetry: Task<Void, Never>?
+  @MainActor func waitForPrompt() {
+    let now = Date(), turn = connects
+    let next = ContinuousClock.now + .seconds(refusedForPrompt(at: now))
+    let since = reconnecting
+    func waiting() -> Bool {
+      desired && !suspended && retryAsking && reconnecting == since
+    }
+    // An answer can arrive during the next dial, especially over several routes.
+    if !seeking, !signedOut, let computer = selected, computer.windows == true, LockedAccess.route(computer, prompt: true) == .paired {
+      seeking = true
+      Task {
+        defer { seeking = false }
+        guard waiting(), await LockedAccess.answers(hosts: computer.bares(answered)), waiting(),
+          selected?.id == computer.id, selected?.pinID == computer.pinID,
+          LockedAccess.route(computer, prompt: true) == .paired else { return }
+        (signedOut, lost) = (true, true)
+      }
+    }
+    promptRetry?.cancel()
+    promptRetry = Task {
+      try? await Task.sleep(until: next, clock: .continuous)
+      guard !Task.isCancelled, waiting() else { return }
+      if !lost, let since, Date().timeIntervalSince(since) >= TimeInterval(REDIAL_FOR_MS) / 1000 { lost = true }
+      // Only the page itself pauses the dial. Keep the offer underneath it.
+      for await open in lockedScreens.$open.values where !open {
+        guard !Task.isCancelled, waiting(), connects == turn else { return }
+        if lockedScreens.open { continue }
+        promptRetry = nil
+        connect()
+        return
+      }
+    }
+  }
   @MainActor func retry() {
     guard desired, !suspended else { return }
     if reconnecting == nil { reconnecting = Date() }
@@ -1250,7 +1333,6 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// The try to reconnect during which its login window answered: nobody is signed in
   /// there any more, so dialing on for a minute is no use.
   private var loginSeen: Date?
-  private var seeking = false
   /// Beside the dial, which mustn't wait for it. Only at sign-in: a PC's door answers all the time,
   /// so it says nothing about a connection that broke off for a moment.
   @MainActor private func seekLogin() {
@@ -1284,8 +1366,8 @@ final class Link: ObservableObject, @unchecked Sendable {
     selected = computer
     waking = nil
     afterMacSignIn = false
-    #if !os(tvOS)
     signedOut = false
+    #if !os(tvOS)
     loginWarning = ""
     #endif
     others = computers.saved.filter { $0.id != computer.id && $0.paired && $0.rendezvous.isEmpty }
@@ -1373,6 +1455,9 @@ final class Link: ObservableObject, @unchecked Sendable {
   /// Counts the connects. They run one after another, so an earlier one can still be waiting for its answer.
   private(set) var connects = 0
   func connect() {
+    #if UI_TEST
+    if selected?.id == "locked-test-prompt" { connects += 1; return }
+    #endif
     #if FULL_SCREEN_TEST
     connects += 1
     return // The window without a computer: FullScreenTests.swift.
@@ -1394,7 +1479,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     pairWasAway = false
     Self.asking = self
     #endif
-    if waking == nil { status = T("Connecting…") }
+    if waking == nil && !retryAsking { status = T("Connecting…") }
     let (waking, others, afterMacSignIn) = (waking, others, afterMacSignIn)
     let computer = selected
     let choice = sessionChoice
@@ -1418,7 +1503,9 @@ final class Link: ObservableObject, @unchecked Sendable {
     #if os(macOS)
     let rows = FrameRows.folder(host, beside.map { "beside-" + $0 } ?? "main-" + choice.shown.monitor)
     #endif
+    let afterPrompt = retryAsking
     worker.async { [self] in
+      self.promptDial = afterPrompt
       let adopted = self.ready
       self.ready = nil
       if let adopted { self.session = adopted }
@@ -1426,6 +1513,10 @@ final class Link: ObservableObject, @unchecked Sendable {
         live_pairing(made.handle, { event, text, _ in
           let text = String(cString: text!)
           if event == 5 || event == 0 {
+            #if FIXTURE
+            // For --code new, which has no pairing sheet.
+            if event == 5 { FileHandle.standardError.write(Data("code,\(text)\n".utf8)) }
+            #endif
             DispatchQueue.main.async { Link.asking?.shownCode = event == 5 ? text : nil }
           }
           return 1
@@ -1575,7 +1666,11 @@ final class Link: ObservableObject, @unchecked Sendable {
             return
           }
           #endif
-          self.retryAsking = false
+          if self.retryAsking {
+            guard !self.suspended else { return }
+            self.endPrompt()
+            self.reconnecting = Date()
+          }
           // The first window's session is over, or the monitor is gone.
           if refused { self.reconnecting = nil }
           // A busy answer always ends in Take over, never in core's text.
@@ -1699,8 +1794,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         self.restarting = nil
         self.afterMacSignIn = false
         #if !os(tvOS)
-        self.signedOut = false
-        self.loginWarning = ""
+        if !self.retryAsking { self.signedOut = false; self.loginWarning = "" }
         if mac { self.lockedScreens.stop() }
         #endif
         #if os(iOS) || os(tvOS)
@@ -1740,6 +1834,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         #if !os(tvOS)
         if screenFailed {
           DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            guard !self.retryAsking else { return }
             self.dictation.notice.send(mac ? T("Couldn’t set up a display for this device. Showing the Mac’s screen.") : T("Couldn’t set up a display for this device. Showing \(self.hostName)’s screen."))
           }
         }
@@ -1759,7 +1854,6 @@ final class Link: ObservableObject, @unchecked Sendable {
         self.macLocked = false
         self.hostAsks = false
         self.reportAdmin(false, at: 0)
-        self.retryAsking = false
         self.consumeModifiers(clearAll: true)
         self.remoteWindows = windows
         self.remoteMac = mac
@@ -1774,11 +1868,7 @@ final class Link: ObservableObject, @unchecked Sendable {
         #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
         self.shown = flight
         #endif
-        self.revision = token
-        self.reconnecting = nil
-        self.lost = false
-        self.finishingPair = !self.active && !secret.isEmpty && computer != nil
-        self.active = true
+        self.handshake(token, pairing: !secret.isEmpty && computer != nil)
         #if FIXTURE && targetEnvironment(simulator)
           if CommandLine.arguments.contains("--takeover-test") {
             FileHandle.standardError.write(Data("takeover-test streaming\n".utf8))
@@ -1965,7 +2055,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     }
     // A host that may have restarted: a fresh-only dial beside this session,
     // one at a time, each holding up the next for FRESH_DIAL_FOR_MS at most.
-    if rc >= 0 && ready == nil && live_fresh_due(session.handle) == 1 {
+    if rc >= 0 && !promptDial && ready == nil && live_fresh_due(session.handle) == 1 {
       let now = CACurrentMediaTime()
       if now >= freshAt + TimeInterval(REDIAL_MS) / 1000
         && (freshDials == 0 || (freshDials == 1 && now >= freshAt + TimeInterval(FRESH_DIAL_FOR_MS) / 1000)) {
@@ -2046,11 +2136,15 @@ final class Link: ObservableObject, @unchecked Sendable {
         #endif
       }
       if changed {
+        promptDial = false
         let posted = DispatchTime.now().uptimeNanoseconds
         DispatchQueue.main.async { [weak self] in
           guard let self else { return }
           let late = DispatchTime.now().uptimeNanoseconds &- posted
           self.lock.withLock { self.mainLate = max(self.mainLate, late) }
+          if self.retryAsking && self.lock.withLock({ self.pumping && self.run == token }) {
+            self.pictureReady(token)
+          }
           self.surface?.drawReadyFrame()
         }
       }
@@ -2083,7 +2177,8 @@ final class Link: ObservableObject, @unchecked Sendable {
       DispatchQueue.main.async {
         self.stop(drain: false, switching: switching)
         self.leftCleanly = false
-        self.retryAsking = why == 5
+        if self.retryAsking && self.suspended { return }
+        if why != 5 { self.endPrompt() }
         if taken || why == 2 || why == 3 || why == 6 {
           self.worker.async { self.endFresh() }
           if why == 6 { self.desired = false }
@@ -2102,7 +2197,7 @@ final class Link: ObservableObject, @unchecked Sendable {
           self.status = T("Disconnected")
           return
         }
-        self.retry()
+        if why == 5 { self.waitForPrompt() } else { self.retry() }
       }
       return
     }
@@ -2161,6 +2256,10 @@ final class Link: ObservableObject, @unchecked Sendable {
     endPairTask()
     if pairWasAway { return }
     if endedWhy == 6 { return }
+    if retryAsking {
+      waitForPrompt()
+      return
+    }
     if !wasShowing && !lost && !busyElsewhere { person = true }
     connect()
   }
@@ -2170,6 +2269,14 @@ final class Link: ObservableObject, @unchecked Sendable {
     connect()
   }
   @MainActor func reconnectNow() {
+    if retryAsking {
+      guard promptRetry != nil, !lockedScreens.open, desired, !suspended else { return }
+      promptRetry?.cancel()
+      promptRetry = nil
+      connect()
+      return
+    }
+    signedOut = false
     lost = false
     takenOver = false
     endedWhy = 0
@@ -2215,14 +2322,16 @@ final class Link: ObservableObject, @unchecked Sendable {
     status = ""
     shownCode = nil
     reconnecting = nil
+    promptRetry?.cancel()
+    promptRetry = nil
     retryAsking = false
     lost = false
     takenOver = false
     endedWhy = 0
     restarting = nil
     afterMacSignIn = false
-    #if !os(tvOS)
     signedOut = false
+    #if !os(tvOS)
     loginWarning = ""
     #endif
     busyElsewhere = false
@@ -3358,6 +3467,12 @@ struct ViewerContent: View {
           #endif
           link.resize(geo.size, density)
           #if FIXTURE && targetEnvironment(simulator)
+            // As if chosen from the list: a paired Windows computer with this name.
+            if let name = argument("--named") {
+              var pc = Computer(id: link.address, address: link.address, name: name)
+              pc.windows = true
+              link.selected = pc
+            }
             // network_test.sh: the device moves to another network.
             if let t = argument("--moved-after").flatMap(Double.init) {
               DispatchQueue.main.asyncAfter(deadline: .now() + t) { link.lock.withLock { link.networkMoved = true } }

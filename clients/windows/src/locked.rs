@@ -531,7 +531,15 @@ impl<'a> Locked<'a> {
     /// `session`: what the open session says of the PC, 0 its desktop, 1 locked,
     /// 2 it asks for permission. None without a session.
     pub fn poll(&mut self, session: Option<u32>) -> bool {
-        let is = session.unwrap_or(0);
+        self.poll_screen(session, false)
+    }
+    /// The prompt key is needed, but no stream is reporting a prompt. If
+    /// it was gone before we got here, the usual six-second wait applies.
+    pub fn poll_prompt(&mut self) -> bool {
+        self.poll_screen(None, true)
+    }
+    fn poll_screen(&mut self, session: Option<u32>, prompt: bool) -> bool {
+        let is = session.unwrap_or(if prompt { 2 } else { 0 });
         let mut fresh = self.open && self.picture.is_none() && self.moved.elapsed() > Duration::from_millis(33);
         if fresh {
             self.moved = Instant::now();

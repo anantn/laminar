@@ -1532,7 +1532,10 @@ pub fn lost(
     let in_use = busy(cause) && !taken;
     let mac = offer == Some(super::locked::Offer::SignIn);
     let unlock = offer == Some(super::locked::Offer::Unlock);
-    let title = if mac {
+    let asking = cause == laminar_live::ASKING;
+    let title = if asking {
+        tr!("{name} is asking for permission", name = host)
+    } else if mac {
         tr!("No one is signed in to {name}", name = super::shell::short_name(host))
     } else if unlock {
         tr!("{name} is locked", name = super::shell::short_name(host))
@@ -1544,8 +1547,6 @@ pub fn lost(
         tr!("Removed from {host}", host = host)
     } else if in_use {
         tr!("{host} is in use", host = host)
-    } else if cause == laminar_live::ASKING {
-        tr!("{name} is asking for permission", name = host)
     } else if streamed {
         tr!("Lost connection to {host}", host = host)
     } else {
@@ -1554,6 +1555,8 @@ pub fn lost(
     // The same words as the Mac and iPhone viewers' Lost sheet.
     let (cause, more): (String, &str) = if offer == Some(super::locked::Offer::Changed) {
         (super::locked::changed(host), "")
+    } else if asking {
+        (if unlock { String::new() } else { tr!("Someone needs to respond at {name}.", name = host) }, "")
     } else if mac {
         (tr!("Sign in from here to continue.").to_owned(), "")
     } else if unlock {
@@ -1566,8 +1569,6 @@ pub fn lost(
         (tr!("Pair again to connect.").into(), "")
     } else if in_use {
         (tr!("Another device is using this computer. Take over to control it here.").into(), "")
-    } else if cause == laminar_live::ASKING {
-        (tr!("Someone needs to respond at {name}.", name = host), "")
     } else if streamed {
         (
             laminar_live::viewer::lost_text(host),
@@ -1580,7 +1581,7 @@ pub fn lost(
         (laminar_live::texts::said(cause).chars().take(200).collect(), tr!("Retrying in the background…"))
     };
     // The card grows with its words, so the buttons always sit below them.
-    let lines = wrap(p, &cause, Font::Ui(13), 460. - 48., 5)?;
+    let lines = if cause.is_empty() { vec![] } else { wrap(p, &cause, Font::Ui(13), 460. - 48., 5)? };
     let words = lines.len() as f32 * 19. + if more.is_empty() { 0. } else { 22. };
     // A computer can have a long name.
     let mut titles = wrap(p, &title, Font::Semi(20), 460. - 48., 3)?;
@@ -1588,7 +1589,9 @@ pub fn lost(
         *t = super::shell::fit(p, t, Font::Semi(20), 460. - 48.)?;
     }
     let head = 76. + titles.len() as f32 * 26.;
-    let tall = (300f32).max(head + words + 28. + 84. + 28.);
+    // Without words the buttons follow the title.
+    let least = if cause.is_empty() && more.is_empty() { 0. } else { 300. };
+    let tall = (head + words + 28. + 84. + 28.).max(least);
     let sheet = FRect::new((w - 460.) / 2., (h - tall) / 2., 460., tall);
     p.card(c, sheet, 20., OVERLAY_STRONG, alpha(MIST, 0.16))?;
     p.mark(c, sheet.x + 24., sheet.y + 26., 24., State::Lost)?;
@@ -1605,7 +1608,9 @@ pub fn lost(
     }
     let buttons = sheet.y + sheet.h - 28. - 84.;
     let again = FRect::new(sheet.x + 24., buttons, sheet.w - 48., 36.);
-    let label = if mac {
+    let label = if asking && unlock {
+        tr!("Answer here")
+    } else if mac {
         tr!("Sign in")
     } else if unlock {
         tr!("Unlock here")

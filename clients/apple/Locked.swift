@@ -1018,13 +1018,17 @@ struct LockedOverlay: View {
 }
 #elseif os(iOS)
 extension View {
-  func lockedScreens(_ link: Link) -> some View { modifier(LockedCover(link: link, locked: link.lockedScreens)) }
+  func lockedScreens(_ link: Link, fromLost: Bool = false) -> some View {
+    modifier(LockedCover(link: link, locked: link.lockedScreens, fromLost: fromLost))
+  }
 }
 private struct LockedCover: ViewModifier {
   let link: Link
   @ObservedObject var locked: LockedLink
+  // A prompt opens directly from the sheet, without dismissing it first.
+  let fromLost: Bool
   func body(content: Content) -> some View {
-    content.fullScreenCover(isPresented: Binding(get: { locked.open }, set: { if !$0 { locked.stop() } })) {
+    content.fullScreenCover(isPresented: Binding(get: { locked.open && link.retryAsking == fromLost }, set: { if !$0 { locked.stop() } })) {
       LockedPage(locked: locked, name: locked.name)
     }
   }

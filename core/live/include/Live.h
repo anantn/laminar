@@ -46,6 +46,11 @@
 #define REDIAL_MS 1000
 
 /**
+ * After a permission prompt refused a session, wait this long from the refusal.
+ */
+#define REDIAL_ASKING_MS 2000
+
+/**
  * After an outage of HOST_SILENT_MS or more, the viewer keeps dialing and
  * the host takes its dial for this long, even with packets flowing again.
  */

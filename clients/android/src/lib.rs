@@ -39,6 +39,7 @@ mod coverage;
 mod flowmark;
 #[path = "../../windows/src/past.rs"]
 mod past;
+mod retry;
 
 unsafe extern "C" {
     fn plane_new() -> *mut c_void;
@@ -240,6 +241,10 @@ struct State {
     streamed: bool,
     /// See `reason`.
     why: &'static str,
+    /// The offer stays under the open page, including during a dial.
+    offer: bool,
+    #[serde(skip)]
+    answering: bool,
     /// Which try to reconnect may look for the login window, and which dial of it.
     seek: usize,
     turn: u32,
@@ -302,7 +307,6 @@ fn tell(state: &Mutex<State>, notice: impl Into<String>) {
 fn say(state: &Mutex<State>, phase: &'static str, text: impl Into<String>) {
     let mut s = state.lock().unwrap();
     s.seek = 0;
-    s.streamed |= phase == "streaming";
     (s.phase, s.text, s.why) = (phase, text.into(), "");
 }
 enum Event {
@@ -562,7 +566,15 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 (person, streamed, failed, waking) = (false, true, 0, false);
                 after_sign_in = false;
                 told.clear();
-                say(state, "streaming", computer.title());
+                {
+                    let mut s = state.lock().unwrap();
+                    (s.phase, s.why) = retry::connected(s.phase, s.why, false);
+                    if s.why.is_empty() {
+                        s.seek = 0;
+                        s.streamed = true;
+                        s.text = computer.title().into();
+                    }
+                }
                 // Silent for 15 s, it dials again beside this session, by every
                 // route in turn, as every viewer does.
                 let (saved, next) = (std::sync::Arc::new(std::sync::Mutex::new(computer.saved.clone())), AtomicUsize::new(route));
@@ -596,6 +608,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                     &mut redial,
                     choices,
                     greeter,
+                    &current,
                     &mut keep,
                 );
                 computer.quiet = held.quiet;
@@ -608,7 +621,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                     computer.microphone = held.microphone;
                     store(&r.dir, &[&[computer.clone()], &computers[..]].concat())?;
                 }
-                (since, tries, restarting) = (uptime(), 0, f64::MIN);
+                restarting = f64::MIN;
                 match end {
                     Ok(End::Done) => return Ok(()),
                     Ok(End::Turned) => continue,
@@ -626,6 +639,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                         fresh = Some(*session);
                         continue;
                     }
+                    Ok(End::Left) if state.lock().unwrap().why == "asking" => Some(anyhow!(laminar_live::ASKING)),
                     Ok(End::Left) => None,
                     Ok(End::SignedOut(saved)) => {
                         signed_out = saved == computer.saved;
@@ -633,8 +647,10 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                     }
                     // The host may have ended it for the dial on its way.
                     Err(e) => {
-                        let dial =
-                            redial.take().filter(|_| reason(&format!("{e:#}"), true) == "dropped");
+                        let cause = format!("{e:#}");
+                        let dial = redial.take().filter(|_| {
+                            cause != laminar_live::ASKING && reason(&cause, true) == "dropped"
+                        });
                         fresh = dial.and_then(|dial| dial.recv().ok()?.ok());
                         if fresh.is_some() {
                             continue;
@@ -665,6 +681,13 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
             restarting = now;
         }
         let quick = now - restarting < 30.;
+        let asking = cause == laminar_live::ASKING;
+        // A handshake followed by the same refusal is still the original
+        // wait. A different result (even before a handshake) starts its own.
+        let previous = state.lock().unwrap().why;
+        if failed == 0 || previous == "asking" {
+            (since, tries) = retry::ended(previous, asking, since, tries, now);
+        }
         let why = reason(&cause, streamed);
         let after_greeter = after_sign_in && computer.greeter_only();
         if !after_greeter && person && !streamed && !waking && laminar_live::wake::silent(&cause) {
@@ -686,10 +709,14 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
             "unreachable" => 5.,
             _ => 0.,
         };
-        let mut lost = signed_out || now - since >= patience && !more;
+        let mut lost = if asking {
+            retry::prompt_sheet(state.lock().unwrap().offer, now - since)
+        } else {
+            signed_out || now - since >= patience && !more
+        };
         // Only at sign-in: a PC's door answers all the time, so it says nothing about a
         // connection that broke off for a moment.
-        let seek = why == "dropped" && cause != laminar_live::ASKING && !after_sign_in && computer.greeter_only();
+        let seek = why == "dropped" && !asking && !after_sign_in && computer.greeter_only();
         let phase = match () {
             () if lost => "lost",
             () if streamed => "reconnecting",
@@ -698,14 +725,22 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         };
         {
             let mut s = state.lock().unwrap();
-            // Asking retries just like a dropped connection. Only the words differ.
+            if !asking {
+                (s.offer, s.answering) = (false, false);
+            }
             let shown = match () {
                 () if signed_out => "signedOut",
-                () if cause == laminar_live::ASKING => "asking",
+                () if asking => "asking",
                 () => why,
             };
             (s.phase, s.why, s.streamed) = (phase, shown, streamed);
-            if lost || !seek {
+            if asking && !lost {
+                // Look during the pause, before the next dial.
+                if s.seek == 0 {
+                    s.seek = next_seek();
+                }
+                s.turn = tries;
+            } else if lost || !seek {
                 s.seek = 0;
             }
             // The first dial may never reach the stream that fills these in.
@@ -714,20 +749,17 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
             let title = computer.title();
             s.text = if title.is_empty() { &r.address } else { title }.into();
         }
-        // While the app is away nothing is tried. Lost waits for the person.
-        let next = now
-            + if more {
-                0.
-            } else if quick || waking {
-                0.25
-            } else if after_greeter || why == "dropped" {
-                f64::from(laminar_live::REDIAL_MS) / 1000.
-            } else {
-                0.25 * f64::from(1 << tries.min(5))
-            };
+        // Only the open prompt page pauses these retries, not its offer.
+        let mut next = now + retry::delay(asking, more, quick || waking, after_greeter || why == "dropped", tries);
         tries += 1;
         loop {
-            let ready = !lost && (held.plane.1.get() || !streamed) && uptime() >= next;
+            if asking && !lost && retry::prompt_sheet(false, uptime() - since) {
+                lost = true;
+                let mut s = state.lock().unwrap();
+                (s.seek, s.phase) = (0, "lost");
+            }
+            let visible = held.plane.1.get() || !streamed;
+            let ready = uptime() >= next && retry::ready(visible, lost, asking, state.lock().unwrap().answering);
             if ready && !seek {
                 break;
             }
@@ -753,10 +785,12 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 Some(Event::Login(seek, saved)) if seek != 0 && saved == computer.saved => {
                     let mut s = state.lock().unwrap();
                     if s.seek == seek {
-                        (s.seek, s.phase, s.why) = (0, "lost", "signedOut");
+                        (s.seek, s.phase, s.offer) = (0, "lost", asking);
+                        if !asking { s.why = "signedOut"; }
                         lost = true;
                     }
                 }
+                Some(Event::Again(_)) if asking => next = uptime(),
                 Some(Event::Again(signed_in)) => {
                     after_sign_in = signed_in;
                     (person, since, tries, failed, waking) = (true, uptime(), 0, 0, false);
@@ -766,7 +800,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                     break;
                 }
                 Some(Event::Set(0, on)) => held.touch.direct = on != 0,
-                None if !was && held.plane.1.get() => since = uptime(),
+                None if !asking && !was && held.plane.1.get() => since = uptime(),
                 _ => {}
             }
         }
@@ -795,6 +829,7 @@ fn stream(
     redial: &mut Redial<Fresh>,
     (limit, (screens, screen)): (u32, (Vec<monitors::Choice>, u32)),
     greeter: bool,
+    current: &Mutex<Vec<u8>>,
     keep: &mut dyn FnMut(bool, Option<Vec<u8>>) -> Result<()>,
 ) -> Result<End> {
     let Touch { direct, mac_keys, .. } = held.touch;
@@ -831,6 +866,7 @@ fn stream(
     // How far the picture is raised from the middle, in dp.
     let mut lift = 0.;
     let mut polled = 0.;
+    let mut asking = state.lock().unwrap().why == "asking";
     loop {
         unsafe { libc::eventfd_read(*BELL, &mut 0) };
         for e in events.try_iter() {
@@ -844,8 +880,12 @@ fn stream(
                     tick = touch.next(time);
                 }
                 Event::Login(seek, saved) => {
-                    if seek != 0 && state.lock().unwrap().seek == seek {
-                        return Ok(End::SignedOut(saved));
+                    let mut s = state.lock().unwrap();
+                    if seek != 0 && s.seek == seek {
+                        if !asking { return Ok(End::SignedOut(saved)); }
+                        if saved == *current.lock().unwrap() {
+                            (s.seek, s.phase, s.offer) = (0, "lost", true);
+                        }
                     }
                 }
                 Event::Key(key, special) => touch.key(viewer.live(), key, special)?,
@@ -924,7 +964,7 @@ fn stream(
         }
         let new = if plane.1.get() { held.desktop(size(plane)) } else { *display };
         turned = if new == *display { f64::MAX } else { turned.min(now + 0.32) };
-        if now >= turned {
+        if !asking && now >= turned {
             *display = new;
             viewer.resizing();
             return Ok(End::Turned);
@@ -992,11 +1032,11 @@ fn stream(
             // once the host would take it, at 3 s.
             let stranded = moved && viewer.silent_ms() >= 3_000;
             let heard = viewer::Heard { recovering: viewer.recovering() || stranded, ..viewer.redial_state() };
-            if let Some(fresh) = redial.poll_heard(heard) {
+            if !asking && let Some(fresh) = redial.poll_heard(heard) {
                 viewer.abandon(); // the new session replaces it: no Leave
                 return Ok(End::Fresh(Box::new(fresh)));
             }
-            {
+            if !asking {
                 let mut s = state.lock().unwrap();
                 s.phase = if silent > 2.5 { "reconnecting" } else { "streaming" };
                 // When someone signs out, the greeter answers long
@@ -1121,6 +1161,12 @@ fn stream(
                 pointer,
             )
         };
+        if shown && asking {
+            let mut state = state.lock().unwrap();
+            (state.phase, state.why) = retry::connected(state.phase, state.why, true);
+            (state.seek, state.offer, state.answering) = (0, false, false);
+            asking = false;
+        }
         if shown && updated {
             viewer.shown(s.generation, Viewer::now(), 0);
         }
@@ -1374,6 +1420,14 @@ extern "C" fn android_covered(top: f32, height: f32) {
 /// 4 a modifier tapped twice, 5 lets go of every hardware key and button.
 #[unsafe(no_mangle)]
 extern "C" fn android_set(what: i32, value: i32) {
+    // A press during Viewer::dial must take effect before the next wait.
+    if what == 13 {
+        if let Some((_, state)) = &*SESSION.lock().unwrap() {
+            let mut s = state.lock().unwrap();
+            s.answering = value != 0 && s.why == "asking";
+        }
+        return;
+    }
     send(Event::Set(what, value));
 }
 fn text(value: impl Serialize) -> *mut c_char {

@@ -2094,11 +2094,19 @@ mod pairing_tests {
     }
     fn a_host_says_why_it_ended_the_session_body() -> Result<()> {
         for (code, text) in [(2, pair::DISCONNECTED), (3, pair::REMOVED), (4, pair::RESTARTING), (5, pair::ASKING)] {
+          // Also at once, before the viewer's channels are open.
+          for at_once in [false, true] {
             let (listener, addr, mut hs, mut vs) = pair_viewers(1)?;
             thread::scope(|scope| -> Result<()> {
                 let host = scope.spawn(|| {
                     let mut host = Live::new(true);
                     host.listener.set(listener);
+                    if at_once {
+                        host.connect(&addr, "", "", "", &mut hs)?;
+                        crate::ffi::live_end(&mut host, code);
+                        live_close(&mut host);
+                        return Ok(("refused".into(), Duration::ZERO));
+                    }
                     host_session_with(
                         &mut host,
                         &addr,
@@ -2129,6 +2137,7 @@ mod pairing_tests {
                 host.join().unwrap()?;
                 Ok(())
             })?;
+          }
         }
         Ok(())
     }
@@ -2643,6 +2652,7 @@ mod pairing_tests {
                 ensure!(began.elapsed() < Duration::from_secs(5), "it goes on alone");
                 thread::sleep(Duration::from_millis(1));
             };
+            live_close(&mut w); // as the apps do
             drop(ends);
             stream.join().unwrap()?;
             assert_eq!(end, pair::DISCONNECTED);

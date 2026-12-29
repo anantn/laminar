@@ -6,7 +6,9 @@ const post = (m, move = []) => postMessage(m, move);
 const end = (e) => post({
   do: 'end', why: e.message, final: e.final, away: e.away,
   // web_step returns the translated text of laminar_live::ASKING.
-  asking: e.message === T`The computer may be asking for permission. Someone there needs to respond.`,
+  asking: e.message === T`The computer may be asking for permission. Someone there needs to respond.` && {
+    delay: wasm.web_redial_asking_ms(), patience: wasm.web_redial_for_ms(),
+  },
 });
 
 let wasm, w;

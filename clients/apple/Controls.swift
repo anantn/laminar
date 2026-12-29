@@ -304,6 +304,9 @@ extension PanelItem {
 }
 
 struct ViewerControls: View {
+  #if os(macOS)
+  @State private var lockedOpen = false
+  #endif
   @ObservedObject var link: Link
   @ObservedObject var menu: QuickMenu
   @Binding var keyboard: Bool
@@ -908,10 +911,11 @@ struct ViewerControls: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
           let n = Int(Date().timeIntervalSince(link.reconnecting ?? Date()))
           HStack(spacing: 10) {
-            FlowMark(state: .reconnecting, height: 16)
             if link.retryAsking {
+              FlowFrame(state: .reconnecting, height: 16, time: nil)
               Text(link.permissionNotice(.retrying))
             } else {
+              FlowMark(state: .reconnecting, height: 16)
               Text(T("Reconnecting to \(link.hostName)…"))
               if n >= 3 { Text(T("\(n) s")).monospacedDigit().foregroundStyle(.secondary) }
             }
@@ -1130,14 +1134,15 @@ struct ViewerControls: View {
         #endif
       }
       #if os(macOS)
-      .alert(link.lostTitle, isPresented: Binding(get: { link.lost }, set: { _ in })) {
+      .onReceive(link.lockedScreens.$open) { lockedOpen = $0 }
+      .alert(link.lostTitle, isPresented: Binding(get: { link.lost && !lockedOpen }, set: { _ in })) {
         Button(link.lostAction) { link.lostChosen() }.keyboardShortcut(.defaultAction)
         Button(T("Back to computers"), role: .cancel) { link.disconnect() }
-      } message: { Text(link.lostNote) }
+      } message: { if !link.lostNote.isEmpty { Text(link.lostNote) } }
       #else
       .sheet(isPresented: $stats) { StatsSheet(link: link).presentationDetents([.medium]) }
       .sheet(isPresented: Binding(get: { link.lost }, set: { _ in })) {
-        LostSheet(link: link).presentationDetents([.medium]).interactiveDismissDisabled()
+        LostSheet(link: link).lockedScreens(link, fromLost: true).presentationDetents([.medium]).interactiveDismissDisabled()
       }
       #endif
       #if FIXTURE && targetEnvironment(simulator)
@@ -1235,8 +1240,10 @@ struct LostSheet: View {
     VStack(spacing: 10) {
       FlowMark(state: .lost, height: 36).padding(.bottom, 6)
       Text(link.lostTitle).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
-      Text(link.lostNote)
-        .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+      if !link.lostNote.isEmpty {
+        Text(link.lostNote)
+          .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+      }
       #if os(macOS)
       HStack {
         Button(T("Back to computers")) { link.disconnect() }.keyboardShortcut(.cancelAction)

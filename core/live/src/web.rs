@@ -309,6 +309,15 @@ extern "C" fn web_credentials(w: &mut Web) -> i32 {
     })
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn web_redial_asking_ms() -> u32 {
+    REDIAL_ASKING_MS
+}
+#[unsafe(no_mangle)]
+extern "C" fn web_redial_for_ms() -> u32 {
+    REDIAL_FOR_MS
+}
+
 /// Whether the last error was someone's choice, so the page must not dial
 /// again by itself.
 #[unsafe(no_mangle)]

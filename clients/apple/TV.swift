@@ -410,11 +410,15 @@ private struct TVTextEntry: UIViewRepresentable {
 struct SessionView: View {
   @ObservedObject var link: Link
   @StateObject private var menu = QuickMenu(scale: 2.6)
-  @StateObject private var prompt = LockedLink()
+  @ObservedObject private var prompt: LockedLink
+  init(link: Link) {
+    self.link = link
+    prompt = link.lockedScreens
+  }
   @State private var canAnswer = false
   private func refreshPrompt() {
     canAnswer = link.hostAsks && link.selected?.windows == true && LockedAccess.available(link.selected, prompt: true)
-    if !canAnswer { prompt.stop() }
+    if !canAnswer && !answerHere { prompt.stop() }
   }
   @Environment(\.scenePhase) private var phase
   /// More, which the ring's Laminar opens.
@@ -435,6 +439,7 @@ struct SessionView: View {
     return "\(rtt) · \(link.streamHeight)p\(fps) · " + T("\(decimals(link.stats.kbps / 1000, 1)) Mb/s")
   }
   private var open: Bool { menu.shown || more || typing || prompt.open }
+  private var answerHere: Bool { link.retryAsking && link.signedOut && link.lost }
   private var connected: Bool { link.active && !link.lost && !link.suspended && link.reconnecting == nil }
   private enum Hold { case none, ring, page }
   private var hold: Hold {
@@ -617,21 +622,24 @@ struct SessionView: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
           let n = Int(Date().timeIntervalSince(link.reconnecting ?? Date()))
           HStack(spacing: 18) {
-            FlowMark(state: .reconnecting, height: 28)
+            if link.retryAsking { FlowFrame(state: .reconnecting, height: 28, time: nil) }
+            else { FlowMark(state: .reconnecting, height: 28) }
             Text(link.retryAsking ? link.permissionNotice(.retrying) : T("Reconnecting to \(link.hostName)… \(n) s")).font(.system(size: 29))
           }.padding(.horizontal, 34).padding(.vertical, 20)
             .background(Color.overlayStrong, in: Capsule()).foregroundStyle(Color.mist)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-      if link.lost {
+      if link.lost && !prompt.open {
         VStack(spacing: 24) {
           FlowMark(state: .lost, height: 64)
           Text(link.lostTitle)
             .font(.system(size: 48, weight: .bold))
-          Text(link.lostNote)
+          Text(answerHere ? prompt.says : link.lostNote)
             .font(.system(size: 29)).foregroundStyle(Color.haze).multilineTextAlignment(.center).frame(maxWidth: 900)
           HStack(spacing: 40) {
-            Button(link.lostAction) { link.lostChosen() }.focused($focus, equals: "reconnect")
+            Button(answerHere ? T("Answer here") : link.lostAction) {
+              if answerHere { link.answerPrompt() } else { link.lostChosen() }
+            }.focused($focus, equals: "reconnect")
             Button(T("Back to computers")) { link.disconnect() }
           }.buttonStyle(TVKeyStyle(width: 380, height: 90)).font(.system(size: 29, weight: .medium)).padding(.top, 20)
         }.padding(80).background(Color.overlayStrong, in: RoundedRectangle(cornerRadius: 40))
@@ -662,7 +670,7 @@ struct SessionView: View {
           }.frame(width: 0, height: 0).clipped()
         }
       }
-      if connected && canAnswer, let computer = link.selected {
+      if connected && canAnswer || answerHere, let computer = link.selected {
         if prompt.open {
           VStack(spacing: 24) {
             Label(T("\(computer.title)’s real permission prompt"), systemImage: "shield.fill")
@@ -679,7 +687,7 @@ struct SessionView: View {
           }.font(.system(size: 29, weight: .medium)).padding(60)
             .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.abyss.ignoresSafeArea())
             .onAppear { focus = "closePrompt" }
-        } else if !open {
+        } else if !open && !answerHere {
           HStack(spacing: 32) {
             Text(prompt.says.isEmpty ? link.permissionNotice(.allowed) : prompt.says)
             Button(T("Answer here")) { prompt.show(computer, at: link.answered, locked: true, prompt: true) }
@@ -726,10 +734,11 @@ struct SessionView: View {
       link.surface?.cancelInput()
       if open { link.mouseButtonsUp() }
       if !open && !link.lost { focus = "picture" }
+      if !open && answerHere { focus = "reconnect" }
     }
     .onDisappear { prompt.stop(); link.controlsOpen = false }
     .onChange(of: connected) { if !connected { prompt.stop(); typing = false } else { refreshPrompt() } }
-    .onChange(of: link.lost) { if link.lost { close() } }
+    .onChange(of: link.lost) { if link.lost { close() } else if !open { focus = "picture" } }
     .onReceive(NotificationCenter.default.publisher(for: .init("PadBar"))) { _ in
       if !link.lost && !open { openMenu() }
     }
@@ -741,6 +750,7 @@ struct SessionView: View {
       if argument("--ui-stream") != nil && !CommandLine.arguments.contains("--tv-hint") { return }
       #endif
       if !Task.isCancelled && !open {
+        if link.retryAsking { return }
         toast = GCController.controllers().contains { $0.extendedGamepad != nil }
           ? T("Press View and Menu together for the menu") : T("Press Play/Pause for the menu")
       }

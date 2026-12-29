@@ -170,7 +170,7 @@ fn over_shot(app: &mut App, what: &str, out: &str) -> Result<()> {
     let cause = match what {
         "taken" => laminar_live::TAKEN_OVER,
         "ended" => laminar_live::DISCONNECTED,
-        "asking" => laminar_live::ASKING,
+        "asking" | "asking-here" => laminar_live::ASKING,
         "removed" => laminar_live::REMOVED,
         "busy" => laminar_live::BUSY,
         _ => "timed out",
@@ -180,9 +180,9 @@ fn over_shot(app: &mut App, what: &str, out: &str) -> Result<()> {
         app.v1_code = Some(Code { digits: "4827".into(), until, again: kind == "-again", ssh: kind == "-ssh", copied: None, buttons: vec![] });
         return app.v1_show_code();
     }
-    if ["taken", "ended", "removed", "busy", "away", "mac-away", "mac-changed"].contains(&what) {
+    if ["taken", "ended", "removed", "busy", "away", "asking-here", "mac-away", "mac-changed"].contains(&what) {
         let away = match what {
-            "away" => Some(locked::Offer::Unlock),
+            "away" | "asking-here" => Some(locked::Offer::Unlock),
             "mac-away" => Some(locked::Offer::SignIn),
             "mac-changed" => Some(locked::Offer::Changed),
             _ => None,
@@ -574,8 +574,26 @@ fn keep_opened(host: &Computer, hosts: &mut Vec<Computer>, path: &std::path::Pat
     Ok(())
 }
 
-fn retry_delay(retry: u32, quick: bool, steady: bool, resized: Option<Duration>) -> Duration {
-    if quick || resized.is_some_and(|age| age < laminar_live::BUSY_GRACE) {
+/// An accepted dial normally ends the wait. After a refusal, only a
+/// picture can do that, including for the first stream in this window.
+fn stream_started(cause: &str, picture: bool, since: &mut Option<std::time::Instant>) -> bool {
+    if !picture && cause == laminar_live::ASKING {
+        return false;
+    }
+    *since = None;
+    true
+}
+
+fn report_connected(host: &Computer) {
+    emit(serde_json::json!({
+        "event": "connected", "address": host.address, "name": host.name,
+    }));
+}
+
+fn retry_delay(cause: &str, retry: u32, quick: bool, steady: bool, resized: Option<Duration>) -> Duration {
+    if cause == laminar_live::ASKING {
+        Duration::from_millis(laminar_live::REDIAL_ASKING_MS.into())
+    } else if quick || resized.is_some_and(|age| age < laminar_live::BUSY_GRACE) {
         Duration::from_millis(250)
     } else if steady {
         Duration::from_millis(laminar_live::REDIAL_MS.into())
@@ -595,6 +613,17 @@ enum LostPress { Back, Pair, SignIn, Reconnect }
 struct LostSheet {
     buttons: (FRect, FRect),
     main: LostPress,
+}
+
+// The same sheet and shortcuts between dials, during a dial, and until
+// its first picture. Only an open page or a final reason stops the clock.
+fn retry_due(elapsed: Duration, delay: Duration, taken: bool, open: bool) -> bool {
+    !taken && !open && elapsed >= delay
+}
+
+fn wait_sheet(cause: &str, lost: bool, offer: Option<locked::Offer>) -> Option<(LostPress, Option<locked::Offer>)> {
+    let offer = offer.filter(|o| cause != laminar_live::ASKING || *o == locked::Offer::Unlock || lost);
+    (lost || offer.is_some()).then(|| (lost_main(cause, offer), offer))
 }
 
 fn lost_main(cause: &str, offer: Option<locked::Offer>) -> LostPress {
@@ -682,7 +711,15 @@ fn dial(
     let mut lost: Option<std::time::Instant> = None;
     ui.borrow_mut().v1_reconnect();
     ui.borrow_mut().v1_signed = None;
+    let creator = ui.borrow().canvas.texture_creator();
+    let mut prompt = None;
     'dial: loop {
+        if last != laminar_live::ASKING {
+            prompt = None;
+        } else if prompt.is_none() {
+            let app = ui.borrow();
+            prompt = Some(locked::Locked::new(&creator, &app.v1_address, &app.v1_host, app.v1_system));
+        }
         // Before any stream the wait counts from the first try, so Can't
         // reach shows after about 5 s even while one attempt is slow.
         if !streamed {
@@ -693,8 +730,8 @@ fn dial(
             let quick = restarting.is_some_and(|t| t.elapsed() < Duration::from_secs(30))
                 || ui.borrow().v1_signed.is_some_and(|t| std::time::Instant::now() < t);
             let steady = lost.is_some_and(|t| t.elapsed() < Duration::from_millis(laminar_live::REDIAL_FOR_MS.into()));
-            let delay = retry_delay(retry, quick || ui.borrow().v1_waking, steady, resized.map(|t| t.elapsed()));
-            if !ui.borrow_mut().v1_wait(delay, &last, streamed, &host, std::mem::take(&mut sign_in))? {
+            let delay = retry_delay(&last, retry, quick || ui.borrow().v1_waking, steady, resized.map(|t| t.elapsed()));
+            if !ui.borrow_mut().v1_wait(delay, &last, streamed, &host, std::mem::take(&mut sign_in), prompt.as_mut())? {
                 // The computer doesn't know this device: the list offers
                 // pairing again (the saved pairing stays until that works).
                 if hud::forgotten(&last) {
@@ -720,7 +757,9 @@ fn dial(
                 }
             }
         }
-        emit(serde_json::json!({"event": dial_event(retry), "cause": last}));
+        if last != laminar_live::ASKING {
+            emit(serde_json::json!({"event": dial_event(retry), "cause": last}));
+        }
         // After a wait, take events for its last frame before drawing the next.
         if !wait || ui.borrow().v1_since.is_none() {
             ui.borrow_mut().v1_connecting(streamed, &last)?;
@@ -808,11 +847,14 @@ fn dial(
         if switching {
             trace("session moved to a fresh dial after an outage");
         }
+        let mut painter = ui::Painter::new(&creator, ui_scale(ui.borrow().canvas.window()));
         let attempt = loop {
             let received = result.recv_timeout(Duration::from_millis(50));
             let mut app = ui.borrow_mut();
             // A press on the sheet still counts if the dial just answered.
-            let press = if received.is_err() || app.v1_sheet.is_some() {
+            let press = if let Some(page) = &mut prompt {
+                app.v1_prompt(page, &mut painter)?
+            } else if received.is_err() || app.v1_sheet.is_some() {
                 let k = ui_scale(app.canvas.window());
                 app.v1_lost_events(k, None)
             } else {
@@ -831,7 +873,10 @@ fn dial(
                 return Ok(());
             }
             // This dial already has its flag. If it fails, the next is ours.
-            person |= press == Some(LostPress::Reconnect);
+            if prompt.is_none() && press == Some(LostPress::Reconnect) {
+                app.v1_reconnect();
+                person = true;
+            }
             match received {
                 Ok(dialed) => break dialed,
                 // The redial took too long.
@@ -854,6 +899,7 @@ fn dial(
                 }
                 Ok(_) => app.v1_code = None,
                 Err(_) if app.v1_code.is_some() => app.v1_show_code()?,
+                Err(_) if prompt.is_some() => {}
                 Err(_) => app.v1_connecting(streamed, &last)?,
             }
         };
@@ -874,11 +920,10 @@ fn dial(
         }
         let mut viewer = match attempt {
             Ok(viewer) => {
-                ui.borrow_mut().v1_sheet = None;
+                if prompt.is_none() { ui.borrow_mut().v1_sheet = None; }
                 person = false;
                 restarting = None;
                 resized = None;
-                lost = None;
                 // An old pairing may just have acquired or pinned a login key.
                 ui.borrow_mut().redial = (!host.saved.is_empty()).then(|| make_redial(host.saved.clone()));
                 viewer
@@ -891,7 +936,13 @@ fn dial(
             Err(e) if !host.saved.is_empty() && !ui.borrow().quit => {
                 trace(&format!("connect host: {e:#}"));
                 last = format!("{e:#}");
-                retry = (retry + 1).min(5);
+                if prompt.is_some() && last != laminar_live::ASKING {
+                    ui.borrow_mut().v1_reconnect();
+                    lost = Some(std::time::Instant::now());
+                    retry = 1;
+                } else {
+                    retry = (retry + 1).min(5);
+                }
                 continue;
             }
             Err(e) => return Err(e),
@@ -916,11 +967,15 @@ fn dial(
             });
         }
         keep(&host, hosts, path)?;
-        emit(serde_json::json!({
-            "event": "connected", "address": host.address, "name": host.name,
-        }));
+        // Both computer lists follow these events. A prompt can refuse
+        // every successful handshake before a single picture arrives.
         let mut app = ui.borrow_mut();
-        (app.v1_look, app.v1_signed) = (None, None);
+        let asking = !stream_started(&last, false, &mut lost);
+        if !asking {
+            report_connected(&host);
+            app.v1_look = None;
+        }
+        app.v1_signed = None;
         if session().is_some() {
             if !host.name.is_empty() && !std::env::args().any(|s| s.starts_with("--title=")) {
                 app.v1_host.clone_from(&host.name);
@@ -934,12 +989,12 @@ fn dial(
             }
             app.remember(true);
         }
-        if !app.parent.managed() || !connected && app.canvas.window().subsystem().current_video_driver() != "wayland" {
+        if !asking && (!app.parent.managed() || !connected && app.canvas.window().subsystem().current_video_driver() != "wayland") {
             app.canvas.window_mut().raise();
         }
         let focused = app.canvas.window().has_input_focus();
         app.parent.connected(focused);
-        if deck() {
+        if deck() && !asking {
             app.sdl.mouse().show_cursor(false);
         }
         connected = true;
@@ -952,9 +1007,12 @@ fn dial(
         }
         // Only Mac and Linux greeters are checked beside a stream. The callback updates Windows pairings.
         let looks = host.clone();
+        let mut picture = false;
         let result = app.stream(
             &mut viewer,
-            &mut streamed,
+            &mut picture,
+            &last,
+            &mut prompt,
             &looks,
             #[cfg(not(target_vendor = "apple"))]
             gpu.as_ref(),
@@ -967,6 +1025,8 @@ fn dial(
                 emit(serde_json::json!({"event":"login", "address":host.address}));
             },
         );
+        streamed |= picture;
+        if picture { lost = None; }
         // Dictation ends with its connection, and nobody says any more
         // whether an app listens. That switch was a yes to waiting for one:
         // the next host may not be able to tell, and must not open it at once.
@@ -979,7 +1039,10 @@ fn dial(
         // its way closes its session when it connects (Leave). After an
         // error it may be why the host ended this session, so it goes on.
         let redial = app.redial.take();
-        if result.as_ref().is_err_and(|e| !hud::ended(&format!("{e:#}"))) {
+        if result.as_ref().is_err_and(|e| {
+            let cause = format!("{e:#}");
+            !hud::ended(&cause) && cause != laminar_live::ASKING
+        }) {
             app.switch = redial.and_then(|r| r.take());
         }
         #[cfg(target_os = "linux")]
@@ -1027,7 +1090,17 @@ fn dial(
             // A stream that ran ends only by the host going away: reconnect.
             Err(e) if !app.quit => {
                 trace(&format!("stream host ended with an error, reconnecting: {e:#}"));
-                last = format!("{e:#}");
+                let cause = format!("{e:#}");
+                if cause == laminar_live::ASKING && (!asking || picture) {
+                    // The Windows shell rebuilds its row on each event.
+                    emit(serde_json::json!({"event": "reconnecting", "cause": cause}));
+                    app.v1_since = Some(std::time::Instant::now());
+                }
+                if asking && !picture && cause != laminar_live::ASKING {
+                    lost = None;
+                    app.v1_reconnect();
+                }
+                last = cause;
                 retry = 1;
                 lost.get_or_insert_with(std::time::Instant::now);
                 if last == laminar_live::RESTARTING {
@@ -1388,21 +1461,26 @@ impl App {
     fn v1_connecting(&mut self, again: bool, cause: &str) -> Result<()> {
         let creator = self.canvas.texture_creator();
         let mut p = ui::Painter::new(&creator, ui_scale(self.canvas.window()));
-        let (w, h) = self.v1_frame(&mut p)?;
+        self.v1_paint(&mut p, again, cause)
+    }
+
+    fn v1_paint(&mut self, p: &mut ui::Painter, again: bool, cause: &str) -> Result<()> {
+        let (w, h) = self.v1_frame(p)?;
         let host = self.v1_host.clone();
         let secs = self.v1_since.map_or(0., |t| t.elapsed().as_secs_f64());
-        let lost = secs >= self.v1_patience(again).as_secs_f64();
-        let offer = self.v1_look.as_mut().and_then(|l| l.shown(again && !lost));
-        if offer.is_some() || lost {
+        let asking = cause == laminar_live::ASKING;
+        let lost = secs >= self.v1_patience(again || asking).as_secs_f64();
+        let offer = self.v1_look.as_mut().and_then(|l| l.shown(!asking && again && !lost));
+        if let Some((main, offer)) = wait_sheet(cause, lost, offer) {
             // Retrying behind the Lost sheet: keep it up while this attempt runs.
             let address = self.v1_address.clone();
-            let buttons = hud::lost(&mut self.canvas, &mut p, w, h, &host, &address, cause, again, offer)?;
-            self.v1_sheet = Some(LostSheet { buttons, main: lost_main(cause, offer) });
-        } else if again {
-            hud::chip(&mut self.canvas, &mut p, w, h, &host, secs, cause)?;
+            let buttons = hud::lost(&mut self.canvas, p, w, h, &host, &address, cause, again, offer)?;
+            self.v1_sheet = Some(LostSheet { buttons, main });
+        } else if again || asking {
+            hud::chip(&mut self.canvas, p, w, h, &host, secs, cause)?;
         } else {
             p.t = 0.4;
-            self.v1_connecting_mark(&mut p, w, h, &host)?;
+            self.v1_connecting_mark(p, w, h, &host)?;
         }
         ensure!(present(&mut self.canvas), "SDL present failed");
         Ok(())
@@ -1562,7 +1640,7 @@ impl App {
         self.v1_waking = false;
     }
 
-    /// During a dial, Sign in leaves the dial and opens the page in v1_wait.
+    /// Without a page here, Sign in leaves the dial and opens one in v1_wait.
     fn v1_lost_events(&mut self, k: f32, mut wait: Option<(&mut locked::Locked, LostPress)>) -> Option<LostPress> {
         while let Some(e) = self.event() {
             if self.v1_code.is_some() {
@@ -1576,7 +1654,7 @@ impl App {
             let shortcut = wait.as_ref().map(|(_, main)| *main);
             let Some(press) = lost_press(&e, ek, self.v1_sheet, shortcut) else { continue };
             match press {
-                LostPress::Back => {}
+                LostPress::Back | LostPress::Reconnect => {}
                 LostPress::Pair => self.v1_pair_again = true,
                 LostPress::SignIn => {
                     if let Some((page, _)) = &mut wait {
@@ -1584,18 +1662,35 @@ impl App {
                         continue;
                     }
                 }
-                LostPress::Reconnect => self.v1_reconnect(),
             }
             return Some(press);
         }
         None
     }
 
+    /// Keep the same locked connection while the outstanding dial answers.
+    fn v1_prompt(&mut self, page: &mut locked::Locked, p: &mut ui::Painter) -> Result<Option<LostPress>> {
+        page.poll_prompt();
+        let shortcut = (page.open || self.v1_sheet.is_some()).then_some((&mut *page, LostPress::SignIn));
+        let press = self.v1_lost_events(p.k, shortcut);
+        if page.open {
+            let (w, h) = self.canvas.output_size()?;
+            self.v1_sheet = None;
+            page.draw(&mut self.canvas, p, (w as f32 / p.k, h as f32 / p.k))?;
+            ensure!(present(&mut self.canvas), "SDL present failed");
+            page.presented();
+        } else {
+            self.v1_paint(p, true, laminar_live::ASKING)?;
+        }
+        Ok(press)
+    }
+
     /// Reconnecting chip (Connecting before any stream ran), then
     /// the Lost sheet, which stays up through the retries behind it until
     /// Reconnect or Back. Returns false to go back to the computers; true to
     /// try again (now or after `delay`).
-    fn v1_wait(&mut self, delay: Duration, cause: &str, streamed: bool, computer: &Computer, mut sign_in: bool) -> Result<bool> {
+    fn v1_wait(&mut self, delay: Duration, cause: &str, streamed: bool, computer: &Computer,
+               mut sign_in: bool, prompt: Option<&mut locked::Locked>) -> Result<bool> {
         let creator = self.canvas.texture_creator();
         let k = ui_scale(self.canvas.window());
         let mut p = ui::Painter::new(&creator, k);
@@ -1614,12 +1709,21 @@ impl App {
         let address = self.v1_address.clone();
         let signed = self.v1_signed.is_some_and(|until| start < until);
         locked::Look::turn(&mut self.v1_look, computer, self.v1_system, cause, signed);
+        if let Some(page) = prompt {
+            while !retry_due(start.elapsed(), delay, false, page.open) {
+                let press = self.v1_prompt(page, &mut p)?;
+                if self.quit || press == Some(LostPress::Back) { return Ok(false) }
+                if press == Some(LostPress::Reconnect) { break }
+                std::thread::sleep(Duration::from_millis(if page.open { 16 } else { 33 }));
+            }
+            return Ok(true);
+        }
         let mut page = locked::Locked::new(&creator, &address, &host, self.v1_system);
         let mut shown = false;
-        while sign_in || taken || page.open || start.elapsed() < delay {
+        while sign_in || !retry_due(start.elapsed(), delay, taken, page.open) {
             let offer = self.v1_look.as_mut().and_then(|l| l.shown(streamed && !lost(since)));
             let main = lost_main(cause, offer);
-            page.poll((cause == laminar_live::ASKING).then_some(2));
+            page.poll(None);
             if sign_in {
                 page.show();
                 sign_in = false;
@@ -1633,6 +1737,7 @@ impl App {
                 return Ok(true);
             }
             if let Some(press) = self.v1_lost_events(k, Some((&mut page, main))) {
+                if press == LostPress::Reconnect { self.v1_reconnect(); }
                 return Ok(press == LostPress::Reconnect);
             }
             if self.quit {
@@ -1757,14 +1862,47 @@ fn a_press_goes_to_the_lost_sheet_that_was_drawn() {
 fn resize_retries_stay_short_while_the_host_is_busy() {
     for retry in 1..=5 {
         let age = Duration::from_millis(900 * u64::from(retry));
-        assert_eq!(retry_delay(retry, false, false, Some(age)), Duration::from_millis(250));
+        assert_eq!(retry_delay("", retry, false, false, Some(age)), Duration::from_millis(250));
     }
-    assert_eq!(retry_delay(5, false, false, Some(laminar_live::BUSY_GRACE)), Duration::from_secs(8));
-    assert_eq!(retry_delay(1, false, false, None), Duration::from_millis(500));
+    assert_eq!(retry_delay("", 5, false, false, Some(laminar_live::BUSY_GRACE)), Duration::from_secs(8));
+    assert_eq!(retry_delay("", 1, false, false, None), Duration::from_millis(500));
 }
 
 #[test]
 fn the_first_dial_and_a_resize_start_with_connecting() {
     assert_eq!(dial_event(0), "connecting");
     assert_eq!(dial_event(1), "reconnecting");
+}
+
+#[test]
+fn a_handshake_does_not_clear_a_permission_prompt() {
+    let first = std::time::Instant::now();
+    let mut since = None;
+    let cause = laminar_live::ASKING;
+    for now in [first, first + Duration::from_secs(3)] {
+        since.get_or_insert(now);
+        let delay = retry_delay(cause, 1, false, true, None);
+        let connected = stream_started(cause, false, &mut since);
+        assert_eq!((connected, since, delay), (false, Some(first), Duration::from_secs(2)));
+    }
+    let delay = retry_delay(cause, 1, false, false, None);
+    let enter = Event::GamepadButtonDown { timestamp: 0, which: 1.into(), button: sdl3::gamepad::Button::South };
+    for (offer, lost) in [(Some(locked::Offer::Unlock), false), (None, true)] {
+        let (main, _) = wait_sheet(cause, lost, offer).unwrap();
+        let sheet = LostSheet { main, buttons: (FRect::new(0., 0., 1., 1.), FRect::new(1., 0., 1., 1.)) };
+        assert!(!retry_due(delay / 2, delay, false, false));
+        assert!(retry_due(delay, delay, false, false), "prompt retries even behind {main:?}");
+        assert!(!stream_started(cause, false, &mut since));
+        let press = lost_press(&enter, 1., Some(sheet), None);
+        assert_eq!(press, Some(if lost { LostPress::Reconnect } else { LostPress::SignIn }));
+        if !lost {
+            assert!(!retry_due(delay, delay, false, true));
+            assert!(retry_due(delay, delay, false, false));
+        }
+        assert_eq!(since, Some(first));
+    }
+    assert!(wait_sheet(cause, false, None).is_none());
+    assert!(stream_started(cause, true, &mut since));
+    assert!(since.is_none());
+    assert!(stream_started(laminar_live::RESTARTING, false, &mut since));
 }

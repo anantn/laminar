@@ -319,7 +319,11 @@ class LockedLink(private val context: Context) {
     private var asked = false
     /** When the page closed, or the last key after that; 0 when that's over. */
     private var closed = 0L
+    var answering = false
+        private set
     private fun shut() {
+        if (answering) Native.set(13, 0)
+        answering = false
         if (open && !asked) closed = SystemClock.uptimeMillis()
         open = false
     }
@@ -378,7 +382,7 @@ class LockedLink(private val context: Context) {
     private var done = {}
 
     /** `session` as in `told`. */
-    fun show(computer: String, title: String, hosts: List<String>, greeterOnly: Boolean, session: Int, then: () -> Unit) {
+    fun show(computer: String, title: String, hosts: List<String>, greeterOnly: Boolean, session: Int, then: () -> Unit, away: Boolean = false) {
         if (greeterOnly && session >= 0) return
         if (computer != place || greeterOnly != this.greeterOnly || prompting != (session == 2) ||
             run != null && login(context, computer, greeterOnly, session == 2) != Login.Paired) stop()
@@ -387,10 +391,13 @@ class LockedLink(private val context: Context) {
         place = computer
         says = ""
         if (!open) asked = kind == 1
+        answering = away
+        if (away) Native.set(13, 1)
         open = true
         name = title
-        done = then
-        this.session = session
+        // With a retry pending, closing the page already resumes it.
+        done = if (away) ({}) else then
+        this.session = if (away) -1 else session
         if (run != null) return soon()
         run = Run(context, if (greeterOnly) T("Sign in") else F("Unlock {name} or answer its prompts", title)).also {
             it.ready = {

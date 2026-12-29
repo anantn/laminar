@@ -16,3 +16,11 @@ serde_json = "1"
 
 [build-dependencies]
 cc = "1"
+
+# The viewer itself needs the NDK. Its retry rules also run on the build machine.
+[dev-dependencies]
+laminar-live = { path = "../../core/live" }
+
+[[test]]
+name = "retry"
+path = "src/retry.rs"

@@ -634,9 +634,83 @@ private final class OffscreenWindow: NSWindow {
     print("Space, return, tab and arrows reach the computer; keys are held for as long as here")
   }
 
+  static func promptRetries() {
+    let link = Link(), first = Date()
+    link.handshake(1, pairing: false)
+    let delay = link.refusedForPrompt(at: first)
+    let notice = link.permissionNotice(.retrying)
+    link.handshake(2, pairing: false)
+    let steady = link.active && link.retryAsking && link.linkState == .reconnecting && link.revision == 1
+      && link.reconnecting == first && link.permissionNotice(.retrying) == notice
+    let next = link.refusedForPrompt(at: first.addingTimeInterval(3))
+    guard steady, link.retryAsking, link.reconnecting == first, delay == 2, next == delay else {
+      print("Prompt stayed up: \(steady), first refusal kept: \(link.reconnecting == first), pauses: \(delay), \(next)")
+      exit(1)
+    }
+    link.handshake(3, pairing: false)
+    link.pictureReady(3)
+    precondition(!link.retryAsking && link.reconnecting == nil && link.revision == 3)
+
+    // The test sign-in service answers at once. No session is dialled.
+    var pc = Computer(id: "locked-test-prompt", address: "192.168.1.42", name: "Workshop", pinID: "a", lastConnected: Date())
+    pc.windows = true
+    link.selected = pc
+    link.desired = true
+    link.waitForPrompt()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+    precondition(link.lost && link.away && link.retryAsking && link.connects == 0)
+    precondition(link.lostTitle == "Workshop is asking for permission" && link.lostNote.isEmpty && link.lostAction == "Answer here")
+    func waitForDial() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 2.2)) }
+    waitForDial()
+    guard link.connects == 1 else { print("The offer stopped the next dial"); exit(1) }
+    link.lostChosen()
+    let page = link.lockedScreens
+    precondition(page.open && page.prompting && link.desired)
+    let connection = page.connection
+    link.handshake(4, pairing: false)
+    link.waitForPrompt()
+    waitForDial()
+    precondition(page.open && page.connection === connection && link.connects == 1)
+    page.stop()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+    precondition(link.away && link.lost && link.connects == 2)
+    link.handshake(5, pairing: false)
+    link.waitForPrompt()
+    link.lostChosen()
+    page.letIn()
+    page.hears(.prompt)
+    page.hears(nil) // Answered at the PC.
+    waitForDial()
+    precondition(!page.open && link.connects == 3)
+    link.lostChosen()
+    link.pictureReady(6)
+    precondition(!page.open && link.active && link.desired && !link.retryAsking && !link.lost && !link.away && link.reconnecting == nil)
+
+    pc.windows = false
+    link.selected = pc
+    _ = link.refusedForPrompt(at: Date(timeIntervalSinceNow: -TimeInterval(REDIAL_FOR_MS) / 1000 - 1))
+    link.waitForPrompt()
+    waitForDial()
+    precondition(link.connects == 4 && link.lost && !link.away)
+    precondition(link.lostTitle == "Workshop is asking for permission" && link.lostNote == "Someone needs to respond at Workshop.")
+    link.handshake(7, pairing: false)
+    precondition(link.lost)
+    link.waitForPrompt()
+    link.suspend()
+    waitForDial()
+    precondition(link.connects == 4 && link.lost)
+    link.resume(wasShowing: false)
+    waitForDial()
+    precondition(link.connects == 5 && link.lost)
+    link.pictureReady(8)
+    precondition(!link.lost && !link.retryAsking && link.reconnecting == nil)
+    link.disconnect()
+  }
+
   /// What is typed on one PC's page never goes to another: each has its own connection,
   /// and it ends with the session, with another choice and when the PC is forgotten.
   static func lockedPlaces() {
+    promptRetries()
     let link = Link(), locked = link.lockedScreens
     func pc(_ id: String, _ pin: String) -> Computer {
       var c = Computer(id: "locked-test-" + id, address: "192.168.1.42", name: id, pinID: pin, lastConnected: Date())
@@ -1092,6 +1166,7 @@ private final class OffscreenWindow: NSWindow {
   }
 
   static func main() throws {
+    if CommandLine.arguments.contains("--prompt-retries") { return promptRetries() }
     if CommandLine.arguments.contains("--locked-places") { return lockedPlaces() }
     Say.start()
     if sheet { FileManager.default.changeCurrentDirectoryPath(CommandLine.arguments[1] + "/..") } // started as an app

@@ -878,6 +878,8 @@ pub const HOST_SILENT_MS: u32 = 15_000;
 /// REDIAL_FOR_MS; then the Apple viewers show Lost and the desktop viewers
 /// back off.
 pub const REDIAL_MS: u32 = 1_000;
+/// After a permission prompt refused a session, wait this long from the refusal.
+pub const REDIAL_ASKING_MS: u32 = 2_000;
 /// After an outage of HOST_SILENT_MS or more, the viewer keeps dialing and
 /// the host takes its dial for this long, even with packets flowing again.
 pub const RECOVERING_MS: u32 = 10_000;

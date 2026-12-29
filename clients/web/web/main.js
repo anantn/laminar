@@ -98,18 +98,26 @@ class Session {
     $('speaker').srcObject = new MediaStream([sound.track]);
     this.control = pc.createDataChannel('control');
     this.media = pc.createDataChannel('media', { ordered: false, maxRetransmits: 0 });
+    let answers = false;
+    const open = () => {
+      if (answers) return;
+      // It answers. Its first picture may take longer: Windows needs up to 15 s for one
+      // after a change of size. The worker notices from here on when it falls silent.
+      answers = true;
+      clearTimeout(this.slow);
+      this.worker.postMessage({ do: 'open' });
+    };
     for (const channel of [this.control, this.media]) {
       channel.binaryType = 'arraybuffer';
       channel.onopen = () => {
-        if (this.control.readyState !== 'open' || this.media.readyState !== 'open') return;
-        // It answers. Its first picture may take longer: Windows needs up to 15 s for one
-        // after a change of size. The worker notices from here on when it falls silent.
-        clearTimeout(this.slow);
-        this.worker.postMessage({ do: 'open' });
+        if (this.control.readyState === 'open' && this.media.readyState === 'open') open();
       };
       channel.onclose = () => this.worker.postMessage({ do: 'closed' });
     }
-    this.control.onmessage = ({ data }) => this.worker.postMessage({ do: 'control', data }, [data]);
+    this.control.onmessage = ({ data }) => {
+      open(); // A host that refuses says why and is gone before the second channel opens.
+      this.worker.postMessage({ do: 'control', data }, [data]);
+    };
     this.control.onbufferedamountlow = () => this.worker.postMessage({ do: 'buffered', n: 0 });
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed') this.end({ why: LOST, lost: true });
@@ -332,7 +340,7 @@ class Session {
     document.exitPointerLock?.(); // iPhones and iPads have none.
     // A picture that ran ends by itself only when the host went away, unless
     // someone chose to end it.
-    if (why && !final && this.known && (this.shown || away)) return retry(this, why, asking);
+    if (why && !final && this.known && (this.shown || away || asking)) return retry(this, why, asking);
     if (resizing === undefined) leave(asking ? permissionNotice(this.name).join('\n') : why);
   }
   input(kind, x = 0, y = 0, phase = 0, key = 0, mods = 0) {
@@ -345,29 +353,42 @@ function permissionNotice(name) {
 }
 
 // After a drop: keep the last picture, try again at growing intervals, and
-// after ten seconds say so, still trying. The native viewers do the same.
+// after ten seconds say so, still trying. Prompts use the shared intervals.
 let away;
 function retry({ index, name, known }, why, asking) {
   away ??= { since: Date.now(), tries: 0 };
   clearTimeout(away.timer);
+  if (!asking && away.asking) Object.assign(away, { since: Date.now(), tries: 0 });
+  if (asking && !away.asking) {
+    // A prompt can refuse even the first session, before first() shows the view.
+    if ($('view').hidden) {
+      // The old canvas may still hold a different computer's last picture.
+      $('screen').replaceWith($('screen').cloneNode());
+      $('pointer').hidden = $('ring').hidden = true;
+      $('start').hidden = true;
+      $('view').hidden = false;
+    }
+    [$('trying').textContent, $('why').textContent] = permissionNotice(name);
+    away.since = Date.now();
+  }
+  const delay = asking ? asking.delay : 250 * 2 ** Math.min(5, ++away.tries);
   Object.assign(away, { index, name, known, why, asking });
-  away.timer = setTimeout(again, 250 * 2 ** Math.min(5, ++away.tries));
+  away.timer = setTimeout(() => { away.timer = undefined; again(); }, delay);
   away.tick ??= setInterval(waiting, 500);
   waiting();
 }
 function again(person) {
   if (!away || session) return;
+  // Coming back to this tab also calls again. Keep the pause after a refusal.
+  if (away.asking && person !== true && away.timer) return;
   clearTimeout(away.timer);
   session = new Session(away.index, away.name, away.known, undefined, person === true);
 }
 function waiting() {
-  const lost = Date.now() - away.since > 10000;
+  const lost = Date.now() - away.since >= (away.asking ? away.asking.patience : 10000);
   $('away').hidden = false;
   $('away').className = lost ? 'lost' : '';
-  if (away.asking) {
-    [$('trying').textContent, $('why').textContent] = permissionNotice(away.name);
-    return;
-  }
+  if (away.asking) return;
   $('trying').textContent = lost ? T`Lost connection to ${away.name}` : T`Reconnecting to ${away.name}…`;
   $('why').textContent = lost ? `${away.why === LOST ? '' : `${away.why} `}${T`Trying to reconnect…`}` : '';
 }
@@ -396,6 +417,7 @@ function leave(why) {
   list();
 }
 $('again').onclick = () => {
+  if (away.asking) return again(true);
   Object.assign(away, { since: Date.now(), tries: 0 });
   waiting();
   again(true);

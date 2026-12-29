@@ -923,11 +923,11 @@ int main(int argc, char **argv) try {
     // end only this session, with a reason the viewer shows, and keep
     // serving. The viewer dials again later.
     auto refuseForPrompt = [&](const char *why) {
-      fprintf(stderr, "Session refused: %s while a permission prompt is up\n", why);
-      // A fast refusal can precede the control channel that carries the reason.
-      auto until = GetTickCount64() + 1000;
-      while (GetTickCount64() < until && live_step(live.get()) == 0)
-        Sleep(1);
+      // Once for the viewer that dials on, not at every dial.
+      static ULONGLONG last = 0;
+      if (!last || GetTickCount64() - last > 10000)
+        logged("Session refused: %s while a permission prompt is up\n", why);
+      last = GetTickCount64();
       live_end(live.get(), 5);
       live_close(live.get());
       if (shared) {

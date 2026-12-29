@@ -1273,9 +1273,9 @@ struct ComputerList: View {
   }
   @ViewBuilder private var messages: some View {
     if link.away && !link.active && !busy && editor == nil {
-      if link.selected?.greeterOnly == true {
+      if link.retryAsking || link.selected?.greeterOnly == true {
         Text(link.lostTitle)
-        Text(link.lostNote)
+        if !link.lostNote.isEmpty { Text(link.lostNote) }
       } else {
         Text(T("\(link.hostName) is locked. No one is signed in."))
       }
