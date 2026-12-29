@@ -176,6 +176,8 @@ int main(int argc, char **argv) try {
   fprintf(stderr, "PASS window restore across primary origin change\n");
   auto saved = fixture();
   lateMoves(saved);
+  assert(virtual_display::goneAfter(ERROR_NOT_FOUND, 0) && !virtual_display::goneAfter(ERROR_GEN_FAILURE, 2999) &&
+         virtual_display::goneAfter(ERROR_GEN_FAILURE, 3000));
   extension(saved);
   auto single = saved.single(2);
   assert(single.paths.size() == 1 && single.primary() == 0 && single.names[0] == saved.names[2]);
