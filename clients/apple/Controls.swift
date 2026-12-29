@@ -913,7 +913,7 @@ struct ViewerControls: View {
               Text(link.permissionNotice(.retrying))
             } else {
               Text(T("Reconnecting to \(link.hostName)…"))
-              if n >= 3 { Text(T("\(max(0, 10 - n)) s")).monospacedDigit().foregroundStyle(.secondary) }
+              if n >= 3 { Text(T("\(n) s")).monospacedDigit().foregroundStyle(.secondary) }
             }
           }.padding(.horizontal, 18).padding(.vertical, 11)
             #if os(macOS)

@@ -474,7 +474,11 @@ private final class LockedRun: @unchecked Sendable {
     case .changed: return end(.changed)
     default: break
     }
+    #if os(macOS)  // macOS puts "Laminar is trying to" before it.
+    let run = LockedRun(reason: mac ? T("sign in") : T("unlock \(name) or answer its prompts"))
+    #else
     let run = LockedRun(reason: mac ? T("Sign in") : T("Unlock \(name) or answer its prompts"))
+    #endif
     run.tell = { [weak self, weak run] in
       // One that was stopped has nothing more to say, also not about the next one.
       guard let self, let run, self.run === run else { return }

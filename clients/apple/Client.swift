@@ -1433,11 +1433,6 @@ final class Link: ObservableObject, @unchecked Sendable {
       }
       func create(keep: Bool) -> Session {
         let made = Session(host: false, account: host, keep: keep)
-        #if !os(tvOS)
-        if computer?.paired != true || computer?.windows == true {
-          LockedAccess.offer(host, to: made.handle)
-        }
-        #endif
         #if !os(macOS)
         prompt(made)
         #endif
@@ -1479,6 +1474,10 @@ final class Link: ObservableObject, @unchecked Sendable {
       #endif
       func prepare(_ s: Session, takeover: Bool) {
       _ = live_set_computer(s.handle, own)
+      #if !os(tvOS)
+      // On every dial: the first one can be what tells that it is a PC.
+      if computer?.paired != true || computer?.windows == true { LockedAccess.offer(host, to: s.handle) }
+      #endif
       var adapter = Adapter()
       adapter.poll = { ctx, live in
         Unmanaged<Controllers>.fromOpaque(ctx!).takeUnretainedValue().poll(live!)
