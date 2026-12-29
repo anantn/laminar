@@ -107,6 +107,7 @@ public sealed class ShareStatus
     [JsonPropertyName("login_possible")] public bool LoginPossible { get; set; }
     [JsonPropertyName("login_status")] public LoginStatus Login { get; set; } = new();
     [JsonPropertyName("controlling")] public bool Controlling { get; set; }
+    [JsonPropertyName("can_answer")] public bool CanAnswer { get; set; }
     [JsonPropertyName("stats")] public string Stats { get; set; } = "";
     [JsonPropertyName("allow_pairing")] public bool AllowPairing { get; set; } = true;
     [JsonPropertyName("audio")] public bool Audio { get; set; } = true;

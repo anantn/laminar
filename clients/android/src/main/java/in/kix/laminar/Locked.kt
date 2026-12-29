@@ -457,6 +457,8 @@ class LockedLink(private val context: Context) {
     fun told(locked: Int) {
         // Connecting again takes a while, and the fingers may not have stopped since.
         if (session < 0 && locked >= 0 && closed != 0L && SystemClock.uptimeMillis() - closed < 60_000) closed = SystemClock.uptimeMillis()
+        // An update can stop the service before it sends Gone.
+        if (session == 2 && locked == 0 && kind == 1) leave()
         session = locked
         if (locked > 0 && (locked == 2) != prompting && run != null) stop()
         if (locked < 0) soon()

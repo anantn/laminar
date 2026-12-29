@@ -546,19 +546,21 @@ public sealed partial class MainWindow : Window
         if (!on || loginBusy || (!listed && !await LetIn.Old())) return;
         if (!list.Children.Contains(row)) return;
         var update = new Button { Content = T("Update") };
-        update.Click += async (_, _) => await ChangeLogin(true);
+        update.Click += async (_, _) => await ChangeLogin(true, update: true);
         list.Children.Add(Row("\uE895", T("An update is ready"), "", update, false));
         Lines(st is null ? list : PcGroup);
     }
 
-    async Task ChangeLogin(bool on)
+    async Task ChangeLogin(bool on, bool update = false)
     {
         if (loginBusy) return;
         loginBusy = true;
         ShowLogin(share.Shown);
         try
         {
-            if (!await AskAtThisPC()) return;
+            // Such a device answers Windows' question itself.
+            var remote = update && share.Status is { Viewer: not null, Controlling: true, CanAnswer: true };
+            if (!remote && !await AskAtThisPC()) return;
             int code;
             using (Busy(Asking)) code = await LetIn.Switch(on);
             if (code == 1 || code == 0 && LetIn.Login != on)

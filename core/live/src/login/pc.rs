@@ -104,7 +104,11 @@ pub(crate) fn prompts(device: &crate::pair::Contact, on: bool) -> locked::Prompt
 #[cfg(windows)]
 pub(super) fn status(vault: &Vault) -> Login {
     let Some((list, sid)) = grants() else { return Login::default() };
-    devices(vault, &list, &sid)
+    let mut status = devices(vault, &list, &sid);
+    if !status.approved.is_empty() && offer().is_none() {
+        status.approved.clear();
+    }
+    status
 }
 
 fn devices(vault: &Vault, list: &allow::Grants, sid: &str) -> Login {
@@ -113,12 +117,17 @@ fn devices(vault: &Vault, list: &allow::Grants, sid: &str) -> Login {
         let id = format!("{:016x}", d.id);
         if locked::public(&d.login_key).is_none() {
             if d.needs_login() { status.pending.push(id); }
-        } else if right(list, sid, d) == locked::Prompts::Off {
-            if d.person.pending() {
-                status.pending.push(id);
-            } else {
-                status.keys.insert(id, d.login_key.clone());
+            continue;
+        }
+        match right(list, sid, d) {
+            locked::Prompts::Sign | locked::Prompts::Bare if !d.legacy() && !d.person.pending() => {
+                if vault.contacts().filter(|other| other.id == d.id).count() == 1 {
+                    status.approved.push(id);
+                }
             }
+            locked::Prompts::Off if d.person.pending() => status.pending.push(id),
+            locked::Prompts::Off => { status.keys.insert(id, d.login_key.clone()); }
+            _ => {}
         }
     }
     status
@@ -148,6 +157,7 @@ fn administrator_access_on_and_update_cover_ready_devices_and_keep_approvals() {
     let first = list.prompts()[0].clone();
     let status = || json!({"pending":["0000000000000003","0000000000000006"], "keys":{}});
     let mut before = status();
+    before["approved"] = json!(["0000000000000001"]);
     before["keys"] = json!({"0000000000000002":encode(&b), "0000000000000004":encode(&d)});
     assert_eq!(json!(devices(&vault, &list, "A")), before);
     let mut reads = 0;
@@ -158,7 +168,97 @@ fn administrator_access_on_and_update_cover_ready_devices_and_keep_approvals() {
     assert_eq!(reads, 1);
     assert_eq!(list.prompts()[0], first);
     assert_eq!(list.prompts().iter().map(|p| p.key).collect::<Vec<_>>(), [a, b, d]);
-    assert_eq!(json!(devices(&vault, &list, "A")), status());
+    let mut after = status();
+    after["approved"] = json!(["0000000000000001", "0000000000000002", "0000000000000004"]);
+    assert_eq!(json!(devices(&vault, &list, "A")), after);
     list.update(Change::Clean, |_| Some(vec![paired(a, Offer::Bare), paired(c, Offer::Pending), paired(d, Offer::Bare)])).unwrap();
     assert_eq!(list.prompts().iter().map(|p| p.key).collect::<Vec<_>>(), [a, d]);
+}
+
+#[cfg(test)]
+mod update {
+    use super::*;
+    use crate::share::Status;
+    use allow::login::{Change, Pairing, encode};
+    use base64ct::{Base64, Encoding};
+    use laminar_locked::{line::Key, person::Offer};
+
+    // Same display names, different pairings. Pass through both JSON boundaries.
+    fn sharing(live: &[u64], control: bool, changed: bool) -> bool {
+        let [a, b, c] = std::array::from_fn(|_| Key::new().public);
+        let chip = Offer::Rsa(Base64::encode_string(include_bytes!("../../../locked/tests/rsa.der")));
+        let person = if changed { Offer::Bare } else { chip.clone() };
+        let vault: Vault = serde_json::from_value(json!({
+            "key":[], "cert":[], "pin":"a", "secret":[], "id":1, "name":"Phone",
+            "login_key":encode(&a), "person":"Bare", "others":[
+                {"pin":"b","secret":[],"id":2,"name":"Phone","login_key":encode(&b),"person":person},
+                {"pin":"c","secret":[],"id":3,"name":"Phone","login_key":encode(&c),"person":"Bare"}
+            ]
+        })).unwrap();
+        let mut list = allow::Grants::default();
+        list.update(Change::On("A"), |_| Some(vec![
+            Pairing { key: a, person: Offer::Bare, name: "Phone".into() },
+            Pairing { key: b, person: chip.clone(), name: "Phone".into() },
+        ])).unwrap();
+        let rows: Vec<_> = vault.contacts().map(|d| json!({
+            "id":format!("{:016x}", d.id), "name":d.name, "live":live.contains(&d.id)
+        })).collect();
+        let mut host = json!({
+            "state":"streaming", "viewer":"Phone", "controlling":control, "login_possible":true,
+            "login_status":devices(&vault, &list, "A"), "devices":rows,
+        });
+        let status = Status::from_host(&host.to_string()).unwrap();
+        assert!(json!(status)["login_status"].get("approved").is_none());
+        host["viewer"] = Value::Null;
+        assert!(!Status::from_host(&host.to_string()).unwrap().can_answer);
+        json!(status)["can_answer"].as_bool().unwrap_or(false)
+    }
+
+    #[test]
+    fn approved_viewer() {
+        assert!(sharing(&[1], true, false));
+        assert!(sharing(&[2], true, false));
+        assert!(!sharing(&[2], false, false));
+    }
+    #[test]
+    fn paired_only() {
+        assert!(sharing(&[1], true, false));
+        assert!(!sharing(&[3], true, false));
+    }
+    #[test]
+    fn changed_person_key() {
+        assert!(sharing(&[2], true, false));
+        assert!(!sharing(&[2], true, true));
+    }
+    #[test]
+    fn no_viewer() {
+        assert!(sharing(&[1], true, false));
+        assert!(!sharing(&[], true, false));
+    }
+    #[test]
+    fn two_viewers() {
+        assert!(sharing(&[1, 2], true, false));
+        assert!(!sharing(&[1, 3], true, false));
+    }
+}
+
+#[test]
+fn version_5_login_files() {
+    let pc: Value = serde_json::from_slice(include_bytes!("../../../locked/tests/v5/pc.json")).unwrap();
+    assert!(locked::LoginOffer::checked(&pc).is_some());
+    let grants = allow::Grants::read(include_bytes!("../../../locked/tests/v5/prompts.json")).unwrap();
+    let old = include_bytes!("../../../locked/tests/v5/paired.json");
+    let devices = allow::login::windows(old).unwrap();
+    let mut records = vec![];
+    for (i, d) in devices.iter().enumerate() {
+        let mut contact = crate::pair::Contact::default();
+        contact.name = d.name.clone();
+        contact.login_key = allow::login::encode(&d.key);
+        contact.person = d.person.clone();
+        assert_eq!(right(&grants, "S-1-5-21-7", &contact),
+            if i == 0 { locked::Prompts::Bare } else { locked::Prompts::Sign });
+        assert_eq!(right(&grants, "S-1-5-21-8", &contact), locked::Prompts::Off);
+        records.push(pairing(&contact, &contact.name, true).unwrap());
+    }
+    assert_eq!(paired(&records).unwrap(), old);
 }

@@ -545,6 +545,8 @@ impl<'a> Locked<'a> {
             self.moved = Instant::now();
         }
         if self.is != is {
+            // Updating the keeper can close the prompt link before Gone arrives.
+            if session == Some(0) && self.kind == PROMPT { self.leave(); }
             if is != 0 && self.open { self.stop(); }
             (self.is, self.hidden, fresh) = (is, false, true);
             if is == 0 {
@@ -1298,5 +1300,13 @@ fn the_linux_page_uses_only_the_current_pairing_and_screen() -> Result<()> {
     }
     page.over(End::Refused);
     assert!(page.says.contains("no longer allowed") && page.says.contains("Sign in remotely")); // English
+    // The service can stop on either side of the ordinary desktop report.
+    for desktop_first in [false, true] {
+        (page.is, page.open, page.seated, page.kind, page.ready) = (2, true, true, PROMPT, true);
+        if desktop_first { page.poll(Some(0)); }
+        page.over(End::Lost);
+        if !desktop_first { page.poll(Some(0)); }
+        assert!(!page.open && !page.ready && page.says.is_empty());
+    }
     Ok(())
 }

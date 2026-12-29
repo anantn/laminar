@@ -28,6 +28,9 @@ pub struct Login {
     pub pending: Vec<String>,
     /// Device id to its sign-in key.
     pub keys: std::collections::BTreeMap<String, String>,
+    /// From login sync to the host only. Resolve against the live IDs at publication.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) approved: Vec<String>,
 }
 
 impl Login {
@@ -47,6 +50,9 @@ pub struct Status {
     /// The device streaming now, and whether it is in control (not view only).
     pub viewer: Option<String>,
     pub controlling: bool,
+    /// Only a hint for Update. The Windows service checks each prompt itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_answer: bool,
     /// Mac login window. Even without a viewer, can paired devices control this Mac?
     pub login_possible: bool,
     /// While switched on, devices that still need to connect once.
@@ -96,6 +102,18 @@ pub struct Status {
     pub page: Option<Page>,
     /// Optional dictation (docs/dictation.md): its model, off by default.
     pub dictation: Dictation,
+}
+
+impl Status {
+    pub(crate) fn from_host(json: &str) -> Result<Self> {
+        let mut status: Self = serde_json::from_str(json)?;
+        let approved = std::mem::take(&mut status.login_status.approved);
+        let mut online = status.devices.iter().filter(|d| d.live).peekable();
+        status.can_answer = status.state == "streaming" && status.viewer.is_some()
+            && status.controlling && status.login_possible && online.peek().is_some()
+            && online.all(|d| approved.contains(&d.id));
+        Ok(status)
+    }
 }
 
 /// Where the page is, for browsers on other computers.
@@ -1087,7 +1105,7 @@ pub unsafe extern "C" fn live_share_serve(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn live_share_publish(s: &ShareServer, status: *const c_char) -> i32 {
     crate::ffi::status(|| {
-        let status: Status = serde_json::from_str(unsafe { CStr::from_ptr(status) }.to_str()?)?;
+        let status = Status::from_host(unsafe { CStr::from_ptr(status) }.to_str()?)?;
         s.0.publish(&status)?;
         Ok(1)
     })
@@ -1213,7 +1231,7 @@ mod tests {
             controlling: true,
             login_possible: true,
             login_pending: vec!["iPhone".into()],
-            login_status: Login { pending: vec!["0000000000000033".into()], keys: [("000000000000002a".into(), "key".into())].into() },
+            login_status: Login { pending: vec!["0000000000000033".into()], keys: [("000000000000002a".into(), "key".into())].into(), ..Default::default() },
             stats: "1280×800 · 60 fps · 11 ms".into(),
             allow_pairing: true,
             audio: true,

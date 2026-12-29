@@ -434,6 +434,8 @@ private final class LockedRun: @unchecked Sendable {
   /// session that connects again begins without knowing. Nor once the session is
   /// lost (nil), as nothing takes the clock away then.
   func told(locked: Bool?) {
+    // An update can stop the service before it sends Gone.
+    if self.locked == true && locked == false && kind == .prompt { leave() }
     self.locked = locked
     if locked == nil { soon() }
     guard locked == false && waits else { return }

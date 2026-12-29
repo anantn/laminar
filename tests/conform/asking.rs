@@ -468,6 +468,10 @@ fn a_code_for_a_device_that_just_left_gets_an_answer() {
     assert!(desk.answer(id, "1234", true));
     drop(mine);
     let until = Instant::now() + Duration::from_secs(3);
+    // The other end hears of it a moment later.
+    while g.asks.waiting[0].stream.peek(&mut [0]).is_err() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(1));
+    }
     while !desk.list().is_empty() && Instant::now() < until {
         assert!(g.typed(Instant::now()).is_none());
         thread::sleep(Duration::from_millis(5));

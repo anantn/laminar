@@ -743,6 +743,15 @@ mod tests {
 
     #[test]
     fn a_paired_device_sees_a_prompt_and_answers() {
+        answer_prompt(true);
+    }
+
+    #[test]
+    fn update_can_stop_the_service_after_yes_before_gone() {
+        answer_prompt(false);
+    }
+
+    fn answer_prompt(send_gone: bool) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let (kept, mut hand) = prompt(listener.local_addr().unwrap().port());
         // A PC with a prompt up, until it is answered.
@@ -763,6 +772,7 @@ mod tests {
                     match what {
                         Do::Send(_, record) => wire.stream.write_all(&frame(&record)).unwrap(),
                         Do::Input(ask) => {
+                            if !send_gone { return ask; }
                             for what in hand.look(None, size, true, now) {
                                 let Do::Send(_, record) = what else { panic!() };
                                 wire.stream.write_all(&frame(&record)).unwrap();
@@ -795,7 +805,9 @@ mod tests {
         });
         assert!(matches!(pc.join().unwrap(), Ask::Answer(_, true)));
         use LockedWhat::*;
-        assert_eq!((end, &seen[..]), (LockedEnd::Lost, &[Sign, Ready, Begin, Part, Gone][..]));
+        let mut expected = vec![Sign, Ready, Begin, Part];
+        if send_gone { expected.push(Gone); }
+        assert_eq!((end, seen), (LockedEnd::Lost, expected));
     }
 
     #[test]

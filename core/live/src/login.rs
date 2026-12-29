@@ -90,6 +90,16 @@ type Status = crate::share::Login;
 #[cfg(not(windows))]
 type Status = Vec<String>;
 
+fn pairing(device: &crate::pair::Contact, name: &str, people: bool) -> Result<Value> {
+    let mut record = json!({"key": device.login_key, "name": allow::shown(&allow::name(name))});
+    if people { record["person"] = serde_json::to_value(&device.person)?; }
+    Ok(record)
+}
+
+fn paired(devices: &[Value]) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&json!({"devices": devices}))?)
+}
+
 impl Published {
     fn sync(&mut self, dir: &Path, saved: &[u8], control: bool) -> Result<Status> {
         let mut pending = Status::default();
@@ -100,6 +110,8 @@ impl Published {
             .and_then(|home| fs::read(home.join(allow::PROMPTS)).ok())
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|list| list["prompts"].is_array());
+        #[cfg(not(windows))]
+        let supports = false;
         if let Ok(vault) = serde_json::from_slice::<Vault>(saved) {
             #[cfg(windows)]
             if control { pending = pc::status(&vault); }
@@ -109,18 +121,11 @@ impl Published {
                     #[cfg(not(windows))]
                     pending.push(name.to_owned());
                 } else if control {
-                    let record = json!({"key": device.login_key, "name": allow::shown(&allow::name(name))});
-                    #[cfg(windows)]
-                    let record = {
-                        let mut record = record;
-                        if supports { record["person"] = serde_json::to_value(&device.person)?; }
-                        record
-                    };
-                    devices.push(record);
+                    devices.push(pairing(device, name, supports)?);
                 }
             }
         }
-        let bytes = serde_json::to_vec(&json!({"devices": devices}))?;
+        let bytes = paired(&devices)?;
         let path = dir.join("paired.json");
         #[cfg(windows)]
         let stamp = || {
