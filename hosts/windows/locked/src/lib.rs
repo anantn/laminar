@@ -2,7 +2,7 @@
 //!
 //! - `laminar-keeper`: the service. It starts the other two and itself once more,
 //!   as the hand, which is the only part that sees and touches the screen.
-//! - `laminar-door`: has the port and no rights. It links nothing of Windows'
+//! - `laminar-door`: accepts on the keeper’s socket with limited rights. It links nothing of Windows'
 //!   graphics or input.
 //! - `laminar-allow`: an administrator lets a device in, or sets all this up.
 use std::net::IpAddr;
@@ -13,7 +13,7 @@ use std::net::IpAddr;
 pub const PORT: u16 = 8795;
 /// Counts up with every change to these programs or to core/locked that PCs should
 /// get: an app brings its own only where an older one is.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 4;
 /// How the door ends when another program has its port.
 pub const TAKEN: u32 = 3;
 /// Where `laminar-allow` listens, and only while a device is being let in.
@@ -58,3 +58,6 @@ mod tests {
         assert!(["8.8.8.8", "100.63.0.1", "100.128.0.1", "172.32.0.1", "2001:db8::1"].map(near).iter().all(|x| !*x));
     }
 }
+
+#[cfg(windows)]
+pub mod paired;

@@ -47,6 +47,7 @@ impl App {
         // The GPU movie plane; None (Linux `--cpu-video`) uses the BGRA texture path.
         #[cfg(not(target_vendor = "apple"))] gpu: Option<&super::gpu::Decoder>,
         #[cfg(windows)] requested: [u32; 3],
+        mut save_login: impl FnMut(Vec<u8>),
     ) -> Result<bool> {
         let (w, h) = viewer.size();
         let mut base = super::base::Base::new(&self.canvas, (w * h * 4) as usize);
@@ -801,6 +802,11 @@ impl App {
             // What the person did meanwhile goes out before the next of these.
             let put_off = std::mem::take(&mut decoding);
             let again = std::mem::take(&mut received);
+            if let Some(saved) = laminar_live::locked::verified(viewer.live()) {
+                save_login(saved);
+                locked.verified();
+                input.dirty = true;
+            }
             let stepped = again || (!put_off && viewer.step()?);
             // Nor is anything drawn while the card still reads the exact picture before: that
             // would be the new film under the old text.

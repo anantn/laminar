@@ -7,6 +7,10 @@ license.workspace = true
 [lib]
 crate-type = ["staticlib", "rlib"]
 
+[features]
+# For the example newcomer only: it can be a device with a security chip.
+chip-test = []
+
 [dependencies]
 laminar-laminar = { path = "../engine" }
 laminar-net = { path = "../net" }

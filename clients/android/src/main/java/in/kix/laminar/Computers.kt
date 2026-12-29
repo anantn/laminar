@@ -100,7 +100,9 @@ private class Saved(private val dir: File) {
 private fun title(c: JSONObject) = c.optString("nickname").ifEmpty { c.getString("name") }
 
 /** A computer to connect to: its address in the list, where to try it, best first, and its name. */
-data class Target(val address: String, val routes: List<String>, val name: String = "")
+data class Target(val address: String, val routes: List<String>, val name: String = "", val windows: Boolean? = null)
+
+private fun target(c: JSONObject, routes: List<String>) = Target(c.getString("address"), routes, title(c), c.optBoolean("windows"))
 
 /** A page over the list. */
 sealed interface Page {
@@ -139,9 +141,9 @@ fun Computers(pages: MutableList<Page>, failure: String, open: (Target, String) 
             Page.Scan -> Scan(remember { saved.all.map { Given(it.getString("address"), addresses(it), title(it)) } }, back)
             Page.Settings -> Screen(T("Settings"), back) { Settings() }
             is Page.Computer -> Screen("", back) {
-                Computer(computer(page.address), addresses(computer(page.address)), failure, { open(Target(page.address, it, title(computer(page.address))), "") }, { key, value -> saved.set(page.address, key, value) }, {
+                Computer(computer(page.address), addresses(computer(page.address)), failure, { open(target(computer(page.address), it), "") }, { key, value -> saved.set(page.address, key, value) }, {
                     pages += Page.Sessions(page.address)
-                }) { back(); saved.forget(page.address); Access.forget(context, page.address) }
+                }) { back(); saved.forget(page.address); Access.unpair(context, page.address) }
             }
             is Page.Sessions -> Sessions(page.address, title(computer(page.address)), back) { pages += Page.One(page.address, it) }
             is Page.One -> One(page.address, title(computer(page.address)), page.session, back)
@@ -213,7 +215,7 @@ private fun List(saved: List<JSONObject>, near: List<Nearby>, addresses: (JSONOb
         for (c in saved) key(c.getString("address")) {
             val (status, routes) = status(addresses(c))
             Row({ show(Page.Computer(c.getString("address"))) }, title(c), status.says(), start = { Device(status) }) {
-                Button({ open(Target(c.getString("address"), routes, title(c)), "") }) { Text(T("Connect")) }
+                Button({ open(target(c, routes), "") }) { Text(T("Connect")) }
             }
         }
         if (near.isNotEmpty()) Heading(T("On this network"))

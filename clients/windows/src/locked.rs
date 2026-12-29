@@ -1,6 +1,6 @@
 //! A Mac's login window or a Windows PC's locked screens, over a connection
 //! of their own (core/live/src/locked.rs). Only entries made with a code use
-//! Windows Hello. Linux and the Deck show the notice only.
+//! Windows Hello.
 use super::{
     hud,
     shell::short_name,
@@ -250,17 +250,19 @@ impl Access {
             Err(_) => Self::Changed,
         }
     }
-    fn load(address: &str, system: System, pairing: Option<&[u8]>) -> Self {
-        if cfg!(windows) && (system == System::Mac || pairing.is_some()) {
+    fn load(address: &str, system: System, pairing: Option<&[u8]>, prompt: bool) -> Self {
+        if system == System::Windows || cfg!(windows) && system == System::Mac {
             let Ok(list) = super::computers_path().and_then(|path| super::load(&path)) else { return Self::Off };
             let Some(c) = list.iter().find(|c| c.address == address) else { return Self::Off };
             if pairing.is_some_and(|saved| saved != c.saved) { return Self::Off }
-            if system == System::Mac {
-                return Self::mac(&c.saved, || kept().remove(address));
+            if prompt {
+                return match core::prompts(&c.saved) {
+                    Ok(Some(Some(key))) => Self::Paired(key),
+                    Err(_) => Self::Changed,
+                    _ => kept().remove(address).map_or(Self::Off, Self::Code),
+                };
             }
-        }
-        if system == System::Windows && possible() {
-            return kept().remove(address).map_or(Self::Off, Self::Code);
+            return Self::mac(&c.saved, || kept().remove(address));
         }
         Self::Off
     }
@@ -282,11 +284,30 @@ impl Access {
 }
 
 pub fn mac_row(address: &str) -> u8 {
-    Access::load(address, System::Mac, None).row()
+    Access::load(address, System::Mac, None, false).row()
+}
+
+pub fn prompt_row(address: &str) -> Option<u8> {
+    let list = super::computers_path().and_then(|path| super::load(&path)).ok()?;
+    let c = list.iter().find(|c| c.address == address)?;
+    match core::prompts(&c.saved) {
+        Ok(Some(Some(_))) => Some(4),
+        Ok(Some(None)) => Some(if allowed(address) { 2 } else { 3 }),
+        Ok(None) => None,
+        Err(_) => Some(5),
+    }
+}
+
+pub fn pc_row(address: &str) -> u8 {
+    match Access::load(address, System::Windows, None, false) {
+        Access::Paired(_) => 4,
+        Access::Changed => 5,
+        _ => 3,
+    }
 }
 
 pub fn changed(name: &str) -> String {
-    tr!("{name} looks like a different Mac. Remove it here and pair again to sign in remotely.", name = name)
+    tr!("{name} looks like a different computer. Remove it here and pair again to sign in remotely.", name = name)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -300,8 +321,8 @@ pub struct Look {
     offer: Option<Offer>,
 }
 impl Look {
-    fn start(address: &str, system: System, saved: &[u8]) -> Option<Self> {
-        if !system.sign_in() || !cfg!(windows) {
+    fn start(address: &str, system: System, saved: &[u8], prompt: bool) -> Option<Self> {
+        if !system.sign_in() || !cfg!(windows) && system != System::Windows {
             return None;
         }
         let (link, address) = (Arc::new(core::Locked::default()), address.to_owned());
@@ -312,7 +333,7 @@ impl Look {
         thread::spawn(move || {
             // A cancelled socket can still be opening when another try starts.
             static LOOKING: Mutex<()> = Mutex::new(());
-            let load = || Access::load(&address, system, Some(&saved));
+            let load = || Access::load(&address, system, Some(&saved), prompt);
             while Arc::strong_count(&mine) > 1 {
                 let looking = LOOKING.lock().unwrap();
                 let offer = match load() {
@@ -343,7 +364,7 @@ impl Look {
                 let _ = l.again.try_send(());
             }
         } else {
-            *look = Self::start(&host.address, system, &host.saved);
+            *look = Self::start(&host.address, system, &host.saved, cause == laminar_live::ASKING);
         }
     }
     fn poll(&mut self) -> Option<Offer> {
@@ -509,6 +530,8 @@ pub struct Locked<'a> {
     name: String,
     system: System,
     allowed: bool,
+    paired: bool,
+    using_pair: bool,
     link: Option<(Arc<core::Locked>, Receiver<Heard>)>,
     /// Its page covers the picture.
     pub open: bool,
@@ -560,7 +583,9 @@ impl<'a> Locked<'a> {
             address: address.into(),
             name: short_name(name),
             system,
-            allowed: system.in_session() && possible() && allowed(address),
+            paired: system.in_session() && pc_row(address) == 4,
+            using_pair: false,
+            allowed: system.in_session() && prompt_row(address).map_or_else(|| possible() && allowed(address), |row| matches!(row, 2 | 4)),
             link: None,
             open: false,
             seated: false,
@@ -604,7 +629,17 @@ impl<'a> Locked<'a> {
         }
         press
     }
+    pub fn verified(&mut self) {
+        self.paired = pc_row(&self.address) == 4;
+        if let Some(row) = prompt_row(&self.address) { self.allowed = matches!(row, 2 | 4); }
+    }
+
     pub fn show(&mut self) {
+        let prompt = self.is == 2;
+        let access = Access::load(&self.address, self.system, None, prompt);
+        let paired = matches!(access, Access::Paired(_));
+        if self.using_pair != paired { self.stop(); }
+        self.using_pair = paired;
         if !self.open {
             self.asked = self.kind == PROMPT;
         }
@@ -613,7 +648,6 @@ impl<'a> Locked<'a> {
         if self.link.is_some() {
             return;
         }
-        let access = Access::load(&self.address, self.system, None);
         if matches!(access, Access::Changed) {
             self.shut();
             self.says = changed(&self.name);
@@ -649,7 +683,7 @@ impl<'a> Locked<'a> {
     fn close(&mut self) {
         self.shut();
         self.password.wipe();
-        if self.system == System::Mac || !self.seated {
+        if self.using_pair || self.system == System::Mac || !self.seated {
             self.stop();
         }
     }
@@ -673,6 +707,7 @@ impl<'a> Locked<'a> {
 
     /// The page goes, as Windows shows its desktop.
     fn leave(&mut self) {
+        if self.using_pair { self.stop(); }
         self.shut();
         self.clear();
         self.done = true;
@@ -687,6 +722,7 @@ impl<'a> Locked<'a> {
             self.moved = Instant::now();
         }
         if self.is != is {
+            if is != 0 && self.using_pair && self.open { self.close(); }
             (self.is, self.hidden, fresh) = (is, false, true);
             if is == 0 {
                 self.says.clear();
@@ -781,7 +817,7 @@ impl<'a> Locked<'a> {
         }
         self.says = match end {
             End::Unreachable => format!("{}\n{}", tr!("Can’t reach {name}", name = name), tr!("It may be off or on another network.")),
-            End::Refused if self.system == System::Mac => format!("{}\n{}", tr!("This PC is no longer allowed"),
+            End::Refused if self.using_pair || self.system == System::Mac => format!("{}\n{}", tr!("This PC is no longer allowed"),
                 tr!("Turn on “Sign in remotely” in Laminar on {name}.", name = name)),
             End::Refused => format!("{}\n{}", tr!("This PC is no longer allowed"), tr!("Set it up again here.")),
             End::Busy => tr!("Another device is using this screen").into(),
@@ -920,7 +956,7 @@ impl<'a> Locked<'a> {
         let (text, action) = if !self.says.is_empty() {
             (self.says.clone(), None)
         } else if self.is != 0 && !self.hidden {
-            notice_words(&self.name, self.is, self.allowed)
+            notice_words(&self.name, self.is, self.allowed || self.paired && self.is == 1)
         } else if self.admin && !self.hidden {
             let title = tr!("A window on {name} is running as administrator", name = self.name);
             let more = tr!("Laminar can’t control it. Click another window or the taskbar.");

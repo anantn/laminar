@@ -80,7 +80,10 @@ fn choices(set: &shell::Settings, address: &str) -> Value {
     });
     let system = set.system(address);
     let locked = reach(system, || locked::mac_row(address), || locked::possible().then(|| locked::allowed(address)));
-    json!({"op": "choices", "address": address, "rows": rows.collect::<Vec<_>>(), "locked": locked, "mac": system == locked::System::Mac})
+    let prompts = if system == locked::System::Windows { locked::prompt_row(address) } else { None };
+    let locked = prompts.unwrap_or(locked);
+    let login = if system == locked::System::Windows { locked::pc_row(address) } else { 0 };
+    json!({"op": "choices", "address": address, "rows": rows.collect::<Vec<_>>(), "login": login, "locked": locked, "switch": prompts.is_some(), "mac": system == locked::System::Mac})
 }
 
 /// What a request asks for. A value can be a place in a list that has changed since:

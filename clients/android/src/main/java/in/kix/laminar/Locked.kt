@@ -109,7 +109,7 @@ object LockedCore {
     external fun make(): Long
     external fun finish(run: Long)
     external fun stop(run: Long)
-    external fun login(run: Long, dir: ByteArray, address: ByteArray, host: ByteArray?, by: Hears?): Int
+    external fun login(run: Long, dir: ByteArray, address: ByteArray, prompt: Boolean, host: ByteArray?, by: Hears?): Int
     external fun open(run: Long, kept: ByteArray, host: ByteArray, by: Hears): Int
     /** What to keep goes into `kept`. */
     external fun join(run: Long, host: ByteArray, name: ByteArray, key: ByteArray, by: Hears, kept: ByteArray): Int
@@ -125,15 +125,15 @@ private enum class End { Stopped, Unreachable, Refused, Lost, Disagreed, Busy, J
 
 enum class Login { Off, Paired, Code, Changed }
 
-fun loginChanged(name: String) = F("{name} looks like a different Mac. Remove it here and pair again to sign in remotely.", name)
+fun loginChanged(name: String) = F("{name} looks like a different computer. Remove it here and pair again to sign in remotely.", name)
 private fun loginOff(name: String) = F("Turn on “Sign in remotely” in Laminar on {name}.", name)
 
-fun login(context: Context, computer: String, mac: Boolean): Login {
-    val status = if (mac) LockedCore.login(0, context.filesDir.path.utf8, computer.utf8, null, null) else 0
+fun login(context: Context, computer: String, mac: Boolean, prompt: Boolean = false): Login {
+    val status = LockedCore.login(0, context.filesDir.path.utf8, computer.utf8, !mac && prompt, null, null)
     return when (status) {
         1 -> Login.Paired
         -1 -> Login.Changed
-        0 -> if (Access.of(context, computer) != null) Login.Code else Login.Off
+        0, -3 -> if (Access.of(context, computer) != null) Login.Code else Login.Off
         else -> Login.Off
     }
 }
@@ -164,6 +164,29 @@ class Access(val key: String, val pc: String) {
             of(context, computer)?.let { drop(it.key) }
             kept(context).edit().remove(computer).apply()
         }
+        private fun promptKeys(context: Context) = context.getSharedPreferences("promptKeys", Context.MODE_PRIVATE)
+        fun promptKey(context: Context, computer: String) = promptKeys(context).getString(computer, null)
+        fun unpair(context: Context, computer: String) {
+            forget(context, computer)
+            promptKey(context, computer)?.let { drop(it) }
+            promptKeys(context).edit().remove(computer).apply()
+        }
+        // Only key creation and the public certificate. Signing is the one operation that asks.
+        // Empty: this phone can't have a key, as it has no screen lock.
+        fun offer(context: Context, computer: String): String? = runCatching {
+            val old = promptKey(context, computer)
+            if (old == null && !context.getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure) return ""
+            val public = if (old != null) chip.getCertificate(old).publicKey.encoded else {
+                val (alias, bytes) = make()
+                if (!promptKeys(context).edit().putString(computer, alias).commit()) {
+                    drop(alias)
+                    return null
+                }
+                bytes
+            }
+            android.util.Base64.encodeToString(public, android.util.Base64.NO_WRAP)
+        }.getOrNull()
+
         fun drop(key: String) { runCatching { chip.deleteEntry(key) } }
         fun private(key: String) = chip.getKey(key, null) as? PrivateKey
         /** A new key's name and its public half. It fails without a screen lock. */
@@ -243,8 +266,8 @@ private class Run(private val context: Context, private val reason: String) : He
     }.start()
 
     /** Tries the addresses in turn until one answers. */
-    fun open(computer: String, mac: Boolean, hosts: List<String>, over: (End) -> Unit) = start(over) {
-        val route = login(context, computer, mac)
+    fun open(computer: String, mac: Boolean, prompt: Boolean, hosts: List<String>, over: (End) -> Unit) = start(over) {
+        val route = login(context, computer, mac, prompt)
         if (route == Login.Changed) return@start End.Changed.ordinal
         val access = if (route == Login.Code) Access.of(context, computer) else null
         if (route != Login.Paired && access == null) return@start End.Refused.ordinal
@@ -256,7 +279,10 @@ private class Run(private val context: Context, private val reason: String) : He
                 val kept = access.pc.utf8
                 end = try { LockedCore.open(core, kept, host.utf8, this) } finally { kept.fill(0) }
             } else {
-                end = LockedCore.login(core, context.filesDir.path.utf8, computer.utf8, host.utf8, this)
+                // None on a phone that had no screen lock when it was paired. The PC doesn't ask it to sign.
+                if (prompt) key = Access.promptKey(context, computer) ?: ""
+                end = LockedCore.login(core, context.filesDir.path.utf8, computer.utf8, prompt, host.utf8, this)
+                if (prompt && missing) return@start End.Changed.ordinal
                 if (end == -1) return@start End.Changed.ordinal
             }
         }
@@ -324,9 +350,10 @@ private class Run(private val context: Context, private val reason: String) : He
     }
 
     /** Android's own window for a finger, a face or the screen lock, and then the chip signs. */
+    private var missing = false
     private fun sign(bytes: ByteArray): ByteArray? {
         val signature = runCatching { Signature.getInstance("SHA256withECDSA").apply { initSign(Access.private(key)) } }
-            .getOrElse { Log.w("Laminar", "locked: no key", it); return null }
+            .getOrElse { Log.w("Laminar", "locked: no key", it); missing = true; return null }
         val answer = SynchronousQueue<List<Signature>>()
         main.post {
             if (stopped) return@post Thread { answer.put(listOf()) }.start()
@@ -403,6 +430,8 @@ class LockedLink(private val context: Context) {
     private var place = ""
     private var seen = false
     private var cleared = false
+    private var paired = false
+    private var prompting = false
     var mac = false
         private set
     /** The desktop is back or someone has signed in. */
@@ -411,7 +440,10 @@ class LockedLink(private val context: Context) {
     /** `session` as in `told`. */
     fun show(computer: String, title: String, hosts: List<String>, mac: Boolean, session: Int, then: () -> Unit) {
         if (mac && session >= 0) return
-        if (computer != place || mac != this.mac) stop()
+        val usePairing = login(context, computer, mac, session == 2) == Login.Paired
+        if (computer != place || mac != this.mac || usePairing != paired || prompting != (session == 2)) stop()
+        prompting = session == 2
+        paired = usePairing
         this.mac = mac
         place = computer
         says = ""
@@ -458,7 +490,7 @@ class LockedLink(private val context: Context) {
                 if (why == 2) says = F("{name} didn’t accept that", name)
                 if (why == 1 && kind == 1) says = T("Nothing was pressed")
             }
-            it.open(computer, mac, hosts.map(::bare).distinct(), ::end)
+            it.open(computer, mac, session == 2, hosts.map(::bare).distinct(), ::end)
         }
     }
     /** Nobody has a session, and there is no screen to sign in on either. */
@@ -467,7 +499,7 @@ class LockedLink(private val context: Context) {
         Handler(Looper.getMainLooper()).postDelayed({ if (run === mine && session < 0 && waits) leave() }, 6000)
     }
     private fun leave() {
-        if (mac) stop() else {
+        if (mac || paired) stop() else {
             shut()
             clear()
         }
@@ -480,6 +512,7 @@ class LockedLink(private val context: Context) {
         // Connecting again takes a while, and the fingers may not have stopped since.
         if (session < 0 && locked >= 0 && closed != 0L && SystemClock.uptimeMillis() - closed < 60_000) closed = SystemClock.uptimeMillis()
         session = locked
+        if (paired && locked > 0 && (locked == 2) != prompting && run != null) stop()
         if (locked < 0) soon()
         if (locked == 0 && waits) Handler(Looper.getMainLooper()).postDelayed({ if (session == 0 && waits) leave() }, 1000)
     }
@@ -487,7 +520,7 @@ class LockedLink(private val context: Context) {
     fun close() {
         shut()
         password = ""
-        if (mac || !seated) stop()
+        if (mac || paired || !seated) stop()
     }
     fun stop() {
         run?.stop()
@@ -508,8 +541,8 @@ class LockedLink(private val context: Context) {
         seated = false
         if (shown) when (end) {
             End.Unreachable -> over(F("Can’t reach {name}", name) + "\n" + T("It may be off or on another network."))
-            End.Changed -> over(loginChanged(name))
-            End.Refused -> over(T("This phone is no longer allowed") + "\n" + if (mac) loginOff(name) else T("Set it up again here."))
+            End.Changed -> over(if (prompting) T("Remove this computer and pair again.") else loginChanged(name))
+            End.Refused -> over(T("This phone is no longer allowed") + "\n" + if (mac || paired) loginOff(name) else T("Set it up again here."))
             End.Busy -> over(T("Another device is using this screen"))
             // The login window can disappear with its connection.
             End.Lost -> if (signingIn) done() else over(F("Lost connection to {name}", name))
@@ -638,7 +671,15 @@ fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedL
         }
     }
     val context = LocalContext.current
-    val allowed = remember(locked) { locked != 0 && Access.of(context, computer) != null }
+    var allowed by remember(locked, computer) { mutableStateOf(false) }
+    LaunchedEffect(locked, computer) {
+        while (locked != 0) {
+            val route = login(context, computer, false, locked == 2)
+            allowed = route == Login.Paired || route == Login.Code
+            if (allowed || locked == 2) break
+            delay(1000)
+        }
+    }
     LaunchedEffect(locked) { if (locked == 0) link.says = "" }
     if (link.open) return
     Box(
@@ -861,11 +902,31 @@ fun LockedRow(computer: String, title: String, addresses: List<String>, mac: Boo
     var allowed by remember(computer) { mutableStateOf(Access.of(context, computer) != null) }
     var setting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    val reach = F("Use {name} when it’s locked", title)
+    val route = login(context, computer, false)
+    val note = when (route) {
+        Login.Paired -> null
+        Login.Changed -> loginChanged(title)
+        else -> loginOff(title)
+    }
+    Row(null, T("Sign in remotely"), note) {
+        end(when (route) {
+            Login.Paired -> T("On")
+            Login.Changed -> T("Changed")
+            else -> T("Off")
+        })
+    }
+    val reach = T("Permission prompts")
+    val status = LockedCore.login(0, context.filesDir.path.utf8, computer.utf8, true, null, null)
+    if (status == 1 || status == -1 || status == -3 && !allowed) {
+        Row(null, reach, if (status == -1) T("Remove this computer and pair again.") else null) {
+            end(if (status == 1) T("On") else T("Off"))
+        }
+        return
+    }
     Row({ if (allowed) menu = true else setting = true }, reach) {
         end(if (allowed) T("On") else T("Set up"))
         DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem({ Text(T("Set up again")) }, { menu = false; setting = true })
+            if (status == 0) DropdownMenuItem({ Text(T("Set up again")) }, { menu = false; setting = true })
             DropdownMenuItem({ Text(T("Turn off"), color = coral) }, { menu = false; Access.forget(context, computer); allowed = false })
         }
     }

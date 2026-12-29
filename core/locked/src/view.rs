@@ -71,6 +71,8 @@ struct Up {
 pub struct View {
     step: Step,
     login: bool,
+    windows: bool,
+    prompt: bool,
     up: Option<Up>,
     /// The highest number a picture had, of any screen.
     last: Option<Picture>,
@@ -84,12 +86,23 @@ impl View {
     pub fn new(key: &Key, pc: &Public, now: u64) -> Result<(View, Vec<u8>)> {
         let (dial, first) = Dial::new(key, pc)?;
         let step = Step::Dialing(dial, now + ANSWER);
-        Ok((View { step, login: false, up: None, last: None, said: now, asked: now, heard: now }, first.to_vec()))
+        Ok((View { step, login: false, windows: false, prompt: false, up: None, last: None, said: now, asked: now, heard: now }, first.to_vec()))
     }
     /// Only for a Mac pinned through ordinary pairing. A code always uses new().
     pub fn login(key: &Key, mac: &Public, now: u64) -> Result<(View, Vec<u8>)> {
         let (mut view, first) = Self::new(key, mac, now)?;
         view.login = true;
+        Ok((view, first))
+    }
+    pub fn paired(key: &Key, pc: &Public, now: u64) -> Result<(View, Vec<u8>)> {
+        let (mut view, first) = Self::login(key, pc, now)?;
+        view.windows = true;
+        Ok((view, first))
+    }
+    pub fn prompt(key: &Key, pc: &Public, now: u64, sign: bool) -> Result<(View, Vec<u8>)> {
+        let (mut view, first) = Self::new(key, pc, now)?;
+        view.prompt = true;
+        view.login = !sign;
         Ok((view, first))
     }
     fn say(&mut self, ask: Ask, now: u64) -> Result<Vec<u8>> {
@@ -112,7 +125,7 @@ impl View {
                 let (line, mark) = dial.finish(record)?;
                 if self.login {
                     self.step = Step::Asked(line, now + ANSWER);
-                    return Ok((Some(self.say(Ask::Here, now)?), None));
+                    return Ok((Some(self.say(if self.windows { Ask::Paired } else { Ask::Here }, now)?), None));
                 }
                 self.step = Step::Asking(line);
                 let here = self.say(Ask::Here, now)?;
@@ -142,7 +155,11 @@ impl View {
             Tell::Ready | Tell::Busy => return Err(Bad),
             Tell::Still => return Ok((None, None)),
             Tell::Begin { screen, kind, width, height } => {
-                sure(!self.login || kind == Kind::SignIn)?;
+                if self.prompt {
+                    sure(kind == Kind::Prompt)?;
+                } else {
+                    sure(!self.login || kind == Kind::SignIn || self.windows && kind == Kind::Lock)?;
+                }
                 let size = (width, height);
                 self.up = Some(Up { screen, kind, size, coming: None, whole: None, shown: None, since: 0, next_click: 0 });
                 Show::Begin { kind, width, height }

@@ -100,6 +100,8 @@ public sealed partial class MainWindow : Window
         var add = new KeyboardAccelerator { Key = Windows.System.VirtualKey.N, Modifiers = Windows.System.VirtualKeyModifiers.Control };
         add.Invoked += (sender, args) => { args.Handled = true; _ = AddAsync(); };
         Nav.KeyboardAccelerators.Add(add);
+        // Its tip would come up over whatever part of the window the pointer is on.
+        Nav.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
     }
 
     double Dpi() => Native.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
@@ -467,13 +469,20 @@ public sealed partial class MainWindow : Window
         };
         var mac = IsMac(c.Address);
         var name = NameOf(c);
+        var login = known && now.TryGetProperty("login", out var valueLogin) ? valueLogin.GetInt32() : 0;
+        PcLoginCard.Visibility = Shown(!mac && login > 0);
+        PcLoginValue.Text = login == 5 ? T("Changed") : login == 4 ? T("On") : T("Off");
+        PcLoginNote.Visibility = Shown(login != 4);
+        PcLoginNote.Text = login == 5
+            ? F($"{name} looks like a different PC. Remove it here and pair again to sign in remotely.")
+            : F($"Turn on “Sign in remotely” in Laminar on {name}.");
         LockedTitle.Text = ReachTitle(name, mac);
         LockedCard.Visibility = Shown(reach > 0);
         LockedSetUp.Visibility = Shown(!mac && reach == 1);
         LockedOn.Visibility = Shown(reach == 2);
-        LockedAgain.Visibility = Shown(!mac);
-        LockedValue.Visibility = Shown(mac && reach != 2);
-        LockedValue.Text = reach == 4 ? T("On") : T("Off");
+        LockedAgain.Visibility = Shown(!mac && !(known && now.TryGetProperty("switch", out var hasSwitch) && hasSwitch.GetBoolean()));
+        LockedValue.Visibility = Shown(mac && reach != 2 || !mac && reach >= 3);
+        LockedValue.Text = !mac && reach == 5 ? T("Changed") : reach == 4 ? T("On") : T("Off");
         LockedNote.Visibility = Shown(mac && reach is 1 or 3 or 5);
         LockedNote.Text = reach == 5
             ? F($"{name} looks like a different Mac. Remove it here and pair again to sign in remotely.")
@@ -530,7 +539,7 @@ public sealed partial class MainWindow : Window
         (choices.TryGetValue(address, out var now) && now.TryGetProperty("mac", out var mac) && mac.GetBoolean());
 
     static string ReachTitle(string name, bool mac) =>
-        mac ? T("Sign in remotely") : F($"Use {name} when it’s locked");
+        mac ? T("Sign in remotely") : T("Permission prompts");
 
     /// Hears the digits and the end while this PC is being let in.
     Action<JsonElement>? joined;
@@ -599,6 +608,72 @@ public sealed partial class MainWindow : Window
         bridge.Send(new { op = "join-stop" });
     }
 
+    bool loginBusy;
+    string loginState = "";
+    static string LoginNote => T("Paired devices can approve administrator permission prompts, see account names, and restart this PC. Accounts with a password still need it.");
+    static string LoginOffer => T("Unlock this PC and sign in from your paired devices. They can approve administrator permission prompts, see account names, and restart this PC. Accounts with a password still need it.");
+
+    void ShowLogin(ShareStatus? st)
+    {
+        var on = LetIn.Login;
+        var possible = st?.LoginPossible == true;
+        var first = !on && possible && !store.Preferences.AskedAboutLogin;
+        var note = st is null ? T("Sharing is off, but paired devices can still reach this PC’s sign-in screen.")
+            : !possible ? T("Other devices can only watch. Let them control this PC first.") : first ? LoginOffer : LoginNote;
+        if (on && possible && st?.Login.Pending is { Count: > 0 } devices)
+        {
+            var names = string.Join(", ", devices);
+            note += "\n" + (devices.Count == 1 ? F($"Connect once from {names} so it can sign in remotely.")
+                : F($"Connect once from each of these so they can sign in remotely: {names}."));
+        }
+        LoginCard.Visibility = Shown(st is not null && LetIn.Here);
+        LoginOffCard.Visibility = Shown(st is null && on);
+        var state = $"{on} {first} {loginBusy} {possible} {st is null} {note}";
+        if (loginState == state) return;
+        loginState = state;
+        var list = st is null ? LoginOffList : LoginList;
+        list.Children.Clear();
+        if (first)
+        {
+            var later = new Button { Content = T("Not now") };
+            later.Click += (_, _) => { store.Change(s => s.Preferences.AskedAboutLogin = true); ShowLogin(share.Shown); };
+            var turn = new Button { Content = T("Turn on…") };
+            turn.Click += async (_, _) => await ChangeLogin(true);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+                Spacing = 8, Margin = new Thickness(16, 0, 16, 12) };
+            turn.IsEnabled = later.IsEnabled = !loginBusy;
+            actions.Children.Add(later);
+            actions.Children.Add(turn);
+            list.Children.Add(Row("\uE72E", T("Sign in remotely?"), note, null, false));
+            list.Children.Add(actions);
+        }
+        else
+        {
+            var turn = new ToggleSwitch { IsOn = on, IsEnabled = !loginBusy && (on || possible),
+                Style = (Style)Application.Current.Resources["RowSwitch"] };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(turn, T("Sign in remotely"));
+            turn.Toggled += async (_, _) => await ChangeLogin(turn.IsOn);
+            list.Children.Add(Row("\uE72E", T("Sign in remotely"), note, turn, false));
+        }
+    }
+
+    async Task ChangeLogin(bool on)
+    {
+        if (loginBusy) return;
+        loginBusy = true;
+        ShowLogin(share.Shown);
+        try
+        {
+            if (!await AskAtThisPC()) return;
+            store.Change(s => s.Preferences.AskedAboutLogin = true);
+            int code;
+            using (Busy(Asking)) code = await LetIn.Switch(on);
+            if (code == 1 || code == 0 && LetIn.Login != on)
+                share.Refuse(on ? T("Couldn’t turn on remote sign-in. Try again.") : T("Couldn’t turn off remote sign-in. Try again."));
+        }
+        finally { loginBusy = false; ShowLogin(share.Shown); ShowLetIn(); }
+    }
+
     /// Who may use this PC's own locked screens. An administrator changes it.
     string letIn = "";
     int letInAgain;
@@ -606,22 +681,19 @@ public sealed partial class MainWindow : Window
     {
         var devices = LetIn.Here ? LetIn.Devices() : [];
         var on = share.Shown is not null;
-        LetInPart.Visibility = Shown(LetIn.Here);
         // With sharing off the service still answers those who are let in.
-        LetInOffPart.Visibility = Shown(!on && LetIn.Here && devices is not { Count: 0 });
         var list = on ? LetInList : LetInOffList;
         // Only when they change: this is called often, and a button may be waiting.
-        var now = (devices is null ? "?" : string.Join("\n", devices.Select(d => $"{d.Id} {d.Name}"))) + letInAgain + on;
+        var now = (devices is null ? "?" : string.Join("\n", devices.Select(d => $"{d.Id} {d.Name}"))) + letInAgain + on + LetIn.Login;
         if (!LetIn.Here || now == letIn) return;
         letIn = now;
+        LetInPart.Visibility = Shown(on && devices is not { Count: 0 });
+        LetInOffPart.Visibility = Shown(!on && devices is not { Count: 0 });
         list.Children.Clear();
-        var add = new Button { Content = T("Allow a device…") };
-        add.Click += async (_, _) => await RunLetIn("let", add);
-        if (on) list.Children.Add(Row("\uE72E", T("Allowed devices"), T("You must be at this PC to allow a device. Windows will ask for permission."), add, false));
         if (devices is null)
         {
             var all = new Button { Content = T("Remove all") };
-            all.Click += async (_, _) => await RunLetIn("remove", all);
+            all.Click += async (_, _) => await RunLetIn("clear", all);
             list.Children.Add(Row("\uE7BA", T("Can’t read the list of allowed devices"), "", all, false));
         }
         foreach (var d in devices ?? [])
@@ -629,9 +701,7 @@ public sealed partial class MainWindow : Window
             var remove = new Button { Content = T("Remove"), Margin = new Thickness(0, 0, -11, 0), Style = (Style)Application.Current.Resources["SubtleButtonStyle"] };
             remove.Click += async (_, _) =>
             {
-                // With the last one goes the service itself, in one question of Windows'.
-                var last = LetIn.Devices() is [var only] && only.Id == d.Id;
-                await RunLetIn(last ? "remove" : $"off {d.Id}", remove);
+                await RunLetIn($"off {d.Id}", remove);
             };
             list.Children.Add(Row("\uE8EA", d.Name, "", remove, false));
         }
@@ -640,7 +710,9 @@ public sealed partial class MainWindow : Window
         if (!await LetIn.Old() || now != letIn) return;
         var renew = new Button { Content = T("Update") };
         renew.Click += async (_, _) => await RunLetIn("setup", renew);
-        list.Children.Insert(on ? 1 : 0, Row("\uE895", T("An update is ready"), "", renew, false));
+        if (on) LetInPart.Visibility = Visibility.Visible;
+        else LetInOffPart.Visibility = Visibility.Visible;
+        list.Children.Insert(0, Row("\uE895", T("An update is ready"), "", renew, false));
         Lines(list);
     }
     async Task<bool> AskAtThisPC()
@@ -699,7 +771,7 @@ public sealed partial class MainWindow : Window
         still.CloseButtonText = names is null ? T("Cancel") : T("Keep");
         still.DefaultButton = ContentDialogButton.None;
         if (await still.ShowAsync() != ContentDialogResult.Primary) return;
-        await RunLetIn("remove");
+        await RunLetIn("clear");
         await SayStillLetIn(); // declined, or it didn't work
     }
 
@@ -809,7 +881,11 @@ public sealed partial class MainWindow : Window
                 case "waking": // it didn't answer, and may sleep
                     live.State = State.Waking;
                     break;
+                case "login":
+                    bridge.Send(new { op = "choices", address });
+                    break;
                 case "connected":
+                    bridge.Send(new { op = "choices", address });
                     live.State = State.Streaming;
                     store.Change(s => s.For(address).LastConnected = DateTimeOffset.Now);
                     done?.Invoke(null);
@@ -1099,6 +1175,8 @@ public sealed partial class MainWindow : Window
         if (screen is "share-ready" or "share-ask" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
         if (screen == "share-dictation-ready") (status.Dictation.State, status.Dictation.Have) = ("ready", status.Dictation.Total);
         if (screen == "share-dictation-failed") (status.Dictation.State, status.Dictation.Why) = ("failed", "Connection lost."); // English
+        status.LoginPossible = true;
+        if (screen == "share-more") status.Login.Keys[status.Devices[1].Id] = "preview";
         if (screen == "share-news") status.News = [new() { By = "Sam’s iPhone", Name = "Sam’s Apple TV" }];
         if (screen == "share-ask") status.Requests = [new() { Id = 3, Name = "Sam’s Apple TV", Address = "192.168.1.77", Via = "network" }];
         if (screen == "share-alone") (status.Addresses, status.Waiting) = ([], "tailscale"); // nobody can reach this PC yet
@@ -1205,6 +1283,7 @@ public sealed partial class MainWindow : Window
         ShareOff.Visibility = st is null ? Visibility.Visible : Visibility.Collapsed;
         ShareOn.Visibility = st is null ? Visibility.Collapsed : Visibility.Visible;
         ShowLetIn();
+        ShowLogin(st);
         if (st is null) return;
         ViewerCard.Visibility = st.Viewer is null ? Visibility.Collapsed : Visibility.Visible;
         ViewerText.Text = st.Viewer is null ? "" : st.Controlling ? F($"{st.Viewer} is in control") : F($"{st.Viewer} is watching");
@@ -1241,7 +1320,28 @@ public sealed partial class MainWindow : Window
                     await SayStillLetIn();
                 }
             };
-            DeviceList.Children.Add(Row("\uE8EA", d.Name, seen, remove, d.Live));
+            UIElement actions = remove;
+            if (LetIn.Login && st.Login.Keys.TryGetValue(d.Id, out var key))
+            {
+                seen += "\n" + T("Can’t answer permission prompts yet.");
+                var allow = new Button { Content = T("Allow…") };
+                allow.Click += async (_, _) =>
+                {
+                    if (loginBusy) return;
+                    loginBusy = true;
+                    allow.IsEnabled = false;
+                    try
+                    {
+                        if (!await AskAtThisPC()) return;
+                        int code;
+                        using (Busy(Asking)) code = await LetIn.Switch(true, key);
+                        if (code == 1) share.Refuse(T("Couldn’t allow this device. Connect from it and try again."));
+                    }
+                    finally { loginBusy = false; allow.IsEnabled = true; ShowLogin(share.Shown); }
+                };
+                actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { allow, remove } };
+            }
+            DeviceList.Children.Add(Row("\uE8EA", d.Name, seen, actions, d.Live));
         }
         StepList.Children.Clear();
         NeedList.Children.Clear();

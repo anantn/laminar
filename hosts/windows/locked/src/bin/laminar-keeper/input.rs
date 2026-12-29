@@ -1,9 +1,9 @@
 //! Whole presses and whole clicks, each in one call, so nothing stays held
-//! down. The thread is attached to Winlogon's desktop, and Windows refuses all
-//! of it while another one is up.
+//! down. Check again for each submission, including recovery after a short write.
 use laminar_locked::say::{Ask, Key, Spot};
 use windows::Win32::{
     Foundation::RECT,
+    System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_TIME_CRITICAL},
     UI::{
         Input::KeyboardAndMouse::{
             INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
@@ -17,8 +17,9 @@ use windows::Win32::{
 };
 
 /// Does it, on the display that lies there on the PC's desktop. False: Windows
-/// didn't take it.
-pub fn act(ask: &Ask, at: RECT) -> bool {
+/// didn't take it. `awake`: the window it is for takes its input at once. Windows gives a click
+/// that a busy window hasn't taken yet to another that has come up over it in the meantime.
+pub fn act(ask: &Ask, at: RECT, awake: impl Fn() -> bool, safe: impl Fn() -> bool) -> bool {
     let mut all = Vec::new();
     match ask {
         Ask::Press(_, key) => press(*key, &mut all),
@@ -47,18 +48,42 @@ pub fn act(ask: &Ask, at: RECT) -> bool {
         Ask::Turn { at: spot, steps, .. } => {
             all.extend([mouse(at, spot, MOUSEEVENTF_MOVE, 0), mouse(at, spot, MOUSEEVENTF_WHEEL, *steps as i32 * 120)]);
         }
-        Ask::Here | Ask::Still | Ask::Agreed(_) | Ask::Drawn(_) => return true,
+        Ask::Paired | Ask::Here | Ask::Still | Ask::Agreed(_) | Ask::Drawn(_) => return true,
     }
+    // On a busy PC another thread could take the processor between the look and the
+    // press, for long enough that a prompt is there in the meantime.
+    let _now = Urgent::new();
     // Safety: a list of plain records.
+    if !awake() || !safe() { return false; }
     let taken = unsafe { SendInput(&all, size_of::<INPUT>() as i32) } as usize;
+    if !safe() { return false; }
     if taken < all.len() && taken > 0 {
         // Broken off in the middle: whatever went down comes up again.
         let ups: Vec<_> = all.into_iter().skip(taken).filter(up).collect();
         // Safety: the same.
+        if !safe() { return false; }
         unsafe { SendInput(&ups, size_of::<INPUT>() as i32) };
+        let _ = safe();
         return false;
     }
     taken > 0 || all.is_empty()
+}
+struct Urgent(THREAD_PRIORITY);
+impl Urgent {
+    fn new() -> Self {
+        // Safety: it only changes this thread, until the value is dropped.
+        unsafe {
+            let before = GetThreadPriority(GetCurrentThread());
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+            Urgent(THREAD_PRIORITY(before))
+        }
+    }
+}
+impl Drop for Urgent {
+    fn drop(&mut self) {
+        // Safety: the same.
+        unsafe { let _ = SetThreadPriority(GetCurrentThread(), self.0); }
+    }
 }
 fn up(what: &INPUT) -> bool {
     // Safety: the type says which of the two it is.

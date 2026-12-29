@@ -729,10 +729,13 @@ fn dial(
         // The redial for this stream: automatic dials with what this one used.
         let redial_to = address.clone();
         let shown = monitor.clone();
+        let updated = std::sync::Arc::new(std::sync::Mutex::new(None::<Vec<u8>>));
+        let verified = updated.clone();
         let make_redial = move |saved: Vec<u8>| {
+            let verified = verified.clone();
             let (address, shown) = (redial_to.clone(), shown.clone());
             laminar_live::viewer::Redial::new(move || {
-                let mut saved = saved.clone();
+                let mut saved = verified.lock().unwrap().clone().unwrap_or_else(|| saved.clone());
                 Viewer::dial(&dial_at(&address, &saved)?, "", &mut saved, Some(display), screen, speakers, max_bps, game_hz, false, "", &shown, compare, av1)
                     .map(|d| (d, saved))
             })
@@ -897,14 +900,22 @@ fn dial(
         if deck() {
             app.trackpad = trackpad::Trackpad::open();
         }
+        // Only a Mac's login window is looked for beside a stream, and a stream changes no Mac's pairing.
+        let looks = host.clone();
         let result = app.stream(
             &mut viewer,
             &mut streamed,
-            &host,
+            &looks,
             #[cfg(not(target_vendor = "apple"))]
             gpu.as_ref(),
             #[cfg(windows)]
             display,
+            |bytes| {
+                *updated.lock().unwrap() = Some(bytes.clone());
+                host.saved = bytes;
+                let _ = keep_opened(&host, hosts, path, true);
+                emit(serde_json::json!({"event":"login", "address":host.address}));
+            },
         );
         // Dictation ends with its connection, and nobody says any more
         // whether an app listens. That switch was a yes to waiting for one:
@@ -1508,7 +1519,7 @@ impl App {
         while taken || page.open || start.elapsed() < delay {
             let offer = self.v1_look.as_mut().and_then(|l| l.shown(streamed && !lost(since)));
             let away = matches!(offer, Some(locked::Offer::SignIn | locked::Offer::Unlock));
-            page.poll(None);
+            page.poll((cause == laminar_live::ASKING).then_some(2));
             if page.done {
                 self.v1_since = None;
                 self.v1_signed = Some(locked::signed_in(self.v1_system));

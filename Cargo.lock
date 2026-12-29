@@ -1242,6 +1242,7 @@ dependencies = [
 name = "laminar-locked"
 version = "0.15.0"
 dependencies = [
+ "base64ct",
  "laminar-code",
  "p256",
  "rsa",

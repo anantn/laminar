@@ -2076,7 +2076,7 @@ impl Live {
             // A host that takes no input opens nothing either.
             if self.adapter.inject.is_some() && !self.gate.alone {
                 hello.launchers = self.launch.offer();
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 { hello.login = crate::login::offer(); }
             }
             hello.width = self.w;
@@ -2099,6 +2099,17 @@ impl Live {
             // The app knows a better one: phones and TVs are all "localhost".
             if !self.gate.asks.name.is_empty() {
                 hello.computer.clone_from(&self.gate.asks.name);
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                use laminar_locked::person::Offer;
+                let person = match &self.person_key {
+                    Some(key) if key.is_empty() => Offer::Bare,
+                    Some(key) => Offer::P256(key.clone()),
+                    None if cfg!(any(target_os = "android", target_os = "macos", target_os = "ios")) => Offer::Pending,
+                    None => Offer::Bare,
+                };
+                hello.person_key = Some(serde_json::to_value(person)?);
             }
             hello.pc_screen = settings.pc_screen == 1;
             if hello.pc_screen {

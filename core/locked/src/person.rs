@@ -4,6 +4,7 @@
 //! after Face ID, Touch ID, a fingerprint or Windows Hello. What it signs is the
 //! mark of this handshake, so the signature is good for nothing else.
 use crate::{Bad, Result, line::Mark, sure};
+use base64ct::{Base64, Encoding};
 use p256::{ecdsa, pkcs8::DecodePublicKey};
 use rsa::traits::PublicKeyParts;
 use serde::{Deserialize, Serialize};
@@ -67,6 +68,33 @@ impl Person {
                 .verify(rsa::Pkcs1v15Sign::new::<Sha256>(), &Sha256::digest(said), signature)
                 .map_err(|_| Bad),
         }
+    }
+}
+
+/// Compact enough for a pairing. Only an explicit Bare means no chip.
+/// A missing field (including an older viewer) can never grant prompts.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Offer {
+    #[default]
+    Pending,
+    Bare,
+    P256(String),
+    Rsa(String),
+}
+impl Offer {
+    pub fn pending(&self) -> bool { *self == Self::Pending }
+
+    pub fn person(&self) -> Result<Option<Person>> {
+        let (kind, text) = match self {
+            Self::Pending => return Err(Bad),
+            Self::Bare => return Ok(None),
+            Self::P256(text) => (Kind::P256, text),
+            Self::Rsa(text) => (Kind::Rsa, text),
+        };
+        sure(text.len() <= PUBLIC.div_ceil(3) * 4)?;
+        let person = Person { kind, public: Base64::decode_vec(text).map_err(|_| Bad)? };
+        person.sound()?;
+        Ok(Some(person))
     }
 }
 

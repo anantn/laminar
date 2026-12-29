@@ -88,11 +88,19 @@ public sealed class BrowserPage
     };
 }
 
+public sealed class LoginStatus
+{
+    [JsonPropertyName("pending")] public List<string> Pending { get; set; } = [];
+    [JsonPropertyName("keys")] public Dictionary<string, string> Keys { get; set; } = [];
+}
+
 public sealed class ShareStatus
 {
     [JsonPropertyName("state")] public string State { get; set; } = "";
     [JsonPropertyName("name")] public string Name { get; set; } = "";
     [JsonPropertyName("viewer")] public string? Viewer { get; set; }
+    [JsonPropertyName("login_possible")] public bool LoginPossible { get; set; }
+    [JsonPropertyName("login_status")] public LoginStatus Login { get; set; } = new();
     [JsonPropertyName("controlling")] public bool Controlling { get; set; }
     [JsonPropertyName("stats")] public string Stats { get; set; } = "";
     [JsonPropertyName("allow_pairing")] public bool AllowPairing { get; set; } = true;

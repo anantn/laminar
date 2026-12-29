@@ -7,6 +7,14 @@
   "login_pending": [
     "iPhone"
   ],
+  "login_status": {
+    "pending": [
+      "iPhone"
+    ],
+    "keys": {
+      "000000000000002a": "key"
+    }
+  },
   "stats": "1280×800 · 60 fps · 11 ms",
   "allow_pairing": true,
   "audio": true,

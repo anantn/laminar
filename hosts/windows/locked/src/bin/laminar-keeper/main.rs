@@ -1,5 +1,4 @@
-//! The service, and the hand it starts. Both run as LocalSystem, neither has a
-//! socket.
+//! The service, and the hand it starts. Only the door accepts connections.
 #![windows_subsystem = "windows"]
 #[cfg(windows)]
 mod hand;

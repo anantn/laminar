@@ -94,6 +94,17 @@
               <InfoBar x:Name="ErrorBar" Severity="Error" IsOpen="False" Margin="0,0,0,8" />
               <!-- What to connect with: the rows the viewer gives for every computer (ShowChoices). -->
               <StackPanel x:Name="ChoiceRows" Spacing="4" />
+              <Border x:Name="PcLoginCard" Style="{StaticResource Card}" Visibility="Collapsed">
+                <Grid ColumnSpacing="16">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <FontIcon Glyph="&#xE72E;" FontSize="20" VerticalAlignment="Center"/>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="{local:Tr Text='Sign in remotely'}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="PcLoginNote" Style="{StaticResource CardNote}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <TextBlock x:Name="PcLoginValue" Grid.Column="2" VerticalAlignment="Center"/>
+                </Grid>
+              </Border>
               <Border x:Name="LockedCard" Style="{StaticResource Card}" Visibility="Collapsed">
                 <Grid ColumnSpacing="16">
                   <Grid.ColumnDefinitions>
@@ -186,6 +197,9 @@
               </StackPanel>
             </Border>
 
+            <Border x:Name="LoginOffCard" Style="{StaticResource Group}" Visibility="Collapsed">
+              <StackPanel x:Name="LoginOffList"/>
+            </Border>
             <!-- Devices that were let in can still use this PC when it's locked, so they are here too -->
             <StackPanel x:Name="LetInOffPart" Spacing="12" Visibility="Collapsed">
               <TextBlock Text="{local:Tr Text='Use this PC when it’s locked'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
@@ -313,7 +327,10 @@
               <TextBlock Text="{local:Tr Text='Paired devices'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
               <Border Style="{StaticResource Group}"><StackPanel x:Name="DeviceList" /></Border>
 
-              <StackPanel x:Name="LetInPart" Spacing="12">
+              <Border x:Name="LoginCard" Style="{StaticResource Group}" Visibility="Collapsed">
+                <StackPanel x:Name="LoginList"/>
+              </Border>
+              <StackPanel x:Name="LetInPart" Spacing="12" Visibility="Collapsed">
                 <TextBlock Text="{local:Tr Text='Use this PC when it’s locked'}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,-4" />
                 <Border Style="{StaticResource Group}"><StackPanel x:Name="LetInList" /></Border>
               </StackPanel>

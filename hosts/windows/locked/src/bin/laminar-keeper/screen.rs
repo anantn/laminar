@@ -34,14 +34,16 @@ use windows::{
 };
 
 /// Is the desktop that takes input now Winlogon's?
-pub fn protected() -> bool {
+pub fn protected() -> bool { active("Winlogon") }
+
+pub fn active(expected: &str) -> bool {
     // Safety: a buffer of the size that is given, and the handle is closed.
     unsafe {
         let Ok(desk) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) else { return false };
         let (mut name, mut n) = ([0u16; 64], 0);
         let known = GetUserObjectInformationW(HANDLE(desk.0), UOI_NAME, Some(name.as_mut_ptr().cast()), 128, Some(&mut n));
         let _ = CloseDesktop(desk);
-        known.is_ok() && win::text(&name) == "Winlogon"
+        known.is_ok() && win::text(&name) == expected
     }
 }
 
@@ -278,4 +280,142 @@ impl Screen {
         self.sent.clone_from(&self.now);
         parts
     }
+}
+
+/// A foreground test misses a consent process starting behind LogonUI. This asks the kernel
+/// itself: the list of Windows' session service comes tens of milliseconds late on a busy PC.
+pub fn clear(session: u32) -> bool {
+    prompts(session).is_some_and(|all| all.is_empty())
+}
+/// Windows' consent processes in this session. None: it can't be told.
+fn prompts(session: u32) -> Option<Vec<u32>> {
+    use windows::Win32::{
+        Foundation::ERROR_NO_MORE_FILES,
+        System::{
+            Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+            RemoteDesktop::ProcessIdToSessionId,
+        },
+    };
+    // Safety: plain records, and the handle closes at the end.
+    unsafe {
+        let list = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?);
+        let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(list.0, &mut p);
+        let mut all = vec![];
+        more.as_ref().ok()?;
+        while more.is_ok() {
+            // One that has gone, or that can't be asked, counts as here and as Windows' own.
+            if win::text(&p.szExeFile).eq_ignore_ascii_case("consent.exe") {
+                let mut at = session;
+                let _ = ProcessIdToSessionId(p.th32ProcessID, &mut at);
+                if at == session && program(p.th32ProcessID).is_none_or(|path| path.eq_ignore_ascii_case(r"\consent.exe")) {
+                    all.push(p.th32ProcessID);
+                }
+            }
+            more = Process32NextW(list.0, &mut p);
+        }
+        more.is_err_and(|e| e.code() == ERROR_NO_MORE_FILES.to_hresult()).then_some(all)
+    }
+}
+/// Windows shows no prompt while the PC is locked: one that is asked for then waits behind the
+/// lock screen, for hours if it has to, and nobody could unlock from afar. Ending it is a No.
+pub fn decline_waiting(session: u32) -> usize {
+    use windows::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
+    if !locked(session) { return 0; }
+    let all = prompts(session).unwrap_or_default();
+    all.into_iter().filter(|&process| {
+        // Safety: the handle keeps the process its number stood for, and it is asked once more.
+        unsafe {
+            let Ok(it) = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, process) else { return false };
+            let it = Handle(it);
+            program(process).is_some_and(|path| path.eq_ignore_ascii_case(r"\consent.exe")) && locked(session)
+                && TerminateProcess(it.0, 1).is_ok()
+        }
+    }).count()
+}
+
+fn locked(session: u32) -> bool {
+    use windows::Win32::System::RemoteDesktop::*;
+    unsafe {
+        let (mut data, mut size) = (PWSTR::null(), 0);
+        if WTSQuerySessionInformationW(None, session, WTSSessionInfoEx, &mut data, &mut size).is_err() {
+            return false;
+        }
+        let info = data.0.cast::<WTSINFOEXW>();
+        let locked = !info.is_null() && size as usize >= size_of::<WTSINFOEXW>() && (*info).Level == 1
+            && (*info).Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32;
+        WTSFreeMemory(data.0.cast());
+        locked
+    }
+}
+
+pub fn login(session: u32, signed_in: bool, expected: Option<(usize, u32)>) -> bool {
+    let Some((window, pid)) = expected else { return false };
+    // The lock state comes from a service and takes its time, so the look for a prompt is after it.
+    protected() && (!signed_in || locked(session)) && program(pid).is_some_and(|path| path.eq_ignore_ascii_case(r"\logonui.exe"))
+        && clear(session) && foremost(window, pid) && protected()
+}
+
+/// Do the thread that gets the clicks and the one that gets the keys take messages now?
+pub fn awake(window: usize) -> bool {
+    use windows::Win32::{Foundation::WPARAM, UI::WindowsAndMessaging::{GetForegroundWindow, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL}};
+    // Safety: a message without contents. A window that has gone gives 0.
+    unsafe {
+        [HWND(window as _), GetForegroundWindow()].into_iter()
+            .all(|w| SendMessageTimeoutW(w, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, None).0 != 0)
+    }
+}
+
+/// Is this window above all others, and has its program the keys? The sign-in screen has a
+/// second window over the one with the keys.
+pub fn foremost(window: usize, pid: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetTopWindow, GetWindow, GW_HWNDNEXT};
+    // Don't skip an unknown window, even a small one, to find LogonUI underneath.
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut current = 0;
+        GetWindowThreadProcessId(front, Some(&mut current));
+        if current != pid {
+            return false;
+        }
+        let mut next = GetTopWindow(None);
+        for _ in 0..1024 {
+            let Ok(w) = next else { return false };
+            if IsWindowVisible(w).as_bool() { return w.0 as usize == window; }
+            next = GetWindow(w, GW_HWNDNEXT);
+        }
+        false
+    }
+}
+
+/// Audit the requested answer, never text or the contents of a password field.
+/// Most viewers tap Windows' buttons directly. Only accept a button label from
+/// this consent process. Never guess Yes or No from the click's position.
+pub fn answer(pid: u32, ask: &laminar_locked::say::Ask, at: RECT) -> Option<String> {
+    use laminar_locked::say::{Ask, Key};
+    use windows::Win32::{
+        Foundation::POINT,
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        UI::Accessibility::{CUIAutomation, IUIAutomation, UIA_ButtonControlTypeId},
+    };
+    let point = match ask {
+        Ask::Answer(_, true) => return Some("Yes".into()),
+        Ask::Answer(_, false) | Ask::Press(_, Key::Escape) => return Some("No".into()),
+        Ask::Click { at: spot, right: false, .. } => Some(POINT { x: at.left + spot.x as i32, y: at.top + spot.y as i32 }),
+        Ask::Press(_, Key::Enter) | Ask::Type(_, _, true) => None,
+        _ => return None,
+    };
+    // Safety: COM is initialized on this thread. Query only, never invoke.
+    let button = || unsafe {
+        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let element = match point {
+            Some(p) => ui.ElementFromPoint(p),
+            None => ui.GetFocusedElement(),
+        }.ok()?;
+        if element.CurrentProcessId().ok()? as u32 != pid || element.CurrentControlType().ok()? != UIA_ButtonControlTypeId
+            || element.CurrentIsPassword().ok()?.as_bool() { return None; }
+        let text = element.CurrentName().ok()?.to_string();
+        (!text.is_empty()).then(|| laminar_locked::allow::shown(&laminar_locked::allow::name(&text)))
+    };
+    Some(button().unwrap_or_else(|| if point.is_some() { "click (button unknown)" } else { "Enter" }.into()))
 }

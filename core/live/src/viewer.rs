@@ -383,8 +383,13 @@ impl Viewer {
         monitor: &str,
         compare: extern "C" fn(i32, *const c_char, u32) -> i32,
         av1: bool,
+        #[cfg(target_os = "android")] person_key: Option<String>,
     ) -> Result<Dialed> {
         let mut l = desktop();
+        #[cfg(target_os = "android")]
+        { l.person_key = person_key; }
+        #[cfg(feature = "chip-test")]
+        { l.person_key = crate::locked::CHIP.get().cloned(); }
         l.clip = clipboard();
         l.monitor = monitor.into();
         // An Android phone gives points, and the scale its screen would like

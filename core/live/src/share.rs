@@ -21,6 +21,20 @@ use std::time::Duration;
 /// dials again when it is back.
 const SLOW: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Login {
+    pub pending: Vec<String>,
+    /// Device id to its sign-in key.
+    pub keys: std::collections::BTreeMap<String, String>,
+}
+
+impl Login {
+    fn none(&self) -> bool {
+        self.pending.is_empty() && self.keys.is_empty()
+    }
+}
+
 /// What the engine says about sharing. Sent on connect and on every change.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
@@ -36,6 +50,10 @@ pub struct Status {
     pub login_possible: bool,
     /// While switched on, devices that still need to connect once.
     pub login_pending: Vec<String>,
+    /// The same on a Windows PC, with the devices that need an administrator's
+    /// Allow before they can answer its permission prompts.
+    #[serde(skip_serializing_if = "Login::none")]
+    pub login_status: Login,
     /// "1440p · 60 fps · 3.1 Mb/s" while streaming.
     pub stats: String,
     /// New devices that show a code and wait for it to be typed here
@@ -1169,6 +1187,7 @@ mod tests {
             controlling: true,
             login_possible: true,
             login_pending: vec!["iPhone".into()],
+            login_status: Login { pending: vec!["iPhone".into()], keys: [("000000000000002a".into(), "key".into())].into() },
             stats: "1280×800 · 60 fps · 11 ms".into(),
             allow_pairing: true,
             audio: true,

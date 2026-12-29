@@ -38,7 +38,12 @@ const wchar_t *program(const std::vector<std::wstring> &w) {
   };
   if (is({L"--drivers"}) || is({L"--lan", L"--drivers"}) || is({L"--install-mic"}) || is({L"--remove-setup"}))
     return L"laminar-host.exe";
-  if (is({L"let"}) || is({L"setup"}) || is({L"remove"}) || (w.size() == 2 && w[0] == L"off" && digits(w[1].c_str())))
+  bool one = w.size() == 3 && w[0] == L"prompts" && w[2].size() == 44 && w[2].back() == L'=' &&
+             w[2].find_first_not_of(L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") == 43;
+  if ((one || (w.size() == 2 && (w[0] == L"on" || w[0] == L"off"))) && w[1].starts_with(L"S-1-") &&
+      w[1].size() <= 184 && w[1].find_first_not_of(L"0123456789-", 1) == std::wstring::npos)
+    return L"laminar-allow.exe";
+  if (is({L"let"}) || is({L"setup"}) || is({L"remove"}) || is({L"clear"}) || (w.size() == 2 && w[0] == L"off" && digits(w[1].c_str())))
     return L"laminar-allow.exe";
   return nullptr;
 }

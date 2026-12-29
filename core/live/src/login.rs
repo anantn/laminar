@@ -1,20 +1,31 @@
-//! The ordinary Mac host publishes this account's paired devices.
+//! The ordinary host publishes this account's paired devices.
 use crate::{Settings, locked, pair::Vault};
 use anyhow::{Result, ensure};
 use laminar_locked::allow;
 use serde_json::{Value, json};
 use std::{
     ffi::c_char,
-    fs::{self, OpenOptions},
+    fs,
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Mutex, atomic::{AtomicBool, Ordering}},
 };
 
+#[cfg(target_os = "macos")]
+use std::{fs::OpenOptions, os::unix::fs::{MetadataExt, OpenOptionsExt}};
+
+#[cfg(windows)]
+mod pc;
+#[cfg(windows)]
+use pc::account;
+#[cfg(windows)]
+pub(crate) use pc::{offer, prompts};
+
+#[cfg(target_os = "macos")]
 const LOGIN: &str = "/Library/Application Support/Laminar/Login";
 static CONTROL: AtomicBool = AtomicBool::new(false);
 
+#[cfg(target_os = "macos")]
 fn checked(root: &Path, dir: &Path, owner: u32) -> Result<()> {
     let count = dir.strip_prefix(root)?.components().count();
     for at in dir.ancestors().take(count + 1).collect::<Vec<_>>().into_iter().rev() {
@@ -24,6 +35,7 @@ fn checked(root: &Path, dir: &Path, owner: u32) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn mac(root: &Path, dir: &Path, owner: u32) -> Result<Value> {
     checked(root, dir, owner)?;
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -31,17 +43,19 @@ fn mac(root: &Path, dir: &Path, owner: u32) -> Result<Value> {
     read_mac(file, owner)
 }
 
+#[cfg(target_os = "macos")]
 fn read_mac(file: fs::File, owner: u32) -> Result<Value> {
     let m = file.metadata()?;
     ensure!(m.is_file() && m.uid() == owner && m.mode() & 0o022 == 0 && m.nlink() == 1 && m.len() <= 1024, "unsafe mac.json");
     let mut bytes = vec![];
     file.take(1025).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 1024, "large mac.json");
-    let mac: locked::Mac = serde_json::from_slice(&bytes)?;
+    let mac: locked::LoginOffer = serde_json::from_slice(&bytes)?;
     ensure!(mac.public().is_some(), "invalid mac.json");
     Ok(serde_json::to_value(mac)?)
 }
 
+#[cfg(target_os = "macos")]
 fn account() -> Result<PathBuf> {
     let paired = Path::new(LOGIN).join("Paired");
     checked(Path::new("/"), &paired, 0)?;
@@ -52,6 +66,7 @@ fn account() -> Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn offer() -> Option<Value> {
     if !CONTROL.load(Ordering::Acquire) { return None; }
     account().ok()?;
@@ -68,22 +83,44 @@ impl Published {
     fn sync(&mut self, dir: &Path, saved: &[u8], control: bool) -> Result<Vec<String>> {
         let mut pending = vec![];
         let mut devices = vec![];
+        // Version 3 rejects unknown fields in paired.json. Wait for the
+        // administrator to upgrade the service before publishing person keys.
+        #[cfg(windows)]
+        let supports = dir.parent().and_then(Path::parent)
+            .and_then(|home| fs::read(home.join("allowed.json")).ok())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|list| list["prompts"].is_array());
         if let Ok(vault) = serde_json::from_slice::<Vault>(saved) {
             for device in vault.contacts() {
                 let name = if device.name.is_empty() { "Older device" } else { &device.name };
                 if locked::public(&device.login_key).is_none() {
                     pending.push(name.to_owned());
                 } else if control {
-                    devices.push(json!({"key": device.login_key, "name": allow::shown(&allow::name(name))}));
+                    let record = json!({"key": device.login_key, "name": allow::shown(&allow::name(name))});
+                    #[cfg(windows)]
+                    let record = {
+                        let mut record = record;
+                        if device.person.pending() { pending.push(name.to_owned()); }
+                        if supports { record["person"] = serde_json::to_value(&device.person)?; }
+                        record
+                    };
+                    devices.push(record);
                 }
             }
         }
         let bytes = serde_json::to_vec(&json!({"devices": devices}))?;
         let path = dir.join("paired.json");
+        #[cfg(windows)]
+        let stamp = || {
+            use std::os::windows::fs::MetadataExt;
+            path.symlink_metadata().ok().map(|m| (m.creation_time(), m.last_write_time() as i64, m.file_size() as i64))
+        };
+        #[cfg(target_os = "macos")]
         let stamp = || path.symlink_metadata().ok().map(|m| (m.ino(), m.ctime(), m.ctime_nsec()));
         // The switch can recreate the folder without changing a single pairing.
         if self.file.is_none() || self.file != stamp() || self.bytes != bytes {
             let write = || -> Result<()> {
+                ensure!(devices.len() <= 16 && bytes.len() <= 16384, "too many login devices");
                 let mut temp = tempfile::NamedTempFile::new_in(dir)?;
                 temp.write_all(&bytes)?;
                 temp.persist(&path)?;
@@ -101,7 +138,7 @@ impl Published {
     }
 }
 
-/// Main Mac host only. Sync the account's list and return pending names as JSON.
+/// Main host only. Sync the account's list and return pending names as JSON.
 /// Call on startup, on pairing changes and while watching the switch.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn live_login_sync(settings: &Settings, control: bool, out: *mut c_char, room: usize) -> i32 {
@@ -112,6 +149,8 @@ pub unsafe extern "C" fn live_login_sync(settings: &Settings, control: bool, out
             Ok(dir) => LAST.lock().unwrap().sync(&dir, settings.credentials()?, control)?,
             Err(_) => vec![],
         };
+        #[cfg(windows)]
+        let pending = pc::status(settings.credentials()?, pending, control);
         let bytes = serde_json::to_vec(&pending)?;
         ensure!(!out.is_null() && bytes.len() < room, "pending names buffer");
         unsafe {
@@ -122,7 +161,7 @@ pub unsafe extern "C" fn live_login_sync(settings: &Settings, control: bool, out
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use base64ct::{Base64, Encoding};

@@ -178,7 +178,7 @@ class Main : ComponentActivity() {
         val request = mapOf(
             "dir" to filesDir.path, "address" to to.address, "routes" to JSONArray(to.routes), "name" to to.name, "code" to code, "width" to screen.width(), "height" to screen.height(),
             "density" to density, "larger" to larger, "sharp" to sharp(screen.width(), screen.height(), density, larger, av1),
-            "device" to device,
+            "device" to device, "person_key" to if (to.windows != false || code.isNotEmpty()) Access.offer(this, to.address) else null,
             "rate" to settings.getInt("rate", 0), "logs" to settings.getBoolean("logs", true), "av1" to av1,
         )
         Native.start(JSONObject(request).toString())
@@ -199,7 +199,7 @@ class Main : ComponentActivity() {
             val mac = state.optBoolean("mac")
             val phase = state.optString("phase")
             if (phase == "lost" || phase == "streaming" && !mac) {
-                val session = if (phase == "lost") -1 else state.optInt("locked")
+                val session = if (phase == "lost") { if (state.optString("why") == "asking") 2 else -1 } else state.optInt("locked")
                 locked.show(target.address, state.getString("text"), target.routes, mac, session, then)
             }
         }
@@ -374,7 +374,7 @@ class Main : ComponentActivity() {
             if (!mac && !state.optBoolean("windows")) return@LaunchedEffect
             if (state.getString("why") in listOf("taken", "ended", "removed", "busy")) return@LaunchedEffect
             while (!away) {
-                val route = login(this@Main, target.address, mac)
+                val route = login(this@Main, target.address, mac, state.optString("why") == "asking")
                 changed = route == Login.Changed
                 if (changed || route == Login.Off) return@LaunchedEffect
                 away = loginAnswers(this@Main, target.address, route, target.routes)

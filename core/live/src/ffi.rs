@@ -194,6 +194,13 @@ pub(super) extern "C" fn live_close(l: &mut Live) {
 pub(super) extern "C" fn live_pairing(l: &mut Live, prompt: gate::Prompt, automatic: i32) {
     l.gate.ui = gate::Ui { prompt, automatic: automatic != 0 };
 }
+/// Viewer. Start or poll the background check. Save settings only on true.
+#[cfg(not(target_family = "wasm"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn live_login_verified(live: &mut crate::Live, settings: &mut crate::Settings) -> bool {
+    crate::locked::verified(live).is_some_and(|bytes| settings.store(&bytes).is_ok())
+}
+
 /// The last successful open added credentials that must be persisted.
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_new_pairing(l: &Live) -> bool {

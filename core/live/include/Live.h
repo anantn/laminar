@@ -932,6 +932,12 @@ int32_t live_rumble(struct Live *l, uint8_t index, uint8_t strength, uint8_t ms)
 int32_t live_feel(struct Live *l, struct Feel *f);
 
 /**
+ * Viewer: offer a public P-256 key. Null: this device can't have one, as it has no chip or
+ * no screen lock. Never called on a phone or a Mac means pending, never Bare.
+ */
+void live_person_key(struct Live *live, const uint8_t *bytes, size_t n);
+
+/**
  * One connection to a PC's locked screens. Free it after the thread that runs
  * it has returned.
  */
@@ -950,11 +956,17 @@ void live_locked_stop(const struct Locked *l);
  * Pass those saved bytes for one computer and a 1024-byte temporary buffer.
  * 1 writes a NUL-terminated secret for live_locked_open (pc.port as before).
  * No Sign callback for this secret. Wipe it after use. No extra storage needed.
- * 0 means unavailable. -1 means the Mac key changed. Refuse all login attempts
+ * 0 means unavailable. -1 means the login key changed. Refuse all login attempts
  * until unpaired and paired again. -2 means the buffer is too small.
  * Credentials from live_locked_join still require Sign. Never change their format.
  */
 int32_t live_locked_mac(const uint8_t *saved, size_t length, char *out, size_t room);
+
+/**
+ * Windows permission prompts. 1 as for live_locked_mac, with a possible Sign
+ * callback. 0 older PC, -3 off, -1 changed PC or person key, -2 short buffer.
+ */
+int32_t live_locked_prompt(const uint8_t *saved, size_t length, char *out, size_t room);
 
 /**
  * Runs until it is over, on a thread of its own. Returns why it ended.
@@ -1192,6 +1204,11 @@ void live_close(struct Live *l);
 void live_pairing(struct Live *l,
                   Prompt prompt,
                   int32_t automatic);
+
+/**
+ * Viewer. Start or poll the background check. Save settings only on true.
+ */
+bool live_login_verified(struct Live *live, struct Settings *settings);
 
 /**
  * The last successful open added credentials that must be persisted.
@@ -2056,9 +2073,9 @@ void live_touch_desktop(double width,
  */
 int32_t live_desktop_scale(struct Live *l, int32_t scale);
 
-#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+#if (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) || defined(_WIN32))
 /**
- * Main Mac host only. Sync the account's list and return pending names as JSON.
+ * Main host only. Sync the account's list and return pending names as JSON.
  * Call on startup, on pairing changes and while watching the switch.
  */
 int32_t live_login_sync(const struct Settings *settings, bool control, char *out, size_t room);

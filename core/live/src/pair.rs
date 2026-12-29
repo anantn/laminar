@@ -42,11 +42,14 @@ pub struct Contact {
     pub pin: String,
     secret: Vec<u8>,
     #[serde(default, skip_serializing_if = "crate::is_zero")]
-    id: u64,
+    pub(crate) id: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) login_key: String,
+    #[cfg(not(target_family = "wasm"))]
+    #[serde(default, skip_serializing_if = "laminar_locked::person::Offer::pending")]
+    pub(crate) person: laminar_locked::person::Offer,
     #[cfg(not(target_family = "wasm"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) login: Option<crate::locked::ViewerLogin>,
@@ -168,6 +171,15 @@ impl Vault {
             }
             // Keep every credential inside older apps' fixed-size storage.
             ensure!(self.contacts().any(|c| !c.login_key.is_empty()), FULL);
+            // A full old vault may have no room for every chip. Keep the
+            // login and mark that device pending. Never turn it into Bare.
+            #[cfg(not(target_family = "wasm"))]
+            if self.contacts().all(|c| c.name.len() <= 16)
+                && let Some(c) = self.others.iter_mut().chain([&mut self.current]).find(|c| !c.person.pending())
+            {
+                c.person = Default::default();
+                continue;
+            }
             let longest = std::iter::once(&mut self.current).chain(&mut self.others)
                 .max_by_key(|c| c.name.len()).context(FULL)?;
             longest.name.pop().context(FULL)?;
@@ -180,6 +192,20 @@ impl Vault {
             .map(|contact| &mut contact.rates)
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn remember_login(&mut self, offer: &Hello, windows: bool) -> bool {
+        let Some(key) = offer.login_key.as_ref().and_then(|v| v.as_str()).filter(|k| crate::locked::public(k).is_some())
+            else { return false };
+        let mut changed = self.current.login_key != key;
+        self.current.login_key = key.into();
+        if windows {
+            let person = offer.person_key.clone().and_then(|v| serde_json::from_value::<laminar_locked::person::Offer>(v).ok())
+                .filter(|p| p.person().is_ok()).unwrap_or_default();
+            changed |= self.current.person != person;
+            self.current.person = person;
+        }
+        changed
+    }
     /// The selected contact's viewer id (on a viewer: its id on the host).
     pub fn viewer_id(&self) -> u64 {
         self.current.id
@@ -310,6 +336,10 @@ pub struct Hello {
     pub login: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_key: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_key: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompts: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "crate::is_zero")]
     pub viewer_id: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -521,6 +551,8 @@ pub struct Pair {
     pub saved: Vec<u8>,
     pub pairing: bool,
     pub login_changed: bool,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) proof: Option<crate::locked::Proof>,
     pub local_session: u64,
     /// On a host: which paired viewer this session is with.
     pub viewer: u64,
@@ -1128,8 +1160,11 @@ pub fn pair_busy(
         by: 0,
         ..Default::default()
     })?;
+    #[cfg(windows)]
+    vault.remember_login(&offer, true);
     let stored = vault.bytes()?;
     ensure!(Instant::now() < expires, "pairing expired");
+    hello.windows = cfg!(windows);
     hello.paired = true;
     hello.viewer_id = id;
     hello.sdp = format!("a=fingerprint:{}\r\n", own_pin(&vault.cert));
@@ -1380,6 +1415,7 @@ impl Pair {
                     id: response.viewer_id,
                     ..Default::default()
                 };
+                if response.windows { vault.current.login = login; }
                 return Err(anyhow::Error::new(PairedWhileBusy(serde_json::to_vec(&vault)?)));
             }
             ensure!(!response.busy, BUSY);
@@ -1438,21 +1474,31 @@ impl Pair {
             }
         }
         // Only the authenticated contact may change its own login credentials.
+        let mut proof = None;
         let login_changed = if let Some(mut mine) = login {
-            if remote.mac && !remote.windows {
-                mine.pin(remote.login.as_ref());
+            if remote.windows != remote.mac && (remote.mac || cfg!(any(windows, target_os = "android", target_os = "ios", target_os = "macos", target_os = "linux", target_os = "tvos"))) {
+                if remote.windows {
+                    let ip = (!internet).then(|| tcp.peer_addr().ok().map(|a| a.ip())).flatten();
+                    proof = mine.windows(remote.login.as_ref(), ip);
+                    mine.prompts = remote.prompts.clone().and_then(|v| serde_json::from_value(v).ok());
+                } else {
+                    mine.pin(remote.login.as_ref());
+                }
                 let changed = vault.current.login.as_ref() != Some(&mine);
                 vault.current.login = Some(mine);
                 changed
             } else {
                 false
             }
-        } else if hello.mac && hello.login.is_some()
-            && let Some(key) = remote.login_key.as_ref().and_then(|v| v.as_str())
-            && crate::locked::public(key).is_some() && key != vault.current.login_key
-        {
-            vault.current.login_key = key.into();
-            true
+        } else if hello.windows || hello.mac && hello.login.is_some() {
+            let changed = vault.remember_login(&remote, hello.windows);
+            // Loopback tests supply their own reply and never consult an installed service.
+            #[cfg(all(windows, not(test)))]
+            if hello.windows {
+                let status = crate::login::prompts(&vault.current, hello.login.is_some());
+                hello.prompts = Some(serde_json::to_value(status)?);
+            }
+            changed
         } else {
             false
         };
@@ -1473,6 +1519,7 @@ impl Pair {
                 saved,
                 pairing,
                 login_changed,
+                proof,
                 local_session: hello.session,
                 viewer,
             },
@@ -1571,11 +1618,15 @@ mod tests {
         assert!(old.get("login_key").is_none() && old.get("login").is_none());
         let hello: Hello = serde_json::from_value(old.clone())?;
         assert!(hello.login.is_none() && hello.login_key.is_none());
+        assert!(hello.person_key.is_none() && hello.prompts.is_none());
+        assert!(old.get("person_key").is_none() && old.get("prompts").is_none());
         let mut odd = old;
+        odd["person_key"] = serde_json::json!({"P256":"bad"});
+        odd["prompts"] = serde_json::json!("Off");
         odd["login"] = serde_json::json!({"key":true,"port":"bad"});
         odd["login_key"] = serde_json::json!([1,2]);
         let hello: Hello = serde_json::from_value(odd)?;
-        assert!(hello.login.as_ref().and_then(crate::locked::Mac::checked).is_none());
+        assert!(hello.login.as_ref().and_then(crate::locked::LoginOffer::checked).is_none());
         assert!(hello.login_key.as_ref().unwrap().as_str().is_none());
         let before: Before = serde_json::from_slice(&serde_json::to_vec(&hello)?)?;
         assert_eq!(before.revision, Hello::REVISION);
@@ -1648,6 +1699,109 @@ mod tests {
         (a.map(|l| l.saved), b.map(|l| l.saved))
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_pc_must_prove_its_first_offer_at_the_connected_address() -> Result<()> {
+        use crate::locked::{Proof, mac_login, verified};
+        use base64ct::{Base64, Encoding};
+        use laminar_locked::line::{self, Key};
+        let pc = Key::new();
+        let hello = |key: &Key| Hello {
+            windows: true,
+            login: Some(serde_json::json!({"key": Base64::encode_string(&key.public), "port":8795})),
+            ..Default::default()
+        };
+        let (a, b) = links(&[], &[], "12345678", hello(&pc));
+        let (a, mut b) = (a?, b?);
+        assert!(mac_login(&b.saved)?.is_none());
+        let vault: Vault = serde_json::from_slice(&a.saved)?;
+        let viewer = crate::locked::public(&vault.current.login_key).unwrap();
+        let Some(Proof::Start(at, _)) = &mut b.proof else { panic!() };
+        assert_eq!(*at, "127.0.0.1:8795".parse()?);
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        *at = listener.local_addr()?;
+        let mut live = crate::Live::new(false);
+        live.link = Some(b);
+        assert!(verified(&mut live).is_none());
+        let mut socket = listener.accept()?.0;
+        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let mut first = [0; line::SHAKE + 2];
+        socket.read_exact(&mut first)?;
+        let (_, answer, _, _) = line::answer(&first[2..], &pc, &[viewer]).unwrap();
+        socket.write_all(&line::frame(&answer))?;
+        assert_eq!(socket.read(&mut first)?, 0);
+        let mut pinned = None;
+        for _ in 0..200 {
+            pinned = verified(&mut live);
+            if pinned.is_some() { break; }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let saved = pinned.unwrap();
+        assert!(mac_login(&saved)?.is_some());
+        assert!(crate::locked::prompts(&saved)?.is_none());
+        for (status, available) in [("Off", false), ("Bare", true), ("Sign", true)] {
+            let (_, viewer) = attempt_with(&a.saved, &saved, "", Hello { prompts: Some(status.into()), ..hello(&pc) });
+            let viewer = viewer?;
+            let credential = crate::locked::prompts(&viewer)?.unwrap();
+            assert_eq!(credential.is_some(), available);
+            if let Some(key) = credential {
+                let fields: serde_json::Value = serde_json::from_str(&key)?;
+                assert_eq!(fields["sign"], status == "Sign");
+                assert!(fields["prompt_key"].is_string());
+            }
+            assert!(mac_login(&viewer)?.is_some());
+        }
+        let (_, changed) = attempt_with(&a.saved, &saved, "", Hello { prompts: Some("Changed".into()), ..hello(&pc) });
+        let changed = changed?;
+        assert!(crate::locked::prompts(&changed).is_err());
+        assert!(mac_login(&changed)?.is_some());
+        let (_, off) = attempt_with(&a.saved, &saved, "", Hello { windows: true, ..Default::default() });
+        let off = off?;
+        assert!(mac_login(&off)?.is_none());
+        let (_, changed) = attempt_with(&a.saved, &off, "", hello(&Key::new()));
+        let changed = changed?;
+        assert!(mac_login(&changed).is_err());
+        let (_, back) = attempt_with(&a.saved, &changed, "", hello(&pc));
+        assert!(mac_login(&back?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_pc_keeps_login_keys_while_off_and_only_an_explicit_bare_means_no_chip() -> Result<()> {
+        use laminar_locked::person::Offer;
+        use base64ct::{Base64, Encoding};
+        let (host, viewer) = attempt_with(&[], &[], "12345678", Hello { windows: true, ..Default::default() });
+        let mut vault: Vault = serde_json::from_slice(&host?)?;
+        let viewer = viewer?;
+        assert!(crate::locked::mac_login(&viewer)?.is_none());
+        assert!(crate::locked::prompts(&viewer)?.is_none());
+        let key = vault.current.login_key.clone();
+        assert!(crate::locked::public(&key).is_some());
+        let mut offer = Hello { login_key: Some(key.into()), ..Default::default() };
+        for (value, expected) in [
+            (serde_json::json!("Bare"), Offer::Bare),
+            (serde_json::json!({"P256":"bad"}), Offer::Pending),
+            (serde_json::json!({"Rsa":"A".repeat(600)}), Offer::Pending),
+            (serde_json::json!(null), Offer::Pending),
+        ] {
+            offer.person_key = Some(value);
+            vault.remember_login(&offer, true);
+            assert_eq!(vault.current.person, expected);
+        }
+        let person = Offer::Rsa(Base64::encode_string(include_bytes!("../../locked/tests/rsa.der")));
+        offer.person_key = Some(serde_json::to_value(&person)?);
+        assert!(vault.remember_login(&offer, true));
+        assert_eq!(vault.current.person, person);
+        for windows in [true, false] {
+            let (host, client) = links_with_person(&[], &[], "12345678", Hello { windows, ..Default::default() },
+                Some(serde_json::to_value(&person)?));
+            let paired: Vault = serde_json::from_slice(&host?.saved)?;
+            assert_eq!(paired.current.person, if windows { person.clone() } else { Offer::Pending });
+            assert!(crate::locked::prompts(&client?.saved)?.is_none());
+        }
+        Ok(())
+    }
+
     #[test]
     fn exchanging_login_keys_only_saves_the_existing_pairing() -> Result<()> {
         use crate::{Live, live_new_pairing, live_paired_now};
@@ -1672,6 +1826,9 @@ mod tests {
     }
 
     fn links(host: &[u8], client: &[u8], code: &str, hello: Hello) -> (Result<Pair>, Result<Pair>) {
+        links_with_person(host, client, code, hello, None)
+    }
+    fn links_with_person(host: &[u8], client: &[u8], code: &str, hello: Hello, person_key: Option<serde_json::Value>) -> (Result<Pair>, Result<Pair>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         thread::scope(|s| {
@@ -1698,7 +1855,7 @@ mod tests {
                 client,
                 code,
                 "",
-                Hello { width: 640, height: 480, ..Default::default() },
+                Hello { width: 640, height: 480, person_key, ..Default::default() },
                 (Ui::default(), None),
             )
             .map(|(l, _)| l);
@@ -1773,6 +1930,16 @@ mod tests {
         let full: Vault = serde_json::from_slice(&vault.bytes()?)?;
         assert_eq!(full.contacts().count(), MAX_VIEWERS);
         assert!(full.contacts().all(|d| d.login_key.len() == 44 && !d.name.is_empty()));
+        use laminar_locked::person::Offer;
+        use base64ct::{Base64, Encoding};
+        let chip = Offer::Rsa(Base64::encode_string(include_bytes!("../../locked/tests/rsa.der")));
+        for device in std::iter::once(&mut vault.current).chain(&mut vault.others) {
+            device.person = chip.clone();
+        }
+        let full: Vault = serde_json::from_slice(&vault.bytes()?)?;
+        assert_eq!(full.contacts().count(), MAX_VIEWERS);
+        assert!(full.contacts().all(|d| d.login_key.len() == 44 && !d.name.is_empty() && (d.person == chip || d.person.pending())));
+        assert_eq!(full.current.person, chip);
         // The newest speed is still there, the oldest isn't.
         let times: Vec<_> = kept.contacts().flat_map(|c| &c.rates.0).map(|r| r.1).collect();
         assert!(times.contains(&(1_798_000_000 + 63)) && !times.contains(&1_798_000_000), "{times:?}");

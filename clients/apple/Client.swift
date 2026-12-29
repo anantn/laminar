@@ -657,6 +657,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   @MainActor func showLocked() {
     guard let selected else { return }
     let away = self.away
+    let prompt = away ? retryAsking : hostAsks
     guard away ? (!active || lost) : (windowsLocked && selected.windows == true) else { return }
     // A wake retry could dial again while the login window opens.
     if selected.mac == true && !active {
@@ -678,7 +679,7 @@ final class Link: ObservableObject, @unchecked Sendable {
       // Somebody may have chosen another one since.
       guard self.selected?.id == selected.id, self.selected?.pinID == selected.pinID else { return }
       if selected.mac == true && (self.connects != turn || self.active != hadStream) { return }
-      self.lockedScreens.show(selected, at: self.answered, locked: away ? nil : self.macLocked)
+      self.lockedScreens.show(selected, at: self.answered, locked: away ? nil : self.macLocked, prompt: prompt)
     }
     if !away { Task { await passClock() } }
   }
@@ -708,7 +709,7 @@ final class Link: ObservableObject, @unchecked Sendable {
       let computer = selected, computer.canSignIn else { return }
     var pause = 3.0
     while !Task.isCancelled {
-      let route = LockedAccess.route(computer)
+      let route = LockedAccess.route(computer, prompt: retryAsking && computer.windows == true)
       guard route != .off else { return }
       if route == .changed {
         if selected?.id == computer.id { loginWarning = computer.loginChanged }
@@ -1432,6 +1433,11 @@ final class Link: ObservableObject, @unchecked Sendable {
       }
       func create(keep: Bool) -> Session {
         let made = Session(host: false, account: host, keep: keep)
+        #if !os(tvOS)
+        if computer?.paired != true || computer?.windows == true {
+          LockedAccess.offer(host, to: made.handle)
+        }
+        #endif
         #if !os(macOS)
         prompt(made)
         #endif
@@ -1943,6 +1949,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   #endif
   func pump(_ token: Int) {
     guard token == run, pumping, let session else { return }
+    session.checkLogin()
     var rc = live_step(session.handle)
     // Silent for 15 s, or back from a long outage with control stuck: dial
     // again without Leave, so the host keeps its display (the same rule as

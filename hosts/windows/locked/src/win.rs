@@ -129,7 +129,7 @@ pub fn person(session: u32) -> Person {
 ///
 /// # Safety
 /// It has to be a whole one.
-unsafe fn written(sid: PSID) -> Option<String> {
+pub(crate) unsafe fn written(sid: PSID) -> Option<String> {
     let mut text = PWSTR::null();
     // Safety: Windows gives a string that ends with zero, and we free it.
     unsafe {

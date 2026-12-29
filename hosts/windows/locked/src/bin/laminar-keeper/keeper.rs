@@ -2,10 +2,11 @@
 //! uses the PC changes, the list changes, or one of them ends. It reads nothing
 //! that comes from outside.
 use laminar_keeper::{
-    LIST, PORT, SERVICE, TAKEN,
+    KEY, LIST, PORT, SERVICE,
     win::{Handle, home, note},
 };
-use laminar_locked::allow::List;
+use laminar_locked::{allow::login, line::Key};
+use std::{net::TcpListener, os::windows::{io::AsRawSocket, fs::OpenOptionsExt}, io::Write};
 use std::{
     ffi::c_void,
     fs,
@@ -44,7 +45,7 @@ use windows::{
             SystemServices::SE_GROUP_INTEGRITY,
             Threading::{
                 CREATE_NO_WINDOW, CreateEventW, CreateProcessAsUserW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-                GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
+                GetCurrentProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
                 PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW, SetEvent, UpdateProcThreadAttribute, WaitForMultipleObjects,
             },
@@ -115,30 +116,40 @@ fn keep() {
         FindFirstChangeNotificationW(&HSTRING::from(home.as_path()), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE)
     };
     let Ok(files) = files else { broken("The folder can't be watched") };
-    let mut before = None;
+    // Retain the exclusive socket even while there is no console session.
+    let path = home.join("pc.json");
+    let _ = fs::remove_file(&path);
+    let mut reported = false;
+    let listener = loop {
+        match laminar_keeper::listen(PORT) {
+            Ok(socket) => break socket,
+            Err(_) if !reported => {
+                note(&format!("Can't hold port {PORT}. Remote sign-in is unavailable"));
+                reported = true;
+            }
+            Err(_) => {}
+        }
+        unsafe { WaitForMultipleObjects(&[changed()], false, 1000) };
+        if STOP.load(Ordering::SeqCst) { return; }
+    };
+    let _offer = publish(&path).unwrap_or_else(|_| broken("Can't publish the PC's public key"));
     let mut pause = Duration::ZERO;
-    let (mut failed, mut taken) = (0, false);
+    let mut failed = 0;
     while !STOP.load(Ordering::SeqCst) {
         let list = fs::read(home.join(LIST)).unwrap_or_default();
-        // Nobody is allowed: then there is no port and no hand.
-        let anyone = List::read(&list).is_ok_and(|l| !l.devices().is_empty());
-        let pair = if !anyone {
-            None
-        } else {
-            match Pair::start(&home) {
-                Ok(pair) => {
-                    failed = 0;
-                    Some(pair)
+        let pair = match Pair::start(&home, &listener) {
+            Ok(pair) => {
+                failed = 0;
+                Some(pair)
+            }
+            // While people change, Windows starts nothing in the new session
+            // for a moment. That is no news.
+            Err(e) => {
+                failed += 1;
+                if failed == QUICK {
+                    note(&format!("Could not start: {e}"));
                 }
-                // While people change, Windows starts nothing in the new session
-                // for a moment. That is no news.
-                Err(e) => {
-                    failed += 1;
-                    if failed == QUICK {
-                        note(&format!("Could not start: {e}"));
-                    }
-                    None
-                }
+                None
             }
         };
         let began = Instant::now();
@@ -146,11 +157,11 @@ fn keep() {
         waits.extend(pair.iter().flat_map(|p| [p.door.0, p.hand.0]));
         // A list that is there but didn't start anything is tried again.
         let most = match failed {
-            _ if !anyone || pair.is_some() => u32::MAX,
+            _ if pair.is_some() => u32::MAX,
             ..QUICK => 1000,
             _ => 10_000,
         };
-        before.replace(list);
+
         loop {
             // Safety: all of them are open.
             let which = unsafe { WaitForMultipleObjects(&waits, false, most) };
@@ -161,13 +172,9 @@ fn keep() {
                 }
                 // Something else in the folder, or it is still being written.
                 std::thread::sleep(Duration::from_millis(100));
-                if fs::read(home.join(LIST)).ok() == before {
+                if fs::read(home.join(LIST)).unwrap_or_default() == list {
                     continue;
                 }
-            }
-            if which.0 == 2 && pair.as_ref().is_some_and(|p| ended(&p.door) == TAKEN) && !taken {
-                taken = true;
-                note(&format!("Another program uses port {PORT}, so no device can connect"));
             }
             // One of the two ended by itself: again, but not in a hurry.
             pause = if which.0 >= 2 && which != WAIT_TIMEOUT && began.elapsed() < Duration::from_secs(60) {
@@ -186,12 +193,15 @@ fn keep() {
     unsafe { drop(FindCloseChangeNotification(files)) };
 }
 
-/// What a program that is over ended with.
-fn ended(program: &Handle) -> u32 {
-    let mut code = 0;
-    // Safety: it is open.
-    let _ = unsafe { GetExitCodeProcess(program.0, &mut code) };
-    code
+// Windows removes the offer even on a crash. Readers must share deletion.
+fn publish(path: &Path) -> std::io::Result<fs::File> {
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+    let key = Key::load(&fs::read(home().join(KEY))?).map_err(|_| std::io::ErrorKind::InvalidData)?;
+    let mut file = fs::OpenOptions::new().create_new(true).write(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0).open(path)?;
+    write!(file, r#"{{"key":"{}","port":{PORT}}}"#, login::encode(&key.public))?;
+    file.flush()?;
+    Ok(file)
 }
 /// Ends without a word to Windows, which counts as a crash: then it starts the
 /// service again, as it was told at the setup. The jobs end the other two.
@@ -209,7 +219,7 @@ struct Pair {
     _ends: [Handle; 2],
 }
 impl Pair {
-    fn start(home: &Path) -> Result<Pair> {
+    fn start(home: &Path, listener: &TcpListener) -> Result<Pair> {
         let ((hand_in, door_out), (door_in, hand_out)) = (pipe()?, pipe()?);
         let jobs = [job()?, job()?];
         // Windows passes handles on only within one session, and the hand's is
@@ -217,8 +227,9 @@ impl Pair {
         // needs the rights of LocalSystem.
         let line = format!("hand {} {} {}", std::process::id(), hand_in.0.0 as usize, hand_out.0.0 as usize);
         let hand = start_as(&system()?, &home.join("laminar-keeper.exe"), &line, &[], &jobs[1], "winsta0\\winlogon", HAND)?;
-        let line = format!("{} {}", door_in.0.0 as usize, door_out.0.0 as usize);
-        let door = start_as(&nobody()?, &home.join("laminar-door.exe"), &line, &[&door_in, &door_out], &jobs[0], "", DOOR)?;
+        let socket = HANDLE(listener.as_raw_socket() as _);
+        let line = format!("{} {} {}", door_in.0.0 as usize, door_out.0.0 as usize, socket.0 as usize);
+        let door = start_as(&nobody()?, &home.join("laminar-door.exe"), &line, &[door_in.0, door_out.0, socket], &jobs[0], "", DOOR)?;
         Ok(Pair { door, hand, _jobs: jobs, _ends: [hand_in, hand_out] })
     }
 }
@@ -290,14 +301,14 @@ impl Drop for More {
     }
 }
 /// Starts `program` with these pipe ends, if any, and no other handle of ours.
-fn start_as(token: &Handle, program: &Path, line: &str, ends: &[&Handle], job: &Handle, desktop: &str, limits: u64) -> Result<Handle> {
+fn start_as(token: &Handle, program: &Path, line: &str, ends: &[HANDLE], job: &Handle, desktop: &str, limits: u64) -> Result<Handle> {
     let line = format!("\"{}\" {line}", program.display());
     let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
     let mut desktop: Vec<u16> = desktop.encode_utf16().chain([0]).collect();
-    let (ends, job): (Vec<HANDLE>, _) = (ends.iter().map(|e| e.0).collect(), [job.0]);
+    let job = [job.0];
     // Safety: everything that is pointed to outlives the call.
     unsafe {
-        for &end in &ends {
+        for &end in ends {
             SetHandleInformation(end, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)?;
         }
         let mut size = 0;

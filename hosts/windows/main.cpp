@@ -179,8 +179,10 @@ void vault(Settings &s, const char *name, bool save) {
       throw std::runtime_error("vault write");
   } else {
     std::ifstream in(name, std::ios::binary);
-    if (!in)
-      return;
+    if (!in) {
+      if (GetFileAttributesA(name) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) return;
+      throw std::runtime_error("Can't read the paired devices"); // another program may hold the file for a moment
+    }
     std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), {});
     a = {DWORD(data.size()), data.data()};
     if (!CryptUnprotectData(&a, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
@@ -198,6 +200,31 @@ static const char *pairingsFile = nullptr;
 static bool letsIn = false;
 // Held from reading the list to writing it, as several threads change it.
 static std::mutex listOnFile;
+// The pairing wait can last all day. Notice the switch even during that wait.
+static void publishLogin(const Settings &settings) {
+  char names[16384]{};
+  if (live_login_sync(&settings, letsIn, names, sizeof names) != 1) return;
+  auto &sh = share::state();
+  {
+    std::lock_guard lock(sh.m);
+    if (sh.pending == names && sh.loginPossible == letsIn) return;
+    sh.pending = names;
+    sh.loginPossible = letsIn;
+  }
+  sh.publish();
+}
+static void watchLogin() {
+  for (;;) {
+    {
+      std::lock_guard lock(listOnFile);
+      Settings now{};
+      // For a moment it can be unreadable. The devices stay then, as in the main loop.
+      try { vault(now, pairingsFile, false); publishLogin(now); }
+      catch (...) {}
+    }
+    Sleep(1000);
+  }
+}
 static int32_t letIn(const char *added) {
   if (!letsIn || !pairingsFile) return 0;
   try {
@@ -206,6 +233,7 @@ static int32_t letIn(const char *added) {
     vault(onFile, pairingsFile, false);
     if (live_add_viewer(&onFile, added) != 1) return 0;
     vault(onFile, pairingsFile, true);
+    publishLogin(onFile);
     auto &sh = share::state();
     std::string who;
     {
@@ -244,6 +272,7 @@ static bool takeRemovals(Settings &s, bool idle) {
       // Those a device let in go along, unless the person kept them.
       for (auto &[id, only] : gone) only ? live_remove_viewer_only(&list, id.c_str()) : live_remove_viewer(&list, id.c_str());
       vault(list, pairingsFile, true);
+      publishLogin(list);
     } catch (const std::exception &e) {
       fprintf(stderr, "A device isn't removed yet: %s\n", e.what());
       std::lock_guard l(sh.m);
@@ -653,6 +682,10 @@ int main(int argc, char **argv) try {
     };
     share::state().list(s, "");
   }
+  if (!beside && !play && !probe) {
+    publishLogin(s);
+    std::thread(watchLogin).detach();
+  }
   Adapter adapter{};
   if (control) adapter.inject = WindowsIO::inject;
   if (control && !beside) {
@@ -817,6 +850,7 @@ int main(int argc, char **argv) try {
     }
     if (!beside && live_new_pairing(live.get())) {
       vault(s, file, true);
+      publishLogin(s);
       first = false;
     }
     one.unlock();

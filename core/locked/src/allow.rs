@@ -3,7 +3,7 @@
 //! The device shows four digits. The person types them into a window that an
 //! administrator opened on the PC, and that has a port of its own only as long as
 //! it is open. The two then swap keys directly (docs/pairing.md has the rules for
-//! such codes). Nothing here comes from the ordinary pairing or its file.
+//! such codes). Windows also keeps a separate snapshot of prompt grants.
 use crate::{
     Bad, Result,
     line::{Key, Public},
@@ -160,12 +160,25 @@ pub struct Allowed {
     /// Whose sessions it may use: that person's Windows account (a SID).
     pub owner: String,
 }
+/// Only the Windows switch makes these. Older readers see just the code list.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Prompt {
+    pub id: u32,
+    pub name: String,
+    pub key: Public,
+    pub owner: String,
+    pub person: person::Offer,
+}
 /// The file that only administrators can write.
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 pub struct List {
     /// The next number. None is ever used twice, so the event log stays clear.
     next: u32,
     devices: Vec<Allowed>,
+    // Even an empty array tells a Windows host the installed reader accepts person keys.
+    #[serde(default)]
+    #[cfg_attr(not(feature = "win-login"), serde(skip_serializing_if = "Vec::is_empty"))]
+    prompts: Vec<Prompt>,
 }
 #[derive(Debug, PartialEq)]
 pub struct Full;
@@ -175,6 +188,12 @@ impl List {
         let list: List = serde_json::from_slice(bytes).map_err(|_| Bad)?;
         sure(list.devices.len() <= MOST)?;
         sure(list.devices.iter().all(|d| d.id < list.next && !d.owner.is_empty() && d.person.sound().is_ok()))?;
+        let mut seen = std::collections::BTreeSet::new();
+        for d in &list.prompts {
+            sure(d.id < list.next && !d.owner.is_empty() && named(&d.name) && shown(&d.name) == d.name)?;
+            sure(crate::line::sound(&d.key) && seen.insert((&d.owner, d.key)))?;
+            d.person.person()?;
+        }
         Ok(list)
     }
     pub fn write(&self) -> Vec<u8> {
@@ -183,11 +202,18 @@ impl List {
     pub fn devices(&self) -> &[Allowed] {
         &self.devices
     }
+    pub fn prompts(&self) -> &[Prompt] { &self.prompts }
+    pub fn empty(&self) -> bool { self.devices.is_empty() && self.prompts.is_empty() }
+    pub fn clear_codes(&mut self) { self.devices.clear(); }
+    pub fn entries(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.devices.iter().map(|d| (d.id, d.name.as_str()))
+            .chain(self.prompts.iter().map(|d| (d.id, d.name.as_str())))
+    }
     /// The same key again takes its old line's place. Names decide nothing:
     /// every iPhone may call itself "iPhone".
     pub fn add(&mut self, joined: &Joined, owner: &str) -> std::result::Result<u32, Full> {
         self.devices.retain(|d| d.key != joined.key);
-        if self.devices.len() >= MOST {
+        if self.devices.len() >= MOST || self.next == u32::MAX {
             return Err(Full);
         }
         let id = self.next;
@@ -351,7 +377,7 @@ pub(crate) mod tests {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "mac-login"))]
+#[cfg(any(all(target_os = "macos", feature = "mac-login"), feature = "win-login"))]
 pub mod login {
     use super::*;
 
@@ -368,14 +394,188 @@ pub mod login {
     }
 
     pub fn read(bytes: &[u8]) -> Result<Vec<(Public, String)>> {
+        sure(bytes.len() <= 16 * 1024)?;
+        let mut seen = std::collections::BTreeSet::new();
         let file: File = serde_json::from_slice(bytes).map_err(|_| Bad)?;
         sure(file.devices.len() <= 16)?;
         file.devices.into_iter().map(|d| {
             sure(named(&d.name) && shown(&d.name) == d.name)?;
             let key = decode(&d.key)?;
-            sure(crate::line::sound(&key))?;
+            sure(crate::line::sound(&key) && seen.insert(key))?;
             Ok((key, d.name))
         }).collect()
+    }
+
+    // A different reader keeps the Mac file format strict even with both features.
+    #[cfg(feature = "win-login")]
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct WindowsFile {
+        devices: Vec<WindowsDevice>,
+    }
+    #[cfg(feature = "win-login")]
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct WindowsDevice {
+        name: String,
+        key: String,
+        #[serde(default)]
+        person: person::Offer,
+    }
+    #[cfg(feature = "win-login")]
+    pub struct Pairing {
+        pub name: String,
+        pub key: Public,
+        pub person: person::Offer,
+    }
+
+    #[cfg(feature = "win-login")]
+    pub fn windows(bytes: &[u8]) -> Result<Vec<Pairing>> {
+        sure(bytes.len() <= 16384)?;
+        let file: WindowsFile = serde_json::from_slice(bytes).map_err(|_| Bad)?;
+        sure(file.devices.len() <= 16)?;
+        let mut seen = std::collections::BTreeSet::new();
+        file.devices.into_iter().map(|d| {
+            let key = decode(&d.key)?;
+            sure(named(&d.name) && shown(&d.name) == d.name && crate::line::sound(&key) && seen.insert(key))?;
+            if !d.person.pending() { d.person.person()?; }
+            Ok(Pairing { key, name: d.name, person: d.person })
+        }).collect()
+    }
+
+    #[cfg(feature = "win-login")]
+    pub enum Change<'a> {
+        On(&'a str),
+        Off(&'a str),
+        One(&'a str, Public),
+        Clean,
+    }
+
+    #[cfg(feature = "win-login")]
+    impl List {
+        /// One snapshot per account, shared by pruning and copying. An unreadable
+        /// file blocks use but isn't evidence that a person key should be forgotten.
+        pub fn update(&mut self, change: Change, mut read: impl FnMut(&str) -> Option<Vec<Pairing>>) -> Result<()> {
+            let mut owners = std::collections::BTreeSet::new();
+            for d in &self.prompts { owners.insert(d.owner.clone()); }
+            match change {
+                Change::Off(sid) => {
+                    owners.remove(sid);
+                    self.prompts.retain(|d| d.owner != sid);
+                }
+                Change::On(sid) | Change::One(sid, _) => { owners.insert(sid.to_owned()); }
+                Change::Clean => {}
+            }
+            for sid in owners {
+                let only = match change {
+                    Change::One(who, key) if who == sid => Some(key),
+                    _ => None,
+                };
+                let Some(paired) = read(&sid) else { sure(only.is_none())?; continue };
+                self.prompts.retain(|d| d.owner != sid || paired.iter().any(|p| p.key == d.key));
+                if let Some(key) = only {
+                    sure(paired.iter().filter(|p| p.key == key).count() == 1)?;
+                } else if !matches!(change, Change::On(who) if who == sid) {
+                    continue;
+                }
+                for p in paired {
+                    if only.is_some_and(|key| key != p.key) { continue; }
+                    if self.prompts.iter().any(|d| d.owner == sid && d.key == p.key) { continue; }
+                    if p.person.pending() { sure(only.is_none())?; continue; }
+                    p.person.person()?;
+                    let id = self.next;
+                    self.next = id.checked_add(1).ok_or(Bad)?;
+                    self.prompts.push(Prompt { id, name: p.name, key: p.key, person: p.person, owner: sid.clone() });
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "win-login")]
+    #[test]
+    fn the_switch_copies_one_snapshot_and_never_edits_a_person() {
+        use super::tests::list;
+        use crate::person::tests::Chip;
+        use base64ct::{Base64, Encoding};
+        use person::Offer;
+        let mut list = list();
+        let codes = list.devices().to_vec();
+        let (a, b, c) = (Key::new().public, Key::new().public, Key::new().public);
+        let chip = |seed| Offer::P256(Base64::encode_string(&Chip::new(seed).person().public));
+        let device = |key, person| Pairing { key, name: "Phone".into(), person };
+        let mut reads = 0;
+        list.update(Change::On("A"), |sid| {
+            reads += 1;
+            assert_eq!(sid, "A");
+            Some(vec![device(a, chip(1)), device(b, Offer::Pending)])
+        }).unwrap();
+        assert_eq!(reads, 1);
+        assert_eq!(list.prompts().len(), 1);
+        let first = list.prompts()[0].clone();
+        for change in [Offer::Bare, chip(2), Offer::Pending] {
+            list.update(Change::One("A", a), |_| Some(vec![device(a, change.clone())])).unwrap();
+            assert_eq!(list.prompts(), std::slice::from_ref(&first));
+        }
+        let now = |_: &str| Some(vec![device(a, Offer::Bare), device(b, Offer::Bare), device(c, Offer::Bare)]);
+        list.update(Change::One("A", b), now).unwrap();
+        assert_eq!(list.prompts().iter().map(|d| d.key).collect::<Vec<_>>(), [a, b]);
+        assert_eq!(list.prompts()[0], first);
+        assert!(list.clone().update(Change::One("A", c), |_| None).is_err());
+        assert!(list.clone().update(Change::One("A", c), |_| Some(vec![])).is_err());
+        assert!(list.clone().update(Change::One("A", c), |_| Some(vec![device(c, Offer::Bare), device(c, chip(2))])).is_err());
+        list = List::read(&list.write()).unwrap();
+        list.update(Change::Clean, |_| Some(vec![device(b, Offer::Bare)])).unwrap();
+        assert_eq!(list.prompts().len(), 1);
+        assert_eq!(list.prompts()[0].key, b);
+        list.update(Change::On("B"), |sid| Some(vec![device(if sid == "B" { c } else { b }, Offer::Bare)])).unwrap();
+        list.update(Change::Off("A"), |sid| { assert_eq!(sid, "B"); Some(vec![device(c, Offer::Bare)]) }).unwrap();
+        assert_eq!(list.prompts().len(), 1);
+        assert_eq!(list.prompts()[0].owner, "B");
+        assert_eq!(list.devices(), codes);
+        list.clear_codes();
+        assert!(!list.empty() && list.devices().is_empty());
+        list.update(Change::Off("B"), |_| panic!()).unwrap();
+        assert!(list.empty());
+    }
+
+    #[cfg(feature = "win-login")]
+    #[test]
+    fn an_older_viewer_or_a_bad_chip_cannot_be_copied_as_bare() {
+        use serde_json::json;
+        let mut row = json!({"key":encode(&Key::new().public), "name":"Phone"});
+        let file = |row: &serde_json::Value| json!({"devices":[row]}).to_string().into_bytes();
+        assert!(windows(&file(&row)).unwrap()[0].person.pending());
+        for invalid in [json!(null), json!({"P256":"AA=="}), json!({"Rsa":"A".repeat(540)}), json!("")] {
+            row["person"] = invalid;
+            assert!(windows(&file(&row)).is_err());
+        }
+        row["person"] = json!("Bare");
+        assert!(windows(&file(&row)).is_ok());
+        assert!(read(&file(&row)).is_err());
+        assert!(windows(&json!({"devices":[row,row]}).to_string().into_bytes()).is_err());
+    }
+
+    #[test]
+    fn accepts_only_whole_bounded_lists() {
+        use serde_json::json;
+        let device = || json!({"key": encode(&crate::line::Key::new().public), "name": "Phone"});
+        let devices: Vec<_> = (0..17).map(|_| device()).collect();
+        let list = |v: &[serde_json::Value]| json!({"devices": v}).to_string().into_bytes();
+        assert_eq!(read(&list(&devices[..16])).unwrap().len(), 16);
+        assert!(read(&list(&devices[..])).is_err());
+        let mut large = list(&devices[..1]);
+        large.resize(16385, b' ');
+        assert!(read(&large).is_err());
+        for invalid in [
+            devices[0].clone(),
+            json!({"key": encode(&[0; 32]), "name": "Zero"}),
+            json!({"key": "bad", "name": "Bad"}),
+            json!({"key": device()["key"], "name": "Bad\nname"}),
+            json!({"key": device()["key"], "name": "Phone", "extra": true}),
+        ] {
+            assert!(read(&list(&[devices[0].clone(), invalid])).is_err());
+        }
     }
 
     pub fn encode(key: &Public) -> String {
@@ -385,7 +585,7 @@ pub mod login {
         encoder.finish().unwrap().into()
     }
 
-    fn decode(text: &str) -> Result<Public> {
+    pub fn decode(text: &str) -> Result<Public> {
         let mut key = [0; 32];
         let mut decoder = rsa::pkcs8::der::pem::Base64Decoder::new(text.as_bytes()).map_err(|_| Bad)?;
         decoder.decode(&mut key).map_err(|_| Bad)?;

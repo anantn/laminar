@@ -409,6 +409,12 @@ private struct TVTextEntry: UIViewRepresentable {
 struct SessionView: View {
   @ObservedObject var link: Link
   @StateObject private var menu = QuickMenu(scale: 2.6)
+  @StateObject private var prompt = LockedLink()
+  @State private var canAnswer = false
+  private func refreshPrompt() {
+    canAnswer = link.hostAsks && link.selected?.windows == true && LockedAccess.available(link.selected, prompt: true)
+    if !canAnswer { prompt.stop() }
+  }
   @Environment(\.scenePhase) private var phase
   /// More, which the ring's Laminar opens.
   @State private var more = false
@@ -427,11 +433,11 @@ struct SessionView: View {
     let fps = link.stats.fps > 0 ? decimals(link.stats.fps, 0) : "–"
     return "\(rtt) · \(link.streamHeight)p\(fps) · " + T("\(decimals(link.stats.kbps / 1000, 1)) Mb/s")
   }
-  private var open: Bool { menu.shown || more || typing }
+  private var open: Bool { menu.shown || more || typing || prompt.open }
   private var connected: Bool { link.active && !link.lost && !link.suspended && link.reconnecting == nil }
   private enum Hold { case none, ring, page }
   private var hold: Hold {
-    if more || typing || link.lost || phase != .active { return .page }
+    if more || typing || prompt.open || canAnswer || link.lost || phase != .active { return .page }
     return menu.shown ? .ring : .none
   }
   private func openMenu() {
@@ -631,7 +637,7 @@ struct SessionView: View {
           .foregroundStyle(Color.mist).frame(maxWidth: .infinity, maxHeight: .infinity)
           .onAppear { Task { focus = "reconnect" } }
       }
-      let notice = link.hostAsks ? link.permissionNotice(.connected) : link.adminFront ? link.adminNotice : nil
+      let notice = link.hostAsks ? (canAnswer ? nil : link.permissionNotice(.connected)) : link.adminFront ? link.adminNotice : nil
       if let toast = connected ? (notice ?? toast) : toast {
         Text(toast).multilineTextAlignment(.center).font(.system(size: 29, weight: .medium)).foregroundStyle(Color.mist)
           .padding(.horizontal, 34).padding(.vertical, 18).background(Color.overlayStrong, in: Capsule())
@@ -655,17 +661,47 @@ struct SessionView: View {
           }.frame(width: 0, height: 0).clipped()
         }
       }
+      if connected && canAnswer, let computer = link.selected {
+        if prompt.open {
+          VStack(spacing: 24) {
+            Label(T("\(computer.title)’s real permission prompt"), systemImage: "shield.fill")
+            if let image = prompt.picture {
+              let number = prompt.number
+              Image(decorative: image, scale: 1).resizable().scaledToFit()
+                .task(id: number) { prompt.shown(number) }
+            } else { ProgressView() }
+            HStack(spacing: 40) {
+              Button(T("Close")) { prompt.close() }.focused($focus, equals: "closePrompt")
+              Button(T("No")) { prompt.answer(false) }.disabled(!prompt.ready)
+              Button(T("Yes")) { prompt.answer(true) }.disabled(!prompt.ready)
+            }.buttonStyle(TVKeyStyle(width: 260, height: 80))
+          }.font(.system(size: 29, weight: .medium)).padding(60)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.abyss.ignoresSafeArea())
+            .onAppear { focus = "closePrompt" }
+        } else if !open {
+          HStack(spacing: 32) {
+            Text(prompt.says.isEmpty ? link.permissionNotice(.allowed) : prompt.says)
+            Button(T("Answer here")) { prompt.show(computer, at: link.answered, locked: true, prompt: true) }
+              .buttonStyle(TVKeyStyle(width: 300, height: 80)).focused($focus, equals: "answer")
+          }.font(.system(size: 29)).padding(28).background(Color.overlayStrong, in: Capsule())
+            .onAppear { focus = "answer" }
+        }
+      }
     }
     .animation(.easeOut(duration: 0.14), value: more)
     .animation(.easeOut(duration: 0.2), value: toast)
     // Back and B close the menu. Without it they never leave the
     // stream: the remote's Back is Escape there (Remote.swift), B the game's.
+    .onChange(of: link.hostAsks, initial: true) { refreshPrompt() }
+    .onReceive(NotificationCenter.default.publisher(for: Session.savedPairing).receive(on: RunLoop.main)) { _ in refreshPrompt() }
     .onExitCommand {
+      if prompt.open { prompt.close(); return }
       if typing { return }
       if open { close(); return }
       if link.lost { link.disconnect() }
     }
     .onPlayPauseCommand {
+      if prompt.open { return }
       if typing { return }
       if open { close() } else if !link.lost { openMenu() }
     }
@@ -680,7 +716,7 @@ struct SessionView: View {
         if open && !inMenu && !typing && Date().timeIntervalSince(touched) > 8 { close() }
       }
     }
-    .modifier(SteamFocus(enabled: more || typing || link.lost))
+    .modifier(SteamFocus(enabled: more || typing || canAnswer || link.lost))
     .onChange(of: hold, initial: true) { _, hold in
       link.pauseControllers(hold != .none, ring: hold == .ring)
     }
@@ -690,8 +726,8 @@ struct SessionView: View {
       if open { link.mouseButtonsUp() }
       if !open && !link.lost { focus = "picture" }
     }
-    .onDisappear { link.controlsOpen = false }
-    .onChange(of: connected) { if !connected { typing = false } }
+    .onDisappear { prompt.stop(); link.controlsOpen = false }
+    .onChange(of: connected) { if !connected { prompt.stop(); typing = false } else { refreshPrompt() } }
     .onChange(of: link.lost) { if link.lost { close() } }
     .onReceive(NotificationCenter.default.publisher(for: .init("PadBar"))) { _ in
       if !link.lost && !open { openMenu() }

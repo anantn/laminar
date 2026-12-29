@@ -209,10 +209,12 @@ fn load(dir: &Path) -> Vec<Computer> {
 }
 // Only the native caller receives the temporary credential. Never put it in a page's JSON.
 #[unsafe(no_mangle)]
-extern "C" fn android_login(dir: *const c_char, address: *const c_char, out: *mut c_char, room: usize) -> i32 {
+extern "C" fn android_login(dir: *const c_char, address: *const c_char, prompt: bool, out: *mut c_char, room: usize) -> i32 {
     let address = string(address);
-    let Some(c) = load(Path::new(&string(dir))).into_iter().find(|c| c.address == address && c.mac) else { return 0 };
-    unsafe { laminar_live::locked::live_locked_mac(c.saved.as_ptr(), c.saved.len(), out, room) }
+    let Some(c) = load(Path::new(&string(dir))).into_iter().find(|c| c.address == address && (c.mac || c.windows)) else { return 0 };
+    use laminar_live::locked::{live_locked_mac, live_locked_prompt};
+    let get = if prompt { live_locked_prompt } else { live_locked_mac };
+    unsafe { get(c.saved.as_ptr(), c.saved.len(), out, room) }
 }
 
 fn store(dir: &Path, list: &[Computer]) -> Result<()> {
@@ -340,6 +342,7 @@ struct Request {
     code: String,
     /// What the computer calls this phone.
     device: String,
+    person_key: Option<String>,
     /// The screen in pixels, and its pixels to a dp.
     width: f32,
     height: f32,
@@ -506,6 +509,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         held.menu = format!("{}{}", computer.address, if start == ring::STEAM { " steam" } else { "" });
         let monitor = monitors::chosen(&computer.monitors, &computer.monitor).to_owned();
         let (routes, speakers, limit) = (r.routes.clone(), computer.speakers, computer.limit);
+        let person_key = r.person_key.clone();
         let dial = move |at: usize, code: &str, saved: &mut Vec<u8>, person| {
             Viewer::dial(
                 &routes[at % routes.len()],
@@ -521,6 +525,8 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 &monitor,
                 compare,
                 r.av1,
+                #[cfg(target_os = "android")]
+                person_key.clone(),
             )
         };
         let dialed = if let Some((dialed, saved, at)) = fresh.take() {
@@ -555,16 +561,24 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 say(state, "streaming", computer.title());
                 // Silent for 15 s, it dials again beside this session, by every
                 // route in turn, as every viewer does.
-                let (saved, next) = (computer.saved.clone(), AtomicUsize::new(route));
+                let (saved, next) = (std::sync::Arc::new(std::sync::Mutex::new(computer.saved.clone())), AtomicUsize::new(route));
+                let current = saved.clone();
                 let mut redial = Redial::new(move || {
-                    let (at, mut saved) = (next.fetch_add(1, Relaxed), saved.clone());
+                    let (at, mut saved) = (next.fetch_add(1, Relaxed), saved.lock().unwrap().clone());
                     dial(at, "", &mut saved, false).map(|dialed| (dialed, saved, at))
                 });
                 held.quiet = computer.quiet;
                 held.microphone = computer.microphone;
                 let choices = (computer.limit, computer.choices(true));
                 // More's Sound, remembered for this computer at once.
-                let keep = |quiet| {
+                let mut keep = |quiet, verified: Option<Vec<u8>>| {
+                    if let Some(bytes) = verified {
+                        if !load(&r.dir).iter().any(|c| c.address == computer.address && c.saved == computer.saved) {
+                            return Ok(());
+                        }
+                        current.lock().unwrap().clone_from(&bytes);
+                        computer.saved = bytes;
+                    }
                     let now = Computer { quiet, ..computer.clone() };
                     store(&r.dir, &[&[now], &computers[..]].concat())
                 };
@@ -576,7 +590,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                     state,
                     &mut redial,
                     choices,
-                    &keep,
+                    &mut keep,
                 );
                 computer.quiet = held.quiet;
                 unsafe {
@@ -773,7 +787,7 @@ fn stream(
     state: &Shared,
     redial: &mut Redial<Fresh>,
     (limit, (screens, screen)): (u32, (Vec<monitors::Choice>, u32)),
-    keep: &dyn Fn(bool) -> Result<()>,
+    keep: &mut dyn FnMut(bool, Option<Vec<u8>>) -> Result<()>,
 ) -> Result<End> {
     let Touch { direct, mac_keys, .. } = held.touch;
     held.touch = Touch::default();
@@ -859,7 +873,7 @@ fn stream(
                 Event::Set(12, on) => {
                     held.quiet = on == 0;
                     plays |= !held.quiet;
-                    keep(held.quiet)?;
+                    keep(held.quiet, None)?;
                 }
                 Event::Set(11, _) => viewer.input(Action { kind: 10, ..Default::default() })?,
                 Event::Set(what, value) => {
@@ -1025,6 +1039,9 @@ fn stream(
                 height: h,
             };
             state.lock().unwrap().strip = strip.clone();
+        }
+        if let Some(bytes) = laminar_live::locked::verified(viewer.live()) {
+            let _ = keep(held.quiet, Some(bytes));
         }
         if viewer.step()? {
             if viewer.layers(&mut base, &mut unused, &mut s)? {

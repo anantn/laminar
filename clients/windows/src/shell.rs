@@ -421,6 +421,7 @@ fn admit(all: laminar_live::viewer::Granted, hosts: &mut Vec<Computer>, path: &P
 
 #[derive(Clone)]
 enum Hit {
+    Status,
     Select(usize),
     Connect,
     Forget,
@@ -1354,6 +1355,7 @@ fn handle(
         }
         Hit::Invite => *screen = Screen::Invite(Box::new(Invited::new())),
         Hit::Quit => return Ok(Flow::Quit),
+        Hit::Status => {}
         Hit::Sessions => {
             if let Some(h) = hosts.get(*selected) {
                 match past::root().and_then(|root| past::Past::open(root, &h.saved)) {
@@ -1568,6 +1570,9 @@ fn draw(
                     }
                 })
                 .collect();
+            if set.system(&host.address) == System::Windows && let Ok(Some(key)) = laminar_live::locked::prompts(&host.saved) {
+                rows.push((tr!("Permission prompts").into(), if key.is_some() { tr!("On") } else { tr!("Off") }.into(), Hit::Status));
+            }
             rows.push((tr!("Sessions").into(), "\u{203a}".into(), Hit::Sessions));
             let list = FRect::new(cx, y, cw, (rows.len() + 1) as f32 * ROW);
             p.card(c, list, 12., SURFACE, LINE)?;
@@ -1591,7 +1596,7 @@ fn draw(
                     let (tw, _) = p.measure(&v, Font::Ui(14))?;
                     p.text(c, &v, list.x + list.w - 16. - tw, yy + (ROW - 18.) / 2., Font::Ui(14), HAZE)?;
                 }
-                hits.push((FRect::new(list.x + 2., yy + 2., list.w - 4., ROW - 4.), hit));
+                if !matches!(hit, Hit::Status) { hits.push((FRect::new(list.x + 2., yy + 2., list.w - 4., ROW - 4.), hit)); }
             }
             let yy = list.y + list.h - ROW;
             p.rrect(c, FRect::new(list.x + 16., yy, list.w - 32., 1.), 0., LINE)?;

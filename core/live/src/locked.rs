@@ -109,11 +109,11 @@ pub(crate) fn public(text: &str) -> Option<[u8; 32]> {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Mac {
+pub(crate) struct LoginOffer {
     key: String,
     port: u16,
 }
-impl Mac {
+impl LoginOffer {
     pub(crate) fn public(&self) -> Option<[u8; 32]> {
         if self.port != 8795 { return None; }
         public(&self.key)
@@ -126,18 +126,40 @@ impl Mac {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub(crate) enum Prompts { Off, Bare, Sign, Changed }
+
+/// Viewer: offer a public P-256 key. Null: this device can't have one, as it has no chip or
+/// no screen lock. Never called on a phone or a Mac means pending, never Bare.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn live_person_key(live: &mut crate::Live, bytes: *const u8, n: usize) {
+    live.person_key = if bytes.is_null() { Some(String::new()) } else if n == 0 || n > laminar_locked::person::PUBLIC { None }
+        else { Some(Base64::encode_string(unsafe { std::slice::from_raw_parts(bytes, n) })) };
+}
+
+/// For the example newcomer: a key in a file in place of a security chip.
+#[cfg(feature = "chip-test")]
+pub static CHIP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ViewerLogin {
     mine: String,
-    mac: Option<Mac>,
+    #[serde(rename = "mac")] // Keep the original pairing format.
+    pinned: Option<LoginOffer>,
     changed: bool,
+    #[serde(default)]
+    windows: bool,
+    #[serde(default)]
+    off: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prompts: Option<Prompts>,
 }
 impl Drop for ViewerLogin {
     fn drop(&mut self) { self.mine.zeroize(); }
 }
 impl Default for ViewerLogin {
     fn default() -> Self {
-        Self { mine: Base64::encode_string(&Key::new().save()[..]), mac: None, changed: false }
+        Self { mine: Base64::encode_string(&Key::new().save()[..]), pinned: None, changed: false, windows: false, off: false, prompts: None }
     }
 }
 impl ViewerLogin {
@@ -145,28 +167,108 @@ impl ViewerLogin {
         Ok(Base64::encode_string(&load(&self.mine)?.public))
     }
     pub(crate) fn pin(&mut self, offer: Option<&serde_json::Value>) {
-        let Some(mac) = offer.and_then(Mac::checked) else { return };
-        match &self.mac {
+        if self.windows { self.changed = true; return; }
+        let Some(mac) = offer.and_then(LoginOffer::checked) else { return };
+        match &self.pinned {
             Some(old) if old != &mac => self.changed = true,
             Some(_) => {}
-            None => self.mac = Some(mac),
+            None => self.pinned = Some(mac),
         }
+    }
+
+    pub(crate) fn windows(&mut self, offer: Option<&serde_json::Value>, ip: Option<std::net::IpAddr>) -> Option<Proof> {
+        if !self.windows && self.pinned.is_some() { self.changed = true; }
+        self.windows = true;
+        let candidate = offer.and_then(LoginOffer::checked);
+        self.off = candidate.is_none();
+        let candidate = candidate?;
+        if let Some(old) = &self.pinned {
+            self.changed |= old != &candidate;
+        }
+        if self.changed || self.pinned.is_some() { return None; }
+        let std::net::IpAddr::V4(ip) = ip?.to_canonical() else { return None };
+        Some(Proof::Start((ip, candidate.port).into(), candidate))
     }
 }
 
-/// Only a pairing made at the Mac's login switch can skip the signature.
+// The candidate never goes into saved bytes. Start only on the first viewer poll.
+pub(crate) enum Proof {
+    Start(std::net::SocketAddr, LoginOffer),
+    Waiting(std::thread::JoinHandle<Option<LoginOffer>>),
+}
+
+fn prove(at: std::net::SocketAddr, offer: LoginOffer, key: Key) -> Option<LoginOffer> {
+    let public = offer.public()?;
+    // The host has to settle the pairing and the hand has to reread the file.
+    for ms in [0, 500, 1100, 2100] {
+        std::thread::sleep(Duration::from_millis(ms));
+        let timeout = Duration::from_secs(2);
+        let Ok(stream) = TcpStream::connect_timeout(&at, timeout) else { continue };
+        let mut wire = Wire { stream, got: vec![] };
+        let (dial, first) = laminar_locked::line::Dial::new(&key, &public).ok()?;
+        wire.stream.set_write_timeout(Some(timeout)).ok()?;
+        if wire.stream.write_all(&frame(&first)).is_err() { continue; }
+        let until = Instant::now() + timeout;
+        while Instant::now() < until {
+            match wire.next(until.saturating_duration_since(Instant::now()), first.len()) {
+                Ok(Some(reply)) => {
+                    dial.finish(&reply).ok()?;
+                    // Never request a seat just to check the key.
+                    return Some(offer);
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    None
+}
+
+/// Poll on the ordinary session thread. Only the live pairing can take the result.
+pub fn verified(live: &mut crate::Live) -> Option<Vec<u8>> {
+    let link = live.link.as_mut()?;
+    let candidate = match link.proof.take()? {
+        Proof::Start(at, offer) => {
+            let vault: crate::pair::Vault = serde_json::from_slice(&link.saved).ok()?;
+            let key = load(&vault.current.login.as_ref()?.mine).ok()?;
+            let task = std::thread::Builder::new().spawn(move || prove(at, offer, key)).ok()?;
+            link.proof = Some(Proof::Waiting(task));
+            return None;
+        }
+        Proof::Waiting(task) if task.is_finished() => task.join().ok()??,
+        waiting => { link.proof = Some(waiting); return None; }
+    };
+    let mut vault: crate::pair::Vault = serde_json::from_slice(&link.saved).ok()?;
+    let login = vault.current.login.as_mut()?;
+    if !login.windows || login.off || login.changed || login.pinned.is_some() { return None; }
+    login.pinned = Some(candidate);
+    link.saved = vault.bytes().ok()?;
+    Some(link.saved.clone())
+}
+
+/// Only a pairing made at a login switch can skip the signature.
 /// A credential kept after entering a code always has the original shape.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Kept {
     Code { key: String, pc: Pc },
-    Login { login_key: String, pc: Pc },
+    Prompt { prompt_key: String, pc: Pc, sign: bool },
+    Login { login_key: String, pc: Pc, #[serde(default)] windows: bool },
+}
+
+impl Kept {
+    fn parts(&self) -> (&str, &Pc) {
+        match self {
+            Self::Code { key, pc } | Self::Login { login_key: key, pc, .. } | Self::Prompt { prompt_key: key, pc, .. } => (key, pc),
+        }
+    }
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
         match self {
             Self::Code { key, .. } => key.zeroize(),
+            Self::Prompt { prompt_key, .. } => prompt_key.zeroize(),
             Self::Login { login_key, .. } => login_key.zeroize(),
         }
     }
@@ -174,17 +276,40 @@ impl Drop for Kept {
 
 pub type LoginCredential = Zeroizing<String>;
 
-/// Ok(None) if unavailable, Err if the pinned Mac key changed.
+/// Ok(None) if unavailable, Err if the pinned login key changed.
 pub fn mac_login(saved: &[u8]) -> Result<Option<LoginCredential>> {
     let Ok(vault) = serde_json::from_slice::<crate::pair::Vault>(saved) else { return Ok(None) };
-    if vault.current.pin.is_empty() { return Ok(None); }
-    let Some(mut login) = vault.current.login else { return Ok(None) };
-    if login.changed { bail!("Mac login key changed"); }
-    let Some(mac) = &login.mac else { return Ok(None) };
+    credential(vault.current, false)
+}
+
+/// None for an older PC, Some(None) when the switch gives no prompt access.
+pub fn prompts(saved: &[u8]) -> Result<Option<Option<LoginCredential>>> {
+    let Ok(vault) = serde_json::from_slice::<crate::pair::Vault>(saved) else { return Ok(None) };
+    if vault.current.login.as_ref().is_none_or(|l| !l.windows || l.prompts.is_none()) { return Ok(None); }
+    credential(vault.current, true).map(Some)
+}
+
+fn credential(contact: crate::pair::Contact, prompt: bool) -> Result<Option<LoginCredential>> {
+    if contact.pin.is_empty() { return Ok(None); }
+    let Some(mut login) = contact.login else { return Ok(None) };
+    if login.changed { bail!("Login key changed"); }
+    if login.off { return Ok(None); }
+    let Some(mac) = &login.pinned else { return Ok(None) };
     let Some(key) = mac.public() else { return Ok(None) };
     if load(&login.mine).is_err() { return Ok(None); }
     let pc = Pc { key, port: mac.port, name: String::new() };
-    let kept = Kept::Login { login_key: std::mem::take(&mut login.mine), pc };
+    let mine = std::mem::take(&mut login.mine);
+    let kept = if prompt {
+        let sign = match login.prompts {
+            Some(Prompts::Sign) => true,
+            Some(Prompts::Bare) => false,
+            Some(Prompts::Changed) => bail!("Person key changed"),
+            _ => return Ok(None),
+        };
+        Kept::Prompt { prompt_key: mine, pc, sign }
+    } else {
+        Kept::Login { login_key: mine, pc, windows: login.windows }
+    };
     Ok(Some(Zeroizing::new(serde_json::to_string(&kept)?)))
 }
 
@@ -271,10 +396,17 @@ impl Locked {
         self.close(end)
     }
     fn run(&self, kept: &str, host: &str, call: &mut dyn FnMut(&LockedShow, &mut [u8]) -> usize) -> End {
-        let (key, pc, login) = read(kept).map_err(|_| LockedEnd::Refused)?;
+        let kept: Kept = serde_json::from_str(kept).map_err(|_| LockedEnd::Refused)?;
+        let (key, pc) = kept.parts();
+        let key = load(key).map_err(|_| LockedEnd::Refused)?;
         let mut wire = self.dial(host, pc.port)?;
-        let start = if login { View::login } else { View::new };
-        let (view, first) = start(&key, &pc.key, self.now()).map_err(|_| LockedEnd::Refused)?;
+        let now = self.now();
+        let (view, first) = match &kept {
+            Kept::Code { .. } => View::new(&key, &pc.key, now),
+            Kept::Login { windows: true, .. } => View::paired(&key, &pc.key, now),
+            Kept::Login { .. } => View::login(&key, &pc.key, now),
+            Kept::Prompt { sign, .. } => View::prompt(&key, &pc.key, now, *sign),
+        }.map_err(|_| LockedEnd::Refused)?;
         wire.stream.write_all(&frame(&first)).map_err(|_| LockedEnd::Refused)?;
         *self.talk() = Some((view, wire.stream.try_clone().map_err(|_| LockedEnd::Lost)?));
         let mut end = LockedEnd::Refused;
@@ -335,7 +467,10 @@ impl Locked {
     }
     /// Whether the PC's service answers there. Asks nobody for a face or finger.
     pub fn answers(&self, kept: &str, host: &str) -> bool {
-        let there = read(kept).is_ok_and(|(_, pc, _)| self.dial(host, pc.port).is_ok());
+        let there = serde_json::from_str::<Kept>(kept).is_ok_and(|k| {
+            let (key, pc) = k.parts();
+            load(key).is_ok() && self.dial(host, pc.port).is_ok()
+        });
         self.close(LockedEnd::Lost);
         there
     }
@@ -395,12 +530,6 @@ impl Locked {
 fn load(key: &str) -> Result<Key> {
     let bytes = Zeroizing::new(Base64::decode_vec(key).map_err(|_| anyhow!("a key"))?);
     Key::load(&bytes).map_err(|_| anyhow!("a key"))
-}
-fn read(kept: &str) -> Result<(Key, Pc, bool)> {
-    Ok(match &serde_json::from_str(kept)? {
-        Kept::Code { key, pc } => (load(key)?, pc.clone(), false),
-        Kept::Login { login_key, pc } => (load(login_key)?, pc.clone(), true),
-    })
 }
 /// The PC waits for a person only so long, and then ends it without a word.
 fn sign(said: &[u8], call: &mut dyn FnMut(&LockedShow, &mut [u8]) -> usize) -> End<Vec<u8>> {
@@ -467,15 +596,33 @@ pub extern "C" fn live_locked_stop(l: &Locked) {
 /// Pass those saved bytes for one computer and a 1024-byte temporary buffer.
 /// 1 writes a NUL-terminated secret for live_locked_open (pc.port as before).
 /// No Sign callback for this secret. Wipe it after use. No extra storage needed.
-/// 0 means unavailable. -1 means the Mac key changed. Refuse all login attempts
+/// 0 means unavailable. -1 means the login key changed. Refuse all login attempts
 /// until unpaired and paired again. -2 means the buffer is too small.
 /// Credentials from live_locked_join still require Sign. Never change their format.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn live_locked_mac(saved: *const u8, length: usize, out: *mut c_char, room: usize) -> i32 {
+    unsafe { write_credential(saved, length, out, room, false) }
+}
+/// Windows permission prompts. 1 as for live_locked_mac, with a possible Sign
+/// callback. 0 older PC, -3 off, -1 changed PC or person key, -2 short buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn live_locked_prompt(saved: *const u8, length: usize, out: *mut c_char, room: usize) -> i32 {
+    unsafe { write_credential(saved, length, out, room, true) }
+}
+unsafe fn write_credential(saved: *const u8, length: usize, out: *mut c_char, room: usize, prompt: bool) -> i32 {
     if out.is_null() || room == 0 { return -2; }
     unsafe { *out = 0 };
     if saved.is_null() || length > crate::pair::MOST { return 0; }
-    match mac_login(unsafe { std::slice::from_raw_parts(saved, length) }) {
+    let saved = unsafe { std::slice::from_raw_parts(saved, length) };
+    let result = if prompt {
+        match prompts(saved) {
+            Ok(None) => return 0,
+            Ok(Some(None)) => return -3,
+            Ok(Some(pc)) => Ok(pc),
+            Err(e) => Err(e),
+        }
+    } else { mac_login(saved) };
+    match result {
         Err(_) => -1,
         Ok(None) => 0,
         Ok(Some(text)) => {

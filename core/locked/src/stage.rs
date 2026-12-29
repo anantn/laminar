@@ -74,7 +74,7 @@ impl Stage {
         let seen = self.drawn > self.before;
         let here = |screen: &Screen| self.now.is_some() && *screen == self.screen && seen;
         match ask {
-            Ask::Here | Ask::Still | Ask::Agreed(_) => false,
+            Ask::Paired | Ask::Here | Ask::Still | Ask::Agreed(_) => false,
             Ask::Drawn(picture) => {
                 if (self.drawn..=self.picture).contains(picture) {
                     self.drawn = *picture;

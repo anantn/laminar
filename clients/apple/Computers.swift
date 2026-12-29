@@ -424,7 +424,7 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
     saved.removeAll { $0.id == computer.id }
     persist()
     #if !os(tvOS)
-    LockedAccess.forget(computer.id)
+    LockedAccess.unpair(computer.id)
     #endif
     defaults.removeObject(forKey: "mic.\(computer.id)")  // its apps may not open the microphone any more
   }
@@ -873,7 +873,12 @@ struct ComputerEditor: View {
         fields
         #if os(tvOS)
         if draft.paired {
-          Section(T("Connection")) { ConnectionOptions(computer: draft, choice: $draft.defaults, resolution: false) }
+          Section(T("Connection")) {
+            ConnectionOptions(computer: draft, choice: $draft.defaults, resolution: false)
+            if draft.windows == true && LockedAccess.available(draft, prompt: true) {
+              LabeledContent(T("Permission prompts"), value: T("On"))
+            }
+          }
         }
         #endif
         if let forget {

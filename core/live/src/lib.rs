@@ -541,6 +541,7 @@ pub struct Live {
     listener: listen::Listeners,
     identity: Option<laminar_net::DtlsCert>,
     computer: std::ffi::CString,
+    person_key: Option<String>,
     path: &'static str,
     gate: gate::Gate,
     /// Viewer: the host's monitors that a further window can show (beside.rs).
@@ -644,7 +645,7 @@ mod client;
 mod deskpad;
 mod dictate;
 mod ffi;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod login;
 
 /// How the network by itself does, as Sessions names it among the reasons

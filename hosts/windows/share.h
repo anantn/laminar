@@ -49,6 +49,8 @@ struct State {
   std::condition_variable changed;
   ShareServer *server = nullptr;
   std::string name, state = "ready", viewer, stats, devices = "[]";
+  bool loginPossible = false;
+  std::string pending = "{}";
   bool allow = true, controlling = false;
   std::atomic<bool> audio{false}; // viewers hear this PC: the app's switch, also during a session
   std::map<std::string, bool> removals; // true: those it let in stay
@@ -142,6 +144,7 @@ struct State {
       json = "{\"state\":" + quote(state) + ",\"name\":" + quote(name) +
              (viewer.empty() ? "" : ",\"viewer\":" + quote(viewer)) +
              ",\"controlling\":" + (controlling ? "true" : "false") + ",\"stats\":" + quote(stats) +
+             ",\"login_possible\":" + (loginPossible ? "true" : "false") + ",\"login_status\":" + pending +
              ",\"allow_pairing\":" + (allow ? "true" : "false") +
              ",\"audio\":" + (audio ? "true" : "false") + ",\"devices\":" + devices +
              // What sharing needs here, in order.

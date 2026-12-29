@@ -1,7 +1,9 @@
 //! The door: takes connections and passes sealed records to the hand. It has no
 //! key, so it can't read them. It ends as soon as the pipe to the hand does.
 #![windows_subsystem = "windows"]
-use laminar_keeper::{PORT, TAKEN, listen, near};
+use laminar_keeper::near;
+#[cfg(not(windows))]
+use laminar_keeper::{PORT, TAKEN, listen};
 use laminar_locked::{
     door::{Callers, Pass},
     hand::{CROWD, Conn, RECORD},
@@ -78,8 +80,18 @@ fn send(stream: &mut TcpStream, mut what: &[u8]) -> std::io::Result<()> {
 }
 
 fn main() {
-    let ends: Vec<File> = std::env::args().skip(1).filter_map(|a| pipe(&a)).collect();
+    let ends: Vec<File> = std::env::args().skip(1).take(2).filter_map(|a| pipe(&a)).collect();
     let Ok([mut from, to]) = <[File; 2]>::try_from(ends) else { std::process::exit(2) };
+    #[cfg(windows)]
+    let listener = {
+        use std::os::windows::io::FromRawSocket;
+        use windows::Win32::Networking::WinSock::{WSAStartup, WSADATA};
+        let Some(socket) = std::env::args().nth(3).and_then(|v| v.parse().ok()) else { std::process::exit(2) };
+        // Only the socket and two pipes came from the keeper.
+        if unsafe { WSAStartup(0x202, &mut WSADATA::default()) } != 0 { std::process::exit(2); }
+        unsafe { std::net::TcpListener::from_raw_socket(socket) }
+    };
+    #[cfg(not(windows))]
     let Ok(listener) = listen(PORT) else { std::process::exit(TAKEN as i32) };
     let door = Arc::new(Door {
         start: Instant::now(),

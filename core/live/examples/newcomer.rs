@@ -11,6 +11,10 @@
 //!                                    (picture pixels), letters TEXT, enter, tab, escape,
 //!                                    backspace (also keys tab,enter), keep FILE (whole PPM on Mac).
 //!                                    Needs a picture to succeed, or refused-ok to accept refusal
+//!     newcomer prompt HOST FILE S STEP...  the same at a Windows PC's permission prompt, also with
+//!                                    yes and no. With LAMINAR_CHIP=KEYFILE and the feature chip-test it is
+//!                                    a device with a security chip, here and in every other command;
+//!                                    without LAMINAR_CHIP one that says it can't have one
 //!     newcomer resizes HOST:PORT FILE MS TIMES HOW  the same, and MS after each connect its window
 //!                                    has another size: it hangs up and dials again, TIMES times.
 //!                                    HOW: resize says so to the host, leave only leaves
@@ -119,6 +123,7 @@ enum LoginStep<'a> {
     Click(u16, u16),
     Letters(CString),
     Key(Press),
+    Answer(bool),
 }
 impl LoginStep<'_> {
     // None until the picture or the input is ready.
@@ -135,6 +140,7 @@ impl LoginStep<'_> {
             Self::Click(x, y) => locked::live_locked_click(link, *x, *y, 0, 0) == 1,
             Self::Letters(text) => unsafe { locked::live_locked_type(link, text.as_ptr(), 0) == 1 },
             Self::Key(key) => link.press(*key),
+            Self::Answer(yes) => locked::live_locked_answer(link, *yes as i32) == 1,
         };
         ensure!(sent, "login input not sent");
         Ok(Some(Duration::from_millis(60)))
@@ -147,6 +153,7 @@ fn login_steps<'a>(words: &[&'a str]) -> Result<(Vec<LoginStep<'a>>, bool)> {
         let mut word = || words.next().context("missing login step argument");
         match step {
             "refused-ok" => refused_ok = true,
+            "yes" | "no" => steps.push(LoginStep::Answer(step == "yes")),
             "wait" => steps.push(LoginStep::Wait(Duration::try_from_secs_f64(word()?.parse()?)?)),
             "keep" => steps.push(LoginStep::Keep(word()?)),
             "click" => steps.push(LoginStep::Click(word()?.parse()?, word()?.parse()?)),
@@ -202,8 +209,34 @@ fn login_part(_: &LockedShow, _: usize, _: &mut [u8]) -> Result<()> {
     bail!("keeping a login picture needs a Mac")
 }
 
-fn login(host: &str, file: &str, seconds: u64, words: &[&str]) -> Result<()> {
-    let kept = mac_login(&fs::read(file)?)?.context("Mac login is off")?;
+#[cfg(feature = "chip-test")]
+fn chip() -> Result<Option<p256::ecdsa::SigningKey>> {
+    let Some(file) = std::env::var_os("LAMINAR_CHIP") else { return Ok(None) };
+    if !fs::exists(&file)? {
+        fs::write(&file, &Key::new().save()[..32])?;
+    }
+    Ok(Some(p256::ecdsa::SigningKey::from_slice(&fs::read(&file)?)?))
+}
+#[cfg(feature = "chip-test")]
+fn sign(said: &[u8], out: &mut [u8]) -> usize {
+    use p256::ecdsa::{Signature, signature::Signer};
+    let Ok(Some(key)) = chip() else { return 0 };
+    let signature: Signature = key.sign(said);
+    let der = signature.to_der();
+    out[..der.as_bytes().len()].copy_from_slice(der.as_bytes());
+    der.as_bytes().len()
+}
+#[cfg(not(feature = "chip-test"))]
+fn sign(_: &[u8], _: &mut [u8]) -> usize {
+    0
+}
+
+fn login(host: &str, file: &str, seconds: u64, words: &[&str], prompt: bool) -> Result<()> {
+    let saved = fs::read(file)?;
+    let kept = match prompt {
+        true => locked::prompts(&saved)?.flatten().context("this device may not answer permission prompts")?,
+        false => mac_login(&saved)?.context("Signing in remotely is off")?,
+    };
     let (steps, refused_ok) = login_steps(words)?;
     let keep = steps.iter().any(|step| matches!(step, LoginStep::Keep(_)));
     let host = match host.split_once(':') {
@@ -217,8 +250,12 @@ fn login(host: &str, file: &str, seconds: u64, words: &[&str]) -> Result<()> {
         let watch = scope.spawn(|| {
             let (mut seen, mut error) = (false, None);
             let (mut width, mut header, mut ppm) = (0, 0, vec![]);
-            let end = link.open(&kept, host, &mut |show, _| {
+            let end = link.open(&kept, host, &mut |show, out| {
                 match show.what {
+                    LockedWhat::Sign => {
+                        println!("{} ms: Sign", ms());
+                        return sign(show.bytes(), out);
+                    }
                     LockedWhat::Begin => {
                         let (w, h) = (show.width as usize, show.height as usize);
                         println!("{} ms: Begin {w}x{h} kind {}", ms(), show.kind);
@@ -473,6 +510,12 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(|s| &**s).collect();
     call_me("Test TV");
+    #[cfg(feature = "chip-test")]
+    {
+        use p256::pkcs8::EncodePublicKey;
+        let public = chip()?.map(|key| key.verifying_key().to_public_key_der()).transpose()?;
+        let _ = locked::CHIP.set(public.map_or(String::new(), |k| Base64::encode_string(k.as_bytes())));
+    }
     match args[..] {
         ["apps", host, code, file] => {
             let mut saved = vec![];
@@ -495,7 +538,20 @@ fn main() -> Result<()> {
             fs::write(file, saved)?;
             drop(dialed?);
         }
-        ["again", host, file] => drop(again(host, file)?),
+        ["again", host, file] => {
+            let mut viewer = blind(again(host, file)?);
+            // A PC's door has to prove its key first.
+            let until = Instant::now() + Duration::from_secs(8 * viewer.windows_host() as u64);
+            while Instant::now() < until {
+                viewer.step()?;
+                if let Some(saved) = locked::verified(viewer.live()) {
+                    fs::write(file, saved)?;
+                    println!("the PC's door has proved its key");
+                    break;
+                }
+                sleep(Duration::from_millis(5));
+            }
+        }
         ["login-row", file] => {
             let row = match mac_login(&fs::read(file)?) {
                 Ok(Some(_)) => "on",
@@ -505,7 +561,8 @@ fn main() -> Result<()> {
             println!("{row}");
         }
         ["login-key", file, kind, out] => login_key(file, kind, out)?,
-        ["login", host, file, seconds, ref steps @ ..] => login(host, file, seconds.parse()?, steps)?,
+        ["login", host, file, seconds, ref steps @ ..] => login(host, file, seconds.parse()?, steps, false)?,
+        ["prompt", host, file, seconds, ref steps @ ..] => login(host, file, seconds.parse()?, steps, true)?,
         ["resizes", host, file, ms, times, how] => {
             let (mut saved, times) = (fs::read(file)?, times.parse::<usize>()?);
             for i in 0..=times {

@@ -56,9 +56,15 @@ final class Session {
   /// Never raises a question. On a Mac a pairing that a differently signed
   /// Laminar saved is one that macOS gives only for the keychain's password.
   static func secret(_ account: String) -> Data? {
-    var query = key(account)
-    query[kSecReturnData as String] = true
-    var value: CFTypeRef?
+    withoutQuestions {
+      var query = key(account)
+      query[kSecReturnData as String] = true
+      var value: CFTypeRef?
+      guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
+      return value as? Data
+    }
+  }
+  static func withoutQuestions<T>(_ body: () -> T) -> T {
     #if os(macOS)
     // kSecUseAuthenticationUI and an LAContext don't stop this question (tried on macOS 27.3).
     // The switch below counts for the whole program, so one read at a time.
@@ -69,8 +75,7 @@ final class Session {
     SecKeychainSetUserInteractionAllowed(false)
     defer { SecKeychainSetUserInteractionAllowed(ask.boolValue) }
     #endif
-    guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
-    return value as? Data
+    return body()
   }
   static func saved(_ account: String) -> Settings? { secret(account).flatMap { credentials($0) } }
   static func credentials(_ data: Data) -> Settings? {
@@ -117,8 +122,17 @@ final class Session {
     return String(cString: bytes)
   }
   var path: String { String(cString: live_path(handle)) }
-  #if VIEWER && !os(tvOS)
+  #if VIEWER
   static let savedPairing = Notification.Name("Laminar.savedPairing")
+  private var loginPairing: Data?
+  func checkLogin() {
+    guard live_login_verified(handle, &settings),
+      let account = query[kSecAttrAccount as String] as? String,
+      let before = loginPairing, Self.secret(account) == before else { return }
+    loginPairing = nil
+    saveCredentials(update: true, required: false)
+    NotificationCenter.default.post(name: Self.savedPairing, object: nil)
+  }
   #endif
   func connect(_ address: String, code: String, stun: String, rendezvous: String = "") -> Bool {
     // A typed code pairs anew, even where a pairing is saved (the computer
@@ -133,10 +147,13 @@ final class Session {
     #if FIXTURE
       if argument("--trial-pipe") != nil { return true }
     #endif
+    #if VIEWER
+    loginPairing = credentials
+    #endif
     if live_new_pairing(handle) {
       // Paired before: only its key for the login window is new.
       saveCredentials(update: existing, required: !existing || !code.isEmpty)
-      #if VIEWER && !os(tvOS)
+      #if VIEWER
       // The computer's page can stay open behind another window.
       NotificationCenter.default.post(name: Self.savedPairing, object: nil)
       #endif

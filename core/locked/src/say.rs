@@ -77,6 +77,8 @@ impl std::fmt::Debug for Text {
 pub enum Ask {
     /// Always first. The handshake alone could be an old one repeated.
     Here,
+    /// A Windows pairing requests only the lock and sign-in screens.
+    Paired,
     /// For every device allowed by code, the signature must come second.
     Agreed(Vec<u8>),
     /// Nothing new, but still there: every [crate::hand::ALIVE] while nothing
@@ -203,6 +205,7 @@ impl Ask {
         let out = |kind| Out(Vec::with_capacity(UP)).u8(kind);
         let mut all = match self {
             Ask::Here => out(8),
+            Ask::Paired => out(10),
             Ask::Still => out(9),
             Ask::Agreed(signature) => {
                 sure(signature.len() <= SIGNATURE)?;
@@ -246,6 +249,7 @@ impl Ask {
                 Ask::Turn { screen, at, steps }
             }
             8 => Ask::Here,
+            10 => Ask::Paired,
             9 => Ask::Still,
             _ => return Err(Bad),
         };
@@ -335,6 +339,7 @@ pub(crate) mod tests {
         let at = Spot { picture: 9, x: 640, y: SIDE - 1 };
         let mut all = vec![
             Ask::Here,
+            Ask::Paired,
             Ask::Still,
             Ask::Agreed(vec![3; SIGNATURE]),
             Ask::Drawn(u32::MAX),

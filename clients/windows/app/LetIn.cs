@@ -29,6 +29,26 @@ static class LetIn
     /// Also without the program beside us: the service may be there and let people in.
     public static bool Here => Shot || File.Exists(Program) || File.Exists(Installed) || File.Exists(List);
 
+    static string Sid => System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+    public static bool Login => Shot ? MainWindow.Argument("screen") is "share-more" or "share-off-let-in" : Open(Path.Combine(Path.GetDirectoryName(List)!, "Paired", Sid)); // English
+    // Switched off while a program had a file in it open, the folder stays, closed to everybody.
+    static bool Open(string folder) { try { Directory.GetFileSystemEntries(folder); return true; } catch (Exception) { return false; } }
+
+    // Cancellation happens before Windows starts the elevated program.
+    public static async Task<int> Switch(bool on, string? key = null)
+    {
+        if (key != null && !System.Text.RegularExpressions.Regex.IsMatch(key, @"\A[A-Za-z0-9+/]{43}=\z")) return 1;
+        var words = key == null ? (on ? "on " : "off ") + Sid : $"prompts {Sid} {key}";
+        try
+        {
+            return (await Share.Finished(new ProcessStartInfo(File.Exists(Share.Setup) ? Share.Setup : Installed, words)
+            {
+                UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden,
+            })) switch { 0 => 0, 2 => 2, _ => 1 };
+        }
+        catch (System.ComponentModel.Win32Exception e) { return e.NativeErrorCode == 1223 ? 2 : 1; }
+    }
+
     /// Null when there is a list but it can't be read: then nobody can say who is let in,
     /// and that must never look like nobody.
     public static List<Device>? Devices()
@@ -45,7 +65,7 @@ static class LetIn
 
     /// The service's copy of the programs is older than ours, and an administrator has to renew it.
     public static async Task<bool> Old() =>
-        !Shot && Devices() is { Count: > 0 } && await Version(Installed) < await Version(Program);
+        !Shot && (Login || Devices() is { Count: > 0 }) && await Version(Installed) < await Version(Program);
     static async Task<int> Version(string program)
     {
         try
@@ -58,7 +78,7 @@ static class LetIn
     }
 
     /// Waits until it has ended. Laminar Setup.exe is a console program, so it starts
-    /// hidden for every word: "let" shows a small window of its own for the digits.
+    /// hidden for every word.
     /// True when it wasn't started because it isn't the one that came with this app.
     public static async Task<bool> Run(string words)
     {
@@ -67,7 +87,7 @@ static class LetIn
             // Laminar Setup.exe starts laminar-allow.exe with these words, so that
             // Windows' question names Laminar.
             // Without ours the installed one can still take devices off the list.
-            var ours = File.Exists(Program) && File.Exists(Share.Setup) || words is "let" or "setup";
+            var ours = File.Exists(Program) && File.Exists(Share.Setup) || words == "setup";
             return await Share.Finished(new ProcessStartInfo(ours ? Share.Setup : Installed, words)
             {
                 UseShellExecute = true,

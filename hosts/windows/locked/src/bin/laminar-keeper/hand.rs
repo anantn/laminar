@@ -13,7 +13,7 @@ use laminar_locked::{
     door::Pass,
     hand::{Do, Hand},
     line::Key,
-    say::Ask,
+    say::Kind,
 };
 use std::{
     collections::HashMap,
@@ -64,19 +64,20 @@ pub fn run(keeper: &str, from: &str, to: &str) -> i32 {
         return 5;
     };
     let person = person(session);
-    let allowed = match &person {
-        Person::Nobody => list.here(None),
-        Person::This(who) => list.here(Some(who)),
+    let sid = match &person {
+        Person::Nobody => None,
+        Person::This(who) => Some(who.clone()),
         Person::Unknown => {
             note("Windows doesn't say who is signed in, so nobody is let in");
             return 6;
         }
     };
-    let hand = Hand::new(key, allowed);
-    let names = list.devices().iter().map(|d| (d.id, d.name.clone())).collect();
+    let mut hand = Hand::new(key, vec![]);
+    hand.windows(&list, sid.as_deref(), laminar_keeper::paired::devices(&person).unwrap_or_default());
+    let names = list.entries().map(|(id, name)| (id, name.to_owned())).collect();
 
     let (out, told) = pipes::connect(from, to);
-    let mut arm = Arm { hand, out, names, desk, session, person, screen: None, cards: Cards::default(), blind: None, which: None, seated: false, start: Instant::now() };
+    let mut arm = Arm { hand, out, names, desk, session, person, screen: None, cards: Cards::default(), blind: None, which: None, viewer: String::new(), seated: false, start: Instant::now() };
     let mut ticked = Instant::now();
     loop {
         match told.recv_timeout(if arm.seated { LOOK } else { Duration::from_millis(500) }) {
@@ -97,6 +98,9 @@ pub fn run(keeper: &str, from: &str, to: &str) -> i32 {
         if ticked.elapsed() > Duration::from_secs(1) {
             ticked = Instant::now();
             arm.same();
+            let paired = laminar_keeper::paired::devices(&arm.person).unwrap_or_default();
+            let out = arm.hand.windows(&list, sid.as_deref(), paired);
+            arm.carry(out);
             let out = arm.hand.tick(arm.now());
             arm.carry(out);
         }
@@ -139,17 +143,47 @@ struct Arm {
     blind: Option<Blind>,
     /// The window and the process at the last look.
     which: Option<(usize, u32)>,
+    viewer: String,
     seated: bool,
     start: Instant,
 }
 impl Arm {
+    fn over(&self) -> ! {
+        if self.seated { note(&format!("{} left", self.viewer)); }
+        std::process::exit(0)
+    }
     /// Another session on the screen, or another person in this one: over. The
     /// keeper starts a new hand for them.
     fn same(&self) {
         // Safety: it only reads a number.
         if unsafe { WTSGetActiveConsoleSessionId() } != self.session || win::person(self.session) != self.person {
-            std::process::exit(0);
+            self.over();
         }
+    }
+    fn safe(&self) -> bool {
+        if let Some(grant) = self.hand.prompt() {
+            self.same();
+            // The keeper also watches allowed.json, but its notification can be late.
+            let folder = home();
+            if !fs::read(folder.join(LIST)).ok().and_then(|b| List::read(&b).ok())
+                .is_some_and(|list| list.prompts().contains(grant))
+                || !laminar_keeper::paired::snapshot(&folder, &grant.owner)
+                    .is_ok_and(|list| list.iter().any(|p| p.key == grant.key)) {
+                self.over();
+            }
+            return self.same_prompt();
+        }
+        if !self.hand.paired() { return true; }
+        self.same();
+        screen::login(self.session, self.person != Person::Nobody, self.which)
+    }
+    fn same_prompt(&self) -> bool {
+        screen::protected() && screen::asker(self.desk, true).is_some_and(|a| {
+            a.kind == Kind::Prompt && self.which == Some((a.window.0 as usize, a.process))
+        })
+    }
+    fn awake(&self) -> bool {
+        !self.hand.paired() || self.which.is_some_and(|(window, _)| screen::awake(window))
     }
     fn name(&self, id: u32) -> &str {
         self.names.get(&id).map_or("?", |n| n)
@@ -163,6 +197,8 @@ impl Arm {
         if !self.seated {
             self.screen = None;
         }
+        // Discard the duplication before sampling if a prompt has begun.
+        if self.screen.is_some() && !self.safe() { self.screen = None; }
         let mut switched = false;
         match self.screen.as_mut().map(|s| s.look()) {
             Some(Err(e)) => {
@@ -174,6 +210,16 @@ impl Arm {
             _ => {}
         }
         let mut asker = screen::protected().then(|| screen::asker(self.desk, self.person != Person::Nobody)).flatten();
+        if self.seated && self.hand.paired() && asker.is_some_and(|a| a.kind == Kind::Lock) && !screen::clear(self.session) {
+            let n = screen::decline_waiting(self.session);
+            if n > 0 { note(&format!("{} opened the lock screen. {n} permission prompt(s) waiting behind it were declined", self.viewer)); }
+        }
+        if self.hand.paired() && !screen::login(self.session, self.person != Person::Nobody, asker.map(|a| (a.window.0 as usize, a.process))) {
+            asker = None;
+        }
+        if self.hand.prompt().is_some() {
+            asker = asker.filter(|a| a.kind == Kind::Prompt);
+        }
         if let (true, Some(who)) = (self.seated, &asker) {
             if self.screen.as_ref().is_some_and(|s| !s.shows(who)) {
                 (self.screen, switched) = (None, true);
@@ -258,6 +304,8 @@ impl Arm {
         self.look();
         if self.screen.is_some() && self.hand.wants() == Some(number) {
             let out = self.hand.paint(number, parts);
+            // Dropping sealed records would leave a gap in the connection.
+            if !self.safe() { self.over(); }
             self.carry(out);
         }
     }
@@ -267,20 +315,35 @@ impl Arm {
                 Do::Send(conn, record) => self.pass(Pass::Record(conn, record)),
                 Do::Close { conn, blame } => self.pass(Pass::Closed(conn, blame)),
                 Do::Seated(id) => {
+                    // Its name is in a file that the person's own programs can write.
+                    self.viewer = if self.hand.paired() { "A paired device".into() } else { format!("\"{}\" (device {id})", self.name(id)) };
                     self.seated = true;
-                    note(&format!("\"{}\" (device {id}) watches the protected desktop", self.name(id)));
+                    note(&format!("{} watches the protected desktop", self.viewer));
                 }
-                Do::Left(id) => {
+                Do::Left(_) => {
                     (self.seated, self.screen, self.cards) = (false, None, Cards::default());
-                    note(&format!("\"{}\" (device {id}) left", self.name(id)));
+                    note(&format!("{} left", self.viewer));
                 }
                 Do::Input(ask) => {
                     let at = self.screen.as_ref().map_or(RECT::default(), |s| s.at);
-                    if self.screen.is_none() || !input::act(&ask, at) {
+                    let prompt = !self.hand.paired() && self.same_prompt();
+                    let answer = if prompt {
+                        self.which.and_then(|(_, pid)| screen::answer(pid, &ask, at))
+                    } else { None };
+                    let sent = self.screen.is_some() && input::act(&ask, at, || self.awake(), || self.safe() && (!prompt || self.same_prompt()));
+                    if let Some(answer) = answer {
+                        let how = if sent { "sent" } else { "tried to send" };
+                        note(&format!("{} {how} {answer} in a permission prompt", self.viewer));
+                    }
+                    if !sent {
+                        // A failed last check invalidates even a screen that came straight back.
+                        if self.hand.paired() {
+                            self.screen = None;
+                            let gone = self.hand.look(None, (1, 1), true, self.now());
+                            self.carry(gone);
+                        }
                         let out = self.hand.refused();
                         self.carry(out);
-                    } else if let Ask::Answer(_, yes) = ask {
-                        note(if yes { "The viewer pressed Yes in a permission prompt" } else { "The viewer pressed No in a permission prompt" });
                     }
                 }
             }
