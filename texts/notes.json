@@ -20,6 +20,7 @@
   "D3D11 present failed",
   "D3D11 video device unavailable",
   "Dead",
+  "Device {id} not let in: {why}{left}",
   "Duo added studio, desk.",
   "EEE, MMM d",
   "End of the scratch document.\n",

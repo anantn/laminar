@@ -2367,7 +2367,10 @@ fn attempt_reason(host: bool, code: &str, path: &str, e: &anyhow::Error) -> Stri
     } else if matches!(path, ice::STRICT | ice::UNREACHABLE) {
         "no-route".into()
     } else {
-        super::ffi::end_reason(e)
+        match super::ffi::end_reason(e) {
+            why if why == "other" => pair::because(e).0.into(),
+            why => why,
+        }
     }
 }
 

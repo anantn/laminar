@@ -133,7 +133,64 @@ fn unknown(tcp: &mut TcpStream, deadline: Instant) -> anyhow::Error {
     let _ = tcp.set_write_timeout(Some(Duration::from_secs(1)));
     let _ = tcp.write_all(&UNKNOWN);
     let _ = tcp.shutdown(std::net::Shutdown::Write);
-    anyhow!("unknown viewer")
+    anyhow!(NOT_LISTED)
+}
+const NOT_LISTED: &str = "unknown viewer";
+const VERSION: &str = "incompatible viewer or host";
+const CHANGED: &str = "peer fingerprint changed";
+/// Why a device wasn't let in, as a word for attempts.events and a sentence for
+/// laminar.log. Only words of our own: an error's text can quote what the device sent.
+pub(crate) fn because(e: &anyhow::Error) -> (&'static str, &'static str) {
+    use std::io::ErrorKind::*;
+    let text = e.to_string();
+    match (text.as_str(), e.downcast_ref::<std::io::Error>().map(|e| e.kind())) {
+        (NOT_LISTED, _) => ("unpaired", "it isn't on the list"),
+        (CHANGED, _) => ("wrong-key", "the key didn't match"),
+        _ if e.is::<WrongCode>() => ("wrong-key", "the key didn't match"),
+        (VERSION | UPDATE_FOR_AWAY | PAGE_AWAY, _) => ("version", "its version doesn't fit"),
+        ("pairing timeout", _) | (_, Some(TimedOut | WouldBlock)) => ("timeout", "it took too long"),
+        ("pairing EOF", _) | (_, Some(ConnectionReset | ConnectionAborted | BrokenPipe)) => {
+            ("broken-off", "the connection broke off")
+        }
+        ("invalid exchange" | "invalid hello length", _) => ("unreadable", "its message couldn't be read"),
+        _ if e.is::<serde_json::Error>() => ("unreadable", "its message couldn't be read"),
+        _ => ("other", "something else"),
+    }
+}
+/// Host: the line for laminar.log, after the answer has gone out. The id is what was
+/// sent, and anybody can send a listed one: "the key didn't match" doesn't say that it
+/// was that device.
+fn turned_away(id: Option<u64>, e: &anyhow::Error) {
+    static LINES: std::sync::Mutex<Few> = std::sync::Mutex::new(Few { last: Vec::new(), left: 0 });
+    let Some(id) = id else { return };
+    let why = because(e).1;
+    #[cfg(test)]
+    tests::SAID.lock().unwrap().push((id, why));
+    let line = LINES.lock().unwrap_or_else(|e| e.into_inner()).line(id, why, Instant::now());
+    if let Some(line) = line {
+        laminar_laminar::diag::line(&line);
+    }
+}
+/// At most ten lines a minute for all devices together, since a sender can make up a
+/// new id each time, and one a minute for the same id and reason.
+struct Few {
+    last: Vec<(Instant, u64, &'static str)>,
+    left: u32,
+}
+impl Few {
+    fn line(&mut self, id: u64, why: &'static str, now: Instant) -> Option<String> {
+        self.last.retain(|l| now.duration_since(l.0) < Duration::from_secs(60));
+        if self.last.len() >= 10 || self.last.iter().any(|l| (l.1, l.2) == (id, why)) {
+            self.left = self.left.saturating_add(1);
+            return None;
+        }
+        self.last.push((now, id, why));
+        let left = match std::mem::take(&mut self.left) {
+            0 => String::new(),
+            n => format!(" ({n} before this left out)"),
+        };
+        Some(format!("Device {id:016x} not let in: {why}{left}"))
+    }
 }
 /// A viewer that drops reconnects while the host still counts its old
 /// session as live, and hears busy until that session has been silent 3 s
@@ -914,36 +971,36 @@ impl Takeover {
     /// Authenticate a dial that arrived during a session. None for a
     /// pairing request, an unknown viewer or a failed exchange: only a
     /// paired viewer can end the running session.
-    pub fn verify(mut tcp: TcpStream, saved: &[u8]) -> Option<Self> {
+    pub fn verify(tcp: TcpStream, saved: &[u8]) -> Option<Self> {
+        let mut from = None;
+        Self::check(tcp, saved, &mut from).inspect_err(|e| turned_away(from, e)).ok()
+    }
+    /// `from`: the id it sent, once that has come.
+    fn check(mut tcp: TcpStream, saved: &[u8], from: &mut Option<u64>) -> Result<Self> {
         // The first message has already arrived. A slow link still needs
         // time for the exchange both ways (600 ms each way has been seen).
         let deadline = Instant::now() + Duration::from_secs(3);
-        let mut vault: Vault = serde_json::from_slice(saved).ok()?;
-        let tag = request(&tcp).ok()?;
+        let mut vault: Vault = serde_json::from_slice(saved)?;
+        let tag = request(&tcp)?;
         let mut prefix = [0; 9];
         match tag {
             b'V' | b'T' => {
-                receive(&mut tcp, &mut prefix, deadline).ok()?;
-                if vault.select(u64::from_be_bytes(prefix[1..].try_into().ok()?)).is_err() {
-                    unknown(&mut tcp, deadline);
-                    return None;
-                }
+                receive(&mut tcp, &mut prefix, deadline)?;
+                *from = Some(u64::from_be_bytes(prefix[1..].try_into()?));
             }
-            b'A' if vault.select(0).is_err() => {
-                unknown(&mut tcp, deadline);
-                return None;
-            }
-            b'A' => {}
-            _ => return None,
+            b'A' => *from = Some(0),
+            _ => anyhow::bail!("not a connect"),
         }
-        if vault.current.secret.len() != 32 {
-            return None;
+        if vault.select(from.unwrap_or(0)).is_err() {
+            return Err(unknown(&mut tcp, deadline));
         }
-        tcp.set_write_timeout(Some(Duration::from_secs(3))).ok()?;
-        let Keys { tx, rx, .. } =
-            exchange(&mut tcp, &vault.current.secret, &[], true, deadline).ok()?;
-        let offer = rx.read(&mut tcp, deadline).ok()?;
-        (offer.revision == Hello::REVISION && !offer.asks).then_some(Self {
+        ensure!(vault.current.secret.len() == 32, "invalid credential");
+        tcp.set_write_timeout(Some(Duration::from_secs(3)))?;
+        let Keys { tx, rx, .. } = exchange(&mut tcp, &vault.current.secret, &[], true, deadline)?;
+        let offer = rx.read(&mut tcp, deadline)?;
+        ensure!(offer.revision == Hello::REVISION, VERSION);
+        ensure!(!offer.asks, "a question, not a connect");
+        Ok(Self {
             tcp,
             tx: Some(tx),
             requested: tag == b'T' && offer.takeover,
@@ -1183,10 +1240,26 @@ impl Pair {
         saved: &[u8],
         code: &str,
         stun: &str,
+        hello: Hello,
+        ui: (Ui, Option<Instant>),
+    ) -> Result<(Self, Hello)> {
+        let mut from = None;
+        Self::opened(signal.into(), host, saved, code, stun, hello, ui, &mut from)
+            .inspect_err(|e| turned_away(from, e))
+    }
+    /// `from`: on the host, the id that a device sent which says it is paired.
+    #[allow(clippy::too_many_arguments)]
+    fn opened(
+        signal: Signal,
+        host: bool,
+        saved: &[u8],
+        code: &str,
+        stun: &str,
         mut hello: Hello,
         (ui, expiry): (Ui, Option<Instant>),
+        from: &mut Option<u64>,
     ) -> Result<(Self, Hello)> {
-        let Signal { stream: mut tcp, id: route, identity, asked, name, stops } = signal.into();
+        let Signal { stream: mut tcp, id: route, identity, asked, name, stops } = signal;
         let internet = route.is_some();
         hello.revision = Hello::REVISION;
         let timeout = Duration::from_secs(if host {
@@ -1248,13 +1321,16 @@ impl Pair {
                 b'V' | b'T' => {
                     let mut prefix = [0; 9];
                     receive(&mut tcp, &mut prefix, deadline)?;
-                    if vault.select(u64::from_be_bytes(prefix[1..].try_into()?)).is_err() {
+                    let id = u64::from_be_bytes(prefix[1..].try_into()?);
+                    *from = Some(id);
+                    if vault.select(id).is_err() {
                         return Err(unknown(&mut tcp, deadline));
                     }
                     false
                 }
                 b'A' => {
                     legacy = true;
+                    *from = (!saved.is_empty()).then_some(0);
                     if !saved.is_empty() && vault.select(0).is_err() {
                         return Err(unknown(&mut tcp, deadline));
                     }
@@ -1430,7 +1506,7 @@ impl Pair {
         {
             eprintln!("host keeps its own monitors on: separate display");
         }
-        ensure!(remote.revision == hello.revision, "incompatible viewer or host");
+        ensure!(remote.revision == hello.revision, VERSION);
         let pin = peer.pin(&remote.sdp)?;
         let routed = route.is_some();
         if !host && let Some(id) = route {
@@ -1462,7 +1538,7 @@ impl Pair {
                 vault.current = Contact { pin, secret, id: remote.viewer_id, ..Default::default() };
             }
         } else {
-            ensure!(pin == vault.current.pin, "peer fingerprint changed");
+            ensure!(pin == vault.current.pin, CHANGED);
             // A viewer paired before names were kept is listed by the name
             // it sends now, not as "Older device". A name it has stays.
             // Only while the list still fits: a longer one would refuse this viewer.
@@ -1823,6 +1899,91 @@ mod tests {
             assert!(live.gate.asks.desk.news().is_empty());
         }
         Ok(())
+    }
+
+    /// What would go to laminar.log without the limit: (id, reason).
+    pub(super) static SAID: std::sync::Mutex<Vec<(u64, &str)>> = std::sync::Mutex::new(vec![]);
+    fn said(id: u64) -> Vec<&'static str> {
+        let mut all = SAID.lock().unwrap();
+        let (of, rest) = all.drain(..).partition(|l| l.0 == id);
+        *all = rest;
+        of.into_iter().map(|l: (u64, _)| l.1).collect()
+    }
+    /// A device that sends `hello` as it is, idle and during a session. The host's error when idle.
+    fn paired_dial(host: &[u8], id: u64, secret: &[u8], hello: &[u8]) -> anyhow::Error {
+        let once = |during: bool| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            thread::scope(|s| {
+                s.spawn(move || {
+                    let mut tcp = TcpStream::connect(addr).unwrap();
+                    let first = [&b"V"[..], &id.to_be_bytes()].concat();
+                    let Ok(keys) = exchange(&mut tcp, secret, &first, false, Instant::now() + Duration::from_secs(5)) else { return };
+                    let sealed = keys.tx.0.seal(hello.to_vec());
+                    let _ = tcp.write_all(&[&(sealed.len() as u32).to_be_bytes()[..], &sealed].concat());
+                    let _ = tcp.read(&mut [0; 64]);
+                });
+                let tcp = listener.accept().unwrap().0;
+                if during {
+                    return Takeover::verify(tcp, host).map_or(Ok(()), |_| Err(anyhow!("let in"))).err();
+                }
+                Pair::open(tcp, true, host, "", "", Hello::default(), (Ui::default(), None)).err()
+            })
+        };
+        assert!(once(true).is_none(), "let in during a session");
+        once(false).expect("let in")
+    }
+
+    #[test]
+    fn a_refused_device_gets_one_line_each_time_in_our_own_words() -> Result<()> {
+        let (host, viewer) = attempt(&[], &[], "12345678");
+        let (host, viewer) = (host?, viewer?);
+        let mine: Vault = serde_json::from_slice(&viewer)?;
+        let (id, secret) = (mine.viewer_id(), &mine.current.secret);
+        assert!(attempt(&host, &viewer, "").0.is_ok());
+        assert!(said(id).is_empty(), "it was let in");
+        let word = |e: anyhow::Error| because(&e).0;
+        // Not on the list any more. The device hears the same as before.
+        let mut gone: Vault = serde_json::from_slice(&host)?;
+        gone.remove(&format!("{id:016x}"))?;
+        let gone = serde_json::to_vec(&gone)?;
+        let (h, v) = attempt(&gone, &viewer, "");
+        assert_eq!((word(h.unwrap_err()), v.unwrap_err().to_string().as_str()), ("unpaired", FORGOTTEN));
+        assert_eq!(said(id), ["it isn't on the list"]);
+        paired_dial(&gone, id, secret, b"");
+        assert_eq!(said(id), ["it isn't on the list"; 2]);
+        // Another key, by whoever sent this id.
+        assert_eq!(word(paired_dial(&host, id, &[9; 32], b"{}")), "wrong-key");
+        assert_eq!(said(id), ["the key didn't match"; 2]);
+        // A line break and a made-up line in a field that is a number.
+        let e = paired_dial(&host, id, secret, b"{\"revision\":\"\\n1 Session ended\"}");
+        assert!(format!("{e:#}").contains("Session ended"), "the error does quote it: {e:#}");
+        assert_eq!(said(id), ["its message couldn't be read"; 2]);
+        // Another version.
+        let own = |v: &Vault| DtlsCert { certificate: v.cert.clone(), private_key: v.key.clone() };
+        let sdp = Peer::live(Instant::now(), "127.0.0.1:9".parse()?, None, own(&mine), DtlsKeys::Classical)?.offer()?;
+        let hello = Hello { revision: Hello::REVISION + 1, width: 640, height: 480, sdp, ..Default::default() };
+        assert_eq!(word(paired_dial(&host, id, secret, &serde_json::to_vec(&hello)?)), "version");
+        assert_eq!(said(id), ["its version doesn't fit"; 2]);
+        // The right key with another certificate: only a connect looks at it.
+        let other = laminar_net::identity()?;
+        let changed = Vault { cert: other.certificate, key: other.private_key, ..serde_json::from_slice(&viewer)? };
+        assert_eq!(word(attempt(&host, &serde_json::to_vec(&changed)?, "").0.unwrap_err()), "wrong-key");
+        assert_eq!(said(id), ["the key didn't match"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_flood_of_unknown_ids_gets_ten_lines_a_minute() {
+        let (mut few, start) = (Few { last: vec![], left: 0 }, Instant::now());
+        let at = |s| start + Duration::from_secs(s);
+        assert_eq!((0..1000).filter_map(|id| few.line(id, "a", at(0))).count(), 10);
+        assert_eq!(few.line(5000, "a", at(59)), None);
+        assert_eq!(few.line(10, "a", at(60)).unwrap(), "Device 000000000000000a not let in: a (991 before this left out)");
+        // One that tries again and again gets one line, and another device still gets its own.
+        assert_eq!((0..50).filter_map(|_| few.line(10, "a", at(61))).count(), 0);
+        assert_eq!(few.line(10, "b", at(61)).unwrap(), "Device 000000000000000a not let in: b (50 before this left out)");
+        assert_eq!(few.line(11, "a", at(62)).unwrap(), "Device 000000000000000b not let in: a");
     }
 
     fn links(host: &[u8], client: &[u8], code: &str, hello: Hello) -> (Result<Pair>, Result<Pair>) {
