@@ -712,13 +712,21 @@ fn dial(
     ui.borrow_mut().v1_reconnect();
     ui.borrow_mut().v1_signed = None;
     let creator = ui.borrow().canvas.texture_creator();
-    let mut prompt = None;
+    let mut page = {
+        let app = ui.borrow();
+        locked::Locked::new(&creator, &app.v1_address, &app.v1_host, app.v1_system)
+    };
     'dial: loop {
-        if last != laminar_live::ASKING {
-            prompt = None;
-        } else if prompt.is_none() {
-            let app = ui.borrow();
-            prompt = Some(locked::Locked::new(&creator, &app.v1_address, &app.v1_host, app.v1_system));
+        let prompt = last == laminar_live::ASKING;
+        // A dropped stream can also end for a reason other than ASKING.
+        // Finish the page before following that reason. A session that is there already goes on under it.
+        if !prompt && page.answering() && ui.borrow().switch.is_none() {
+            let mut app = ui.borrow_mut();
+            let mut painter = ui::Painter::new(&creator, ui_scale(app.canvas.window()));
+            while page.open {
+                if app.v1_prompt(&mut page, &mut painter, false)? == Some(LostPress::Back) || app.quit { return Ok(()) }
+                std::thread::sleep(Duration::from_millis(16));
+            }
         }
         // Before any stream the wait counts from the first try, so Can't
         // reach shows after about 5 s even while one attempt is slow.
@@ -731,7 +739,7 @@ fn dial(
                 || ui.borrow().v1_signed.is_some_and(|t| std::time::Instant::now() < t);
             let steady = lost.is_some_and(|t| t.elapsed() < Duration::from_millis(laminar_live::REDIAL_FOR_MS.into()));
             let delay = retry_delay(&last, retry, quick || ui.borrow().v1_waking, steady, resized.map(|t| t.elapsed()));
-            if !ui.borrow_mut().v1_wait(delay, &last, streamed, &host, std::mem::take(&mut sign_in), prompt.as_mut())? {
+            if !ui.borrow_mut().v1_wait(delay, &last, streamed, &host, std::mem::take(&mut sign_in), prompt.then_some(&mut page))? {
                 // The computer doesn't know this device: the list offers
                 // pairing again (the saved pairing stays until that works).
                 if hud::forgotten(&last) {
@@ -852,8 +860,8 @@ fn dial(
             let received = result.recv_timeout(Duration::from_millis(50));
             let mut app = ui.borrow_mut();
             // A press on the sheet still counts if the dial just answered.
-            let press = if let Some(page) = &mut prompt {
-                app.v1_prompt(page, &mut painter)?
+            let press = if prompt {
+                app.v1_prompt(&mut page, &mut painter, true)?
             } else if received.is_err() || app.v1_sheet.is_some() {
                 let k = ui_scale(app.canvas.window());
                 app.v1_lost_events(k, None)
@@ -873,7 +881,7 @@ fn dial(
                 return Ok(());
             }
             // This dial already has its flag. If it fails, the next is ours.
-            if prompt.is_none() && press == Some(LostPress::Reconnect) {
+            if !prompt && press == Some(LostPress::Reconnect) {
                 app.v1_reconnect();
                 person = true;
             }
@@ -899,13 +907,14 @@ fn dial(
                 }
                 Ok(_) => app.v1_code = None,
                 Err(_) if app.v1_code.is_some() => app.v1_show_code()?,
-                Err(_) if prompt.is_some() => {}
+                Err(_) if prompt => {}
                 Err(_) => app.v1_connecting(streamed, &last)?,
             }
         };
         *WORDS.lock().unwrap() = None;
         ui.borrow_mut().v1_code = None;
         let attempt = attempt.map(|(dialed, saved): (laminar_live::viewer::Dialed, Vec<u8>)| {
+            if host.saved != saved { page.verified(); }
             host.saved = saved;
             dialed.viewer(
                 #[cfg(not(target_vendor = "apple"))]
@@ -916,11 +925,12 @@ fn dial(
         if attempt.is_err() && !new.is_empty() && new != host.saved {
             ui.borrow_mut().v1_look = None;
             host.saved = new;
+            page.verified();
             keep(&host, hosts, path)?;
         }
         let mut viewer = match attempt {
             Ok(viewer) => {
-                if prompt.is_none() { ui.borrow_mut().v1_sheet = None; }
+                if !prompt { ui.borrow_mut().v1_sheet = None; }
                 person = false;
                 restarting = None;
                 resized = None;
@@ -936,7 +946,7 @@ fn dial(
             Err(e) if !host.saved.is_empty() && !ui.borrow().quit => {
                 trace(&format!("connect host: {e:#}"));
                 last = format!("{e:#}");
-                if prompt.is_some() && last != laminar_live::ASKING {
+                if prompt && last != laminar_live::ASKING {
                     ui.borrow_mut().v1_reconnect();
                     lost = Some(std::time::Instant::now());
                     retry = 1;
@@ -1008,11 +1018,12 @@ fn dial(
         // Only Mac and Linux greeters are checked beside a stream. The callback updates Windows pairings.
         let looks = host.clone();
         let mut picture = false;
+        if !asking { page.handover(&app.v1_host, app.v1_system); }
         let result = app.stream(
             &mut viewer,
             &mut picture,
             &last,
-            &mut prompt,
+            &mut page,
             &looks,
             #[cfg(not(target_vendor = "apple"))]
             gpu.as_ref(),
@@ -1025,6 +1036,7 @@ fn dial(
                 emit(serde_json::json!({"event":"login", "address":host.address}));
             },
         );
+        page.handover(&app.v1_host, app.v1_system);
         streamed |= picture;
         if picture { lost = None; }
         // Dictation ends with its connection, and nobody says any more
@@ -1461,17 +1473,20 @@ impl App {
     fn v1_connecting(&mut self, again: bool, cause: &str) -> Result<()> {
         let creator = self.canvas.texture_creator();
         let mut p = ui::Painter::new(&creator, ui_scale(self.canvas.window()));
-        self.v1_paint(&mut p, again, cause)
+        self.v1_paint(&mut p, again, cause, None)
     }
 
-    fn v1_paint(&mut self, p: &mut ui::Painter, again: bool, cause: &str) -> Result<()> {
+    fn v1_paint(&mut self, p: &mut ui::Painter, again: bool, cause: &str, page: Option<&mut locked::Locked>) -> Result<()> {
         let (w, h) = self.v1_frame(p)?;
         let host = self.v1_host.clone();
         let secs = self.v1_since.map_or(0., |t| t.elapsed().as_secs_f64());
         let asking = cause == laminar_live::ASKING;
         let lost = secs >= self.v1_patience(again || asking).as_secs_f64();
-        let offer = self.v1_look.as_mut().and_then(|l| l.shown(!asking && again && !lost));
-        if let Some((main, offer)) = wait_sheet(cause, lost, offer) {
+        let refused = page.as_ref().is_some_and(|page| page.refused());
+        let offer = self.v1_look.as_mut().and_then(|l| l.shown(!asking && again && !lost))
+            .or_else(|| page.as_ref().filter(|page| page.offered()).map(|_| locked::Offer::Unlock))
+            .filter(|_| !refused);
+        if let Some((main, offer)) = wait_sheet(cause, lost || refused, offer) {
             // Retrying behind the Lost sheet: keep it up while this attempt runs.
             let address = self.v1_address.clone();
             let buttons = hud::lost(&mut self.canvas, p, w, h, &host, &address, cause, again, offer)?;
@@ -1482,6 +1497,7 @@ impl App {
             p.t = 0.4;
             self.v1_connecting_mark(p, w, h, &host)?;
         }
+        if let Some(page) = page { page.message(&mut self.canvas, p, (w, h))?; }
         ensure!(present(&mut self.canvas), "SDL present failed");
         Ok(())
     }
@@ -1669,9 +1685,9 @@ impl App {
     }
 
     /// Keep the same locked connection while the outstanding dial answers.
-    fn v1_prompt(&mut self, page: &mut locked::Locked, p: &mut ui::Painter) -> Result<Option<LostPress>> {
+    fn v1_prompt(&mut self, page: &mut locked::Locked, p: &mut ui::Painter, asking: bool) -> Result<Option<LostPress>> {
         page.poll_prompt();
-        let shortcut = (page.open || self.v1_sheet.is_some()).then_some((&mut *page, LostPress::SignIn));
+        let shortcut = (page.open || self.v1_sheet.is_some()).then_some((&mut *page, LostPress::Reconnect));
         let press = self.v1_lost_events(p.k, shortcut);
         if page.open {
             let (w, h) = self.canvas.output_size()?;
@@ -1679,8 +1695,8 @@ impl App {
             page.draw(&mut self.canvas, p, (w as f32 / p.k, h as f32 / p.k))?;
             ensure!(present(&mut self.canvas), "SDL present failed");
             page.presented();
-        } else {
-            self.v1_paint(p, true, laminar_live::ASKING)?;
+        } else if asking {
+            self.v1_paint(p, true, laminar_live::ASKING, Some(page))?;
         }
         Ok(press)
     }
@@ -1708,10 +1724,12 @@ impl App {
         let lost = |since: std::time::Instant| taken || since.elapsed() >= patience;
         let address = self.v1_address.clone();
         let signed = self.v1_signed.is_some_and(|until| start < until);
-        locked::Look::turn(&mut self.v1_look, computer, self.v1_system, cause, signed);
+        if !prompt.as_ref().is_some_and(|page| page.open || page.refused()) {
+            locked::Look::turn(&mut self.v1_look, computer, self.v1_system, cause, signed);
+        }
         if let Some(page) = prompt {
             while !retry_due(start.elapsed(), delay, false, page.open) {
-                let press = self.v1_prompt(page, &mut p)?;
+                let press = self.v1_prompt(page, &mut p, true)?;
                 if self.quit || press == Some(LostPress::Back) { return Ok(false) }
                 if press == Some(LostPress::Reconnect) { break }
                 std::thread::sleep(Duration::from_millis(if page.open { 16 } else { 33 }));

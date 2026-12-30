@@ -319,11 +319,11 @@ class LockedLink(private val context: Context) {
     private var asked = false
     /** When the page closed, or the last key after that; 0 when that's over. */
     private var closed = 0L
-    var answering = false
+    private var desktops = 0
+    var refused by mutableStateOf(false)
         private set
     private fun shut() {
-        if (answering) Native.set(13, 0)
-        answering = false
+        if (open && prompting) Native.set(13, if (refused) 2 else 0)
         if (open && !asked) closed = SystemClock.uptimeMillis()
         open = false
     }
@@ -383,7 +383,7 @@ class LockedLink(private val context: Context) {
 
     /** `session` as in `told`. */
     fun show(computer: String, title: String, hosts: List<String>, greeterOnly: Boolean, session: Int, then: () -> Unit, away: Boolean = false) {
-        if (greeterOnly && session >= 0) return
+        if (greeterOnly && session >= 0 || session == 2 && refused) return
         if (computer != place || greeterOnly != this.greeterOnly || prompting != (session == 2) ||
             run != null && login(context, computer, greeterOnly, session == 2) != Login.Paired) stop()
         prompting = session == 2
@@ -391,8 +391,7 @@ class LockedLink(private val context: Context) {
         place = computer
         says = ""
         if (!open) asked = kind == 1
-        answering = away
-        if (away) Native.set(13, 1)
+        if (prompting) Native.set(13, 1)
         open = true
         name = title
         // With a retry pending, closing the page already resumes it.
@@ -403,7 +402,8 @@ class LockedLink(private val context: Context) {
             it.ready = {
                 seated = true
                 // The desktop came back while the phone still asked for a finger.
-                if (this.session == 0 && waits) leave()
+                if (!prompting && this.session == 0 && waits) leave()
+                settle()
                 soon()
             }
             it.begin = { kind, size, layout ->
@@ -454,15 +454,31 @@ class LockedLink(private val context: Context) {
     /** With the desktop back, there is nothing to wait for. A second later, as a
      *  session that connects again begins without knowing. Nor once the session is
      *  lost, as nothing takes the clock away then. */
-    fun told(locked: Int) {
+    fun told(state: JSONObject) {
+        // A service update can stop the prompt connection before Gone. The
+        // stream counts real prompt-to-desktop changes even between UI polls.
+        val count = state.optInt("desktops")
+        if (count != desktops && open && (prompting || kind == 1)) leave()
+        desktops = count
+        if (refused && !state.optBoolean("refused")) says = ""
+        refused = state.optBoolean("refused")
+        val locked = when (state.optString("phase")) {
+            "streaming" -> state.optInt("locked")
+            "lost" -> -1
+            else -> return
+        }
+        if (session == locked) return
         // Connecting again takes a while, and the fingers may not have stopped since.
         if (session < 0 && locked >= 0 && closed != 0L && SystemClock.uptimeMillis() - closed < 60_000) closed = SystemClock.uptimeMillis()
-        // An update can stop the service before it sends Gone.
-        if (session == 2 && locked == 0 && kind == 1) leave()
         session = locked
-        if (locked > 0 && (locked == 2) != prompting && run != null) stop()
         if (locked < 0) soon()
-        if (locked == 0 && waits) Handler(Looper.getMainLooper()).postDelayed({ if (session == 0 && waits) leave() }, 1000)
+        if (!prompting && kind != 1 && locked == 2 && run != null) stop()
+        settle()
+    }
+    private fun settle() {
+        val now = run
+        // A prompt can still be on its way to its page.
+        if (session == 0 && waits) Handler(Looper.getMainLooper()).postDelayed({ if (run === now && session == 0 && waits) leave() }, if (prompting) 6000 else 1000)
     }
     fun stop() {
         run?.stop()
@@ -478,13 +494,15 @@ class LockedLink(private val context: Context) {
     private fun end(end: End) {
         run = null
         val (shown, signingIn) = open to (kind == 3 || kind == 4)
+        if (shown && prompting && end == End.Refused) refused = true
         shut()
         clear()
         seated = false
         if (shown) when (end) {
             End.Unreachable -> over(F("Can’t reach {name}", name) + "\n" + T("It may be off or on another network."))
             End.Changed -> over(if (prompting) T("Remove this computer and pair again.") else loginChanged(name))
-            End.Refused -> over(T("This phone is no longer allowed") + "\n" + loginOff(name))
+            End.Refused -> over(T("This phone is no longer allowed") + "\n" +
+                if (prompting) F("On {name}, choose “Allow administrator access” under Paired devices.", name) else loginOff(name))
             End.Busy -> over(T("Another device is using this screen"))
             // The login window can disappear with its connection.
             End.Lost -> if (signingIn) done() else over(F("Lost connection to {name}", name))
@@ -617,16 +635,17 @@ fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedL
         }
     }
     val context = LocalContext.current
-    var allowed by remember(locked, computer) { mutableStateOf(false) }
-    LaunchedEffect(locked, computer) {
+    var paired by remember(locked, computer, link.refused) { mutableStateOf(false) }
+    val allowed = paired && !(locked == 2 && link.refused)
+    LaunchedEffect(locked, computer, link.refused) {
         while (locked != 0) {
             val route = login(context, computer, false, locked == 2)
-            allowed = route == Login.Paired
-            if (allowed || locked == 2) break
+            paired = route == Login.Paired
+            if (paired || locked == 2) break
             delay(1000)
         }
     }
-    LaunchedEffect(locked) { if (locked == 0) link.says = "" }
+    LaunchedEffect(locked) { if (locked == 0 && !link.open && !link.refused) link.says = "" }
     if (link.open) return
     Box(
         Modifier.absoluteOffset(window.left.dp, window.top.dp).size(window.width.dp, window.height.dp).padding(horizontal = 12.dp)

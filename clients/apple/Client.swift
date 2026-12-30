@@ -605,15 +605,23 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   /// The modifiers as the computer gets them (Command 1, Alt 2, Control 4).
   func there(modifiers m: UInt16) -> UInt16 { turnsCommand && m & 1 != 0 ? m & ~1 | (commandIsAlt ? 2 : 4) : m }
-  @Published var macLocked = false {
-    didSet {
-      #if !os(tvOS)
-      if macLocked != oldValue { tellLocked(macLocked) }
-      #endif
-    }
+  // A new session knows nothing about the desktop until the host tells it.
+  @Published private var lockedReport: UInt32?
+  var macLocked: Bool {
+    get { (lockedReport ?? 0) != 0 }
+    set { reportLocked(newValue ? 1 : 0) }
   }
-  /// What locks it is a permission prompt.
-  @Published var hostAsks = false
+  var hostAsks: Bool {
+    get { lockedReport == 2 }
+    set { reportLocked(newValue ? 2 : macLocked ? 1 : 0) }
+  }
+  func reportLocked(_ screen: UInt32?) {
+    guard lockedReport != screen else { return }
+    lockedReport = screen
+    #if !os(tvOS)
+    tellLocked(screen)
+    #endif
+  }
   private var adminSince: CFTimeInterval?
   @Published var adminFront = false
   func reportAdmin(_ on: Bool, at now: CFTimeInterval) {
@@ -650,15 +658,16 @@ final class Link: ObservableObject, @unchecked Sendable {
     MainActor.assumeIsolated { lockedScreens.leave(unless: computer) }
   }
   /// Nil once the session is lost.
-  private func tellLocked(_ locked: Bool?) {
+  private func tellLocked(_ locked: UInt32?) {
     guard Thread.isMainThread else { return DispatchQueue.main.async { self.tellLocked(locked) } }
-    MainActor.assumeIsolated { lockedScreens.told(locked: locked) }
+    MainActor.assumeIsolated { lockedScreens.told(locked) }
   }
   @MainActor func showLocked() {
     guard let selected else { return }
     let away = self.away
     let prompt = away ? retryAsking : hostAsks
     guard away ? (!active || lost) : (windowsLocked && selected.windows == true) else { return }
+    if prompt && lockedScreens.refused { return }
     if away && prompt { return answerPrompt() }
     // A wake retry could dial again while the login window opens.
     if selected.greeterOnly && !active {
@@ -669,7 +678,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     (lost, signedOut, status) = (false, false, "")
     // Signed in from here: the host starts with the desktop, which takes a while.
     lockedScreens.done = { [weak self] in
-      guard let self, away || !self.active else { return }
+      guard let self, !prompt, away || !self.active else { return }
       self.afterMacSignIn = selected.greeterOnly
       self.restarting = Date()
       self.reconnectNow()
@@ -1225,6 +1234,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   var hostName: String { selected?.title ?? address }
   @MainActor func handshake(_ token: Int, pairing: Bool) {
+    reportLocked(nil)
     // Even a first refusal belongs on the stream page. On later dials keep
     // its surface (and the last picture) until the new session has one.
     guard !retryAsking else { return }
@@ -1247,8 +1257,9 @@ final class Link: ObservableObject, @unchecked Sendable {
     signedOut = false
     lost = false
     reconnecting = nil
+    #if os(tvOS)
     lockedScreens.stop()
-    #if !os(tvOS)
+    #else
     loginWarning = ""
     #endif
   }
@@ -1260,11 +1271,11 @@ final class Link: ObservableObject, @unchecked Sendable {
     return TimeInterval(REDIAL_ASKING_MS) / 1000
   }
   @MainActor func answerPrompt() {
-    guard retryAsking, signedOut, let selected else { return }
+    guard retryAsking, signedOut, !lockedScreens.refused, let selected else { return }
     surface?.cancelInput()
     // Whether answered here, at the PC, or just closed, the same wait resumes.
     lockedScreens.done = nil
-    lockedScreens.show(selected, at: answered, prompt: true)
+    lockedScreens.show(selected, at: answered, prompt: true, fromLost: true)
   }
   private var seeking = false
   private var promptRetry: Task<Void, Never>?
@@ -1275,13 +1286,20 @@ final class Link: ObservableObject, @unchecked Sendable {
     func waiting() -> Bool {
       desired && !suspended && retryAsking && reconnecting == since
     }
+    #if !os(tvOS)
+    lockedScreens.onRefusal = { [weak self] in
+      if self?.retryAsking == true { self?.signedOut = false }
+    }
+    if lockedScreens.open && lockedScreens.prompting { (signedOut, lost) = (true, true) }
+    #endif
     // An answer can arrive during the next dial, especially over several routes.
-    if !seeking, !signedOut, let computer = selected, computer.windows == true, LockedAccess.route(computer, prompt: true) == .paired {
+    if !seeking, !signedOut, !lockedScreens.refused, let computer = selected, computer.windows == true,
+      LockedAccess.route(computer, prompt: true) == .paired {
       seeking = true
       Task {
         defer { seeking = false }
         guard waiting(), await LockedAccess.answers(hosts: computer.bares(answered)), waiting(),
-          selected?.id == computer.id, selected?.pinID == computer.pinID,
+          !lockedScreens.refused, selected?.id == computer.id, selected?.pinID == computer.pinID,
           LockedAccess.route(computer, prompt: true) == .paired else { return }
         (signedOut, lost) = (true, true)
       }
@@ -1303,6 +1321,21 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   @MainActor func retry() {
     guard desired, !suspended else { return }
+    #if !os(tvOS)
+    if lockedScreens.open && lockedScreens.prompting {
+      let turn = connects
+      promptRetry?.cancel()
+      promptRetry = Task {
+        for await open in lockedScreens.$open.values where !open {
+          guard !Task.isCancelled, connects == turn else { return }
+          if lockedScreens.open { continue }
+          retry()
+          return
+        }
+      }
+      return
+    }
+    #endif
     if reconnecting == nil { reconnecting = Date() }
     // The same patience on every viewer (REDIAL_FOR_MS in the core).
     let patience = max(afterMacSignIn ? 90 : 0, restarting.map { Date().timeIntervalSince($0) < 30 } == true ? 30 : 0,
@@ -1851,8 +1884,6 @@ final class Link: ObservableObject, @unchecked Sendable {
         self.physicalKeys = physical
         self.controlling = false
         self.takesCopies = false
-        self.macLocked = false
-        self.hostAsks = false
         self.reportAdmin(false, at: 0)
         self.consumeModifiers(clearAll: true)
         self.remoteWindows = windows
@@ -2270,6 +2301,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   @MainActor func reconnectNow() {
     if retryAsking {
+      if lockedScreens.refused { lockedScreens.says = "" }
       guard promptRetry != nil, !lockedScreens.open, desired, !suspended else { return }
       promptRetry?.cancel()
       promptRetry = nil
@@ -2410,6 +2442,9 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   func stop(drain: Bool = true, resizing: Bool = false, away: Bool = false, switching: Bool = false) {
     MainActor.assumeIsolated {
+      #if !os(tvOS)
+      tellLocked(nil)
+      #endif
       surface?.cancelInput()
       #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
       shown = nil

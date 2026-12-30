@@ -44,7 +44,7 @@ impl App {
         viewer: &mut Viewer,
         streamed: &mut bool,
         last: &str,
-        prompt: &mut Option<super::locked::Locked>,
+        locked: &mut super::locked::Locked,
         computer: &super::Computer,
         // The GPU movie plane; None (Linux `--cpu-video`) uses the BGRA texture path.
         #[cfg(not(target_vendor = "apple"))] gpu: Option<&super::gpu::Decoder>,
@@ -96,7 +96,7 @@ impl App {
         let settings = super::shell::settings();
         let address = super::shell::CURRENT.lock().unwrap().clone();
         let menu_of = super::shell::bar_of(&settings, &address);
-        let mut locked = super::locked::Locked::new(&creator, &self.v1_address, &self.v1_host, self.v1_system);
+        let mut waiting = last == laminar_live::ASKING;
         hud.sound = !settings.quiet.contains(&address);
         // A fixed picture size doesn't follow the window.
         #[cfg(windows)]
@@ -269,13 +269,13 @@ impl App {
         let mut draw_prompt = 0.;
         'session: while !self.quit {
             let now = start.elapsed().as_secs_f64();
-            if let Some(page) = prompt.as_mut() && now >= draw_prompt {
+            if waiting && now >= draw_prompt {
                 draw_prompt = now + 0.016;
-                if self.v1_prompt(page, &mut painter)? == Some(super::LostPress::Back) || self.quit { return Ok(false) }
+                if self.v1_prompt(locked, &mut painter, true)? == Some(super::LostPress::Back) || self.quit { return Ok(false) }
             }
             let (x, y) = self.canvas.window().size();
             #[cfg(windows)]
-            if prompt.is_none() && !fixed && !self.canvas.window().is_minimized() && !viewer.mirrored() {
+            if !waiting && !fixed && !self.canvas.window().is_minimized() && !viewer.mirrored() {
                 let current = super::placement::display(self.canvas.window(), None)?;
                 if current == requested {
                     resize = None;
@@ -324,7 +324,7 @@ impl App {
             // Controllers: View + Menu, and L5 or R5 on the Deck, open the menu
             // (the pad's two Ctrl taps). While it is open the host sees the
             // controller at rest.
-            if prompt.is_none() && (super::deck() || self.parent.front && input.focused) {
+            if !waiting && (super::deck() || self.parent.front && input.focused) {
                 use super::input::{PAD_A, PAD_B, PAD_DOWN, PAD_LEFT, PAD_MENU, PAD_RIGHT, PAD_UP, PAD_VIEW};
                 let (new, held) = self.pads.pressed();
                 const BOTH: u32 = PAD_VIEW | PAD_MENU;
@@ -396,7 +396,7 @@ impl App {
             #[cfg(target_os = "linux")]
             self.news.find(self.canvas.window(), &self.pads);
             let mut fell = false;
-            while prompt.is_none() {
+            while !waiting {
                 // What the controller chose comes first.
                 let mut event = if asked.is_some() { None } else { self.event() };
                 #[cfg(windows)]
@@ -827,7 +827,7 @@ impl App {
             }
             // A silent or stuck session: the redial's new session replaces
             // it (the host keeps its display), streamed by the next pass.
-            if prompt.is_none() && let Some(r) = self.redial.as_mut()
+            if !waiting && let Some(r) = self.redial.as_mut()
                 && let Some(fresh) = r.poll_heard(viewer.redial_state())
             {
                 viewer.abandon(); // the new session replaces it: no Leave
@@ -891,7 +891,7 @@ impl App {
             }
             if stepped {
                 self.pads.poll(viewer, self.parent.front && input.focused, now, &mut next_poll);
-                if self.v1_system.in_session() {
+                if !waiting && self.v1_system.in_session() {
                     let was = locked.open;
                     input.dirty |= locked.poll(Some(s.locked));
                     input.dirty |= locked.admin_front(s.admin_front != 0 && s.controlling != 0 && s.locked == 0, now);
@@ -944,7 +944,7 @@ impl App {
                 if let Some((mut meta, mut pixels)) = viewer.cursor() {
                     host_cursor = cursor::shape(meta, &pixels);
                     #[cfg(any(windows, target_os = "linux"))]
-                    if host_cursor == Shape::Held && !input.relative && input.focused {
+                    if host_cursor == Shape::Held && !input.relative && input.focused && !locked.open {
                         input.relative = true;
                         auto_captured = true;
                         self.sdl.mouse().set_relative_mouse_mode(self.canvas.window(), true);
@@ -1171,6 +1171,15 @@ impl App {
             #[cfg(not(any(windows, target_os = "linux")))]
             let paced_wait = false;
             if input.dirty && frames > 0 && !paced_wait {
+                if waiting {
+                    locked.handover(&self.v1_host, self.v1_system);
+                    locked.poll(Some(s.locked));
+                    if locked.open {
+                        for event in input.release() { viewer.input(event)?; }
+                        hud.close();
+                    }
+                    if deck { self.sdl.mouse().show_cursor(locked.open); }
+                }
                 let c = &mut self.canvas;
                 c.set_draw_color(Color::BLACK);
                 c.clear();
@@ -1289,9 +1298,9 @@ impl App {
                         unseen.push_back((count, s.generation, turns.came_at));
                     }
                 }
-                if prompt.take().is_some() {
+                if waiting {
+                    waiting = false;
                     self.v1_reconnect();
-                    if deck { self.sdl.mouse().show_cursor(false); }
                     super::report_connected(computer);
                 }
                 *streamed = true;

@@ -304,9 +304,7 @@ extension PanelItem {
 }
 
 struct ViewerControls: View {
-  #if os(macOS)
   @State private var lockedOpen = false
-  #endif
   @ObservedObject var link: Link
   @ObservedObject var menu: QuickMenu
   @Binding var keyboard: Bool
@@ -1133,16 +1131,22 @@ struct ViewerControls: View {
         if !UserDefaults.standard.bool(forKey: "hint.controls") { toast = T("Press ⌘ twice for the menu") }
         #endif
       }
-      #if os(macOS)
       .onReceive(link.lockedScreens.$open) { lockedOpen = $0 }
+      .onReceive(NotificationCenter.default.publisher(for: Session.savedPairing).receive(on: RunLoop.main)) { _ in
+        link.lockedScreens.pairingSaved(link.selected)
+      }
+      #if os(macOS)
       .alert(link.lostTitle, isPresented: Binding(get: { link.lost && !lockedOpen }, set: { _ in })) {
         Button(link.lostAction) { link.lostChosen() }.keyboardShortcut(.defaultAction)
         Button(T("Back to computers"), role: .cancel) { link.disconnect() }
-      } message: { if !link.lostNote.isEmpty { Text(link.lostNote) } }
+      } message: {
+        if !link.lockedScreens.says.isEmpty { Text(link.lockedScreens.says) }
+        else if !link.lostNote.isEmpty { Text(link.lostNote) }
+      }
       #else
       .sheet(isPresented: $stats) { StatsSheet(link: link).presentationDetents([.medium]) }
-      .sheet(isPresented: Binding(get: { link.lost }, set: { _ in })) {
-        LostSheet(link: link).lockedScreens(link, fromLost: true).presentationDetents([.medium]).interactiveDismissDisabled()
+      .sheet(isPresented: Binding(get: { lockedOpen ? link.lockedScreens.fromLost : link.lost }, set: { _ in })) {
+        LostSheet(link: link, locked: link.lockedScreens).lockedScreens(link, fromLost: true).presentationDetents([.medium]).interactiveDismissDisabled()
       }
       #endif
       #if FIXTURE && targetEnvironment(simulator)
@@ -1236,11 +1240,14 @@ struct StatsSheet: View {
 
 struct LostSheet: View {
   @ObservedObject var link: Link
+  @ObservedObject var locked: LockedLink
   var body: some View {
     VStack(spacing: 10) {
       FlowMark(state: .lost, height: 36).padding(.bottom, 6)
       Text(link.lostTitle).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
-      if !link.lostNote.isEmpty {
+      if !locked.says.isEmpty {
+        LockedNotice(text: locked.says, act: {}, dismiss: { locked.says = "" })
+      } else if !link.lostNote.isEmpty {
         Text(link.lostNote)
           .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
       }

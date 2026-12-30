@@ -12,8 +12,34 @@ pub fn prompt_sheet(offer: bool, elapsed: f64) -> bool {
     offer || elapsed >= f64::from(laminar_live::REDIAL_FOR_MS) / 1000.
 }
 
+/// One computer, across dials. Only the page itself starts and ends the pause.
+/// Kotlin reads the state less often than the stream does, so count returns
+/// to the desktop here, with two samples of the same viewer.
+#[derive(Clone, Default)]
+#[cfg_attr(target_os = "android", derive(serde::Serialize))]
+pub struct Prompt {
+    pub answering: bool,
+    pub refused: bool,
+    desktops: u32,
+}
+impl Prompt {
+    pub fn page(&mut self, value: i32) {
+        self.answering = value == 1;
+        if value == 2 { self.refused = true; }
+    }
+    pub fn report(&mut self, previous: u32, screen: u32) {
+        if previous == 2 && screen != 2 {
+            self.refused = false;
+            if screen == 0 { self.desktops = self.desktops.wrapping_add(1); }
+        }
+    }
+    pub fn pairing_changed(&mut self) {
+        self.refused = false;
+    }
+}
+
 pub fn ready(visible: bool, lost: bool, asking: bool, answering: bool) -> bool {
-    visible && if asking { !answering } else { !lost }
+    visible && !answering && (asking || !lost)
 }
 
 pub fn delay(asking: bool, more: bool, quick: bool, steady: bool, tries: u32) -> f64 {
@@ -54,4 +80,34 @@ fn a_handshake_does_not_clear_a_permission_prompt() {
     assert!(!ready(true, true, false, false));
     assert_eq!(connected(phase, why, true), ("streaming", ""));
     assert_eq!(connected("lost", "dropped", false), ("streaming", ""));
+}
+
+#[test]
+fn the_page_outlasts_a_stream_and_its_retries() {
+    let mut prompt = Prompt::default();
+    prompt.page(1);
+    for asking in [false, true] {
+        assert!(!ready(true, false, asking, prompt.answering));
+        let (phase, why) = connected("lost", "asking", false);
+        assert_eq!(connected(phase, why, true), ("streaming", ""));
+        prompt.report(0, 0); // A new viewer starts with an empty sample.
+        prompt.report(0, 2);
+        assert_eq!(prompt.desktops, 0);
+        assert!(prompt.answering);
+    }
+    prompt.report(2, 0);
+    assert_eq!(prompt.desktops, 1);
+    prompt.page(0);
+    assert!(ready(true, false, false, prompt.answering));
+    prompt.page(1);
+    prompt.page(2);
+    assert!(ready(true, true, true, prompt.answering));
+    prompt.report(0, 0);
+    prompt.report(0, 2);
+    assert!(prompt.refused);
+    prompt.report(2, 0);
+    assert!(!prompt.refused);
+    prompt.page(2);
+    prompt.pairing_changed();
+    assert!(!prompt.refused);
 }

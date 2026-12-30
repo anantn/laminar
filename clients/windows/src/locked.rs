@@ -344,6 +344,42 @@ fn a_picture_press_belongs_to_one_button_and_screen() {
     }
 }
 
+/// A wait can offer a prompt, but only two reports from one session can end it.
+#[derive(Default)]
+struct Prompt {
+    reported: bool,
+    refused: bool,
+}
+impl Prompt {
+    fn report(&mut self, screen: Option<u32>) -> bool {
+        let was = std::mem::replace(&mut self.reported, screen == Some(2));
+        if was && matches!(screen, Some(0 | 1)) { self.refused = false; }
+        was && screen == Some(0)
+    }
+    fn pairing_changed(&mut self) {
+        self.refused = false;
+    }
+}
+
+#[test]
+fn a_prompt_belongs_to_its_own_connection() {
+    let mut p = Prompt::default();
+    for report in [Some(2), None, None, Some(0), Some(2), Some(2)] {
+        assert!(!p.report(report));
+    }
+    assert!(p.report(Some(0)));
+    p.refused = true;
+    for report in [None, Some(0), Some(2), None, Some(2)] {
+        assert!(!p.report(report));
+        assert!(p.refused);
+    }
+    assert!(p.report(Some(0)));
+    assert!(!p.refused);
+    p.refused = true;
+    p.pairing_changed();
+    assert!(!p.refused);
+}
+
 /// The connection to one PC's locked screens, and its page.
 pub struct Locked<'a> {
     creator: &'a TextureCreator<WindowContext>,
@@ -351,6 +387,10 @@ pub struct Locked<'a> {
     name: String,
     system: System,
     allowed: bool,
+    prompting: bool,
+    prompt: Prompt,
+    /// Since when the session says that the desktop is there. A new one begins without knowing.
+    desktop: Option<Instant>,
     paired: bool,
     link: Option<(Arc<core::Locked>, Receiver<Heard>)>,
     /// Its page covers the picture.
@@ -407,6 +447,9 @@ impl<'a> Locked<'a> {
             system,
             paired: system.in_session() && matches!(Access::load(address, system, None, false), Access::Paired(_)),
             allowed: system.in_session() && matches!(Access::load(address, system, None, true), Access::Paired(_)),
+            prompting: false,
+            prompt: Prompt::default(),
+            desktop: None,
             link: None,
             open: false,
             seated: false,
@@ -452,13 +495,34 @@ impl<'a> Locked<'a> {
         }
         press
     }
+    pub fn refused(&self) -> bool { self.prompt.refused }
+    /// A page carried over from the stream already reached the PC. There
+    /// was no need for a separate look while it was open.
+    pub fn offered(&self) -> bool { self.prompting && self.allowed && !self.refused() }
+    pub fn answering(&self) -> bool { self.open && (self.prompting || self.kind == PROMPT) }
+    /// The creator lives for the whole dial loop. Only an open prompt keeps its link and textures.
+    pub fn handover(&mut self, name: &str, system: System) {
+        self.prompt.report(None);
+        self.desktop = None;
+        if self.answering() { return }
+        let mut next = Self::new(self.creator, &self.address, name, system);
+        if self.refused() {
+            next.prompt.refused = true;
+            next.says = std::mem::take(&mut self.says);
+        }
+        *self = next;
+    }
     pub fn verified(&mut self) {
+        if self.refused() { self.says.clear(); }
+        self.prompt.pairing_changed();
         self.paired = matches!(Access::load(&self.address, self.system, None, false), Access::Paired(_));
         self.allowed = matches!(Access::load(&self.address, self.system, None, true), Access::Paired(_));
     }
 
     pub fn show(&mut self) {
         let prompt = self.is == 2;
+        if prompt && self.refused() { return }
+        self.prompting = prompt;
         let access = Access::load(&self.address, self.system, None, prompt);
         if self.link.is_some() && !matches!(access, Access::Paired(_)) {
             self.stop();
@@ -533,8 +597,7 @@ impl<'a> Locked<'a> {
     pub fn poll(&mut self, session: Option<u32>) -> bool {
         self.poll_screen(session, false)
     }
-    /// The prompt key is needed, but no stream is reporting a prompt. If
-    /// it was gone before we got here, the usual six-second wait applies.
+    /// A refusal of a dial isn't a session report.
     pub fn poll_prompt(&mut self) -> bool {
         self.poll_screen(None, true)
     }
@@ -544,12 +607,22 @@ impl<'a> Locked<'a> {
         if fresh {
             self.moved = Instant::now();
         }
+        // Updating the keeper can close the prompt link before Gone arrives.
+        let refused = self.refused();
+        if self.prompt.report(session) && self.answering() { self.leave(); }
+        if refused && !self.refused() { self.says.clear(); }
+        self.desktop = (session == Some(0)).then(|| self.desktop.unwrap_or_else(Instant::now));
+        let desktop = self.desktop.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
+        // The prompt went before this session began.
+        if desktop && self.refused() {
+            self.prompt.refused = false;
+            self.says.clear();
+            fresh = true;
+        }
         if self.is != is {
-            // Updating the keeper can close the prompt link before Gone arrives.
-            if session == Some(0) && self.kind == PROMPT { self.leave(); }
-            if is != 0 && self.open { self.stop(); }
+            if is != 0 && self.open && !self.answering() { self.stop(); }
             (self.is, self.hidden, fresh) = (is, false, true);
-            if is == 0 {
+            if is == 0 && !self.answering() && !self.refused() {
                 self.says.clear();
             }
         }
@@ -612,7 +685,10 @@ impl<'a> Locked<'a> {
         }
         // With the desktop back there is nothing to wait for. Nor when nobody has a
         // session, and there is no screen to sign in on either.
-        if self.open && self.seated && self.kind == 0 && session.map_or(self.since.elapsed() > Duration::from_secs(6), |is| is == 0) {
+        if self.open && self.seated && self.kind == 0
+            && session.map_or(self.since.elapsed() > Duration::from_secs(6), |is| is == 0
+                // A prompt can still be on its way to its page.
+                && (!self.prompting || self.desktop.is_some_and(|t| t.elapsed() > Duration::from_secs(6)))) {
             self.leave();
             fresh = true;
         }
@@ -648,6 +724,11 @@ impl<'a> Locked<'a> {
         }
         self.says = match end {
             End::Unreachable => format!("{}\n{}", tr!("Can’t reach {name}", name = name), tr!("It may be off or on another network.")),
+            End::Refused if self.prompting => {
+                self.prompt.refused = true;
+                format!("{}\n{}", tr!("This PC is no longer allowed"),
+                    tr!("On {name}, choose “Allow administrator access” under Paired devices.", name = name))
+            }
             End::Refused => format!("{}\n{}", tr!("This PC is no longer allowed"),
                 tr!("Turn on “Sign in remotely” on {name}, then connect once.", name = name)),
             End::Busy => tr!("Another device is using this screen").into(),
@@ -808,6 +889,13 @@ impl<'a> Locked<'a> {
         true
     }
 
+    pub fn message(&mut self, c: &mut WindowCanvas, p: &mut Painter, room: (f32, f32)) -> Result<()> {
+        if self.says.is_empty() {
+            self.hits.clear();
+            return Ok(());
+        }
+        self.notice(c, p, room, FRect::new(0., 0., 0., 0.))
+    }
     /// The notice over the picture. `bar` is where the bar is, empty if closed.
     pub fn notice(&mut self, c: &mut WindowCanvas, p: &mut Painter, (w, h): (f32, f32), bar: FRect) -> Result<()> {
         self.hits.clear();
@@ -815,7 +903,7 @@ impl<'a> Locked<'a> {
         let (text, action) = if !self.says.is_empty() {
             (self.says.clone(), None)
         } else if self.is != 0 && !self.hidden {
-            notice_words(&self.name, self.is, if self.is == 1 { self.paired } else { self.allowed })
+            notice_words(&self.name, self.is, if self.is == 1 { self.paired } else { self.allowed && !self.refused() })
         } else if self.admin && !self.hidden {
             let title = tr!("A window on {name} is running as administrator", name = self.name);
             let more = tr!("Laminar can’t control it. Click another window or the taskbar.");
@@ -1303,6 +1391,7 @@ fn the_linux_page_uses_only_the_current_pairing_and_screen() -> Result<()> {
     // The service can stop on either side of the ordinary desktop report.
     for desktop_first in [false, true] {
         (page.is, page.open, page.seated, page.kind, page.ready) = (2, true, true, PROMPT, true);
+        page.poll(Some(2));
         if desktop_first { page.poll(Some(0)); }
         page.over(End::Lost);
         if !desktop_first { page.poll(Some(0)); }

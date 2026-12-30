@@ -456,6 +456,7 @@
  {"text": "OK", "apps": ["android", "apple", "windows-app"]},
  {"text": "On", "apps": ["android", "apple", "desktop", "web", "windows-app"]},
  {"text": "On this network", "apps": ["android", "apple", "windows-app"]},
+ {"text": "On {name}, choose “Allow administrator access” under Paired devices.", "apps": ["android", "apple", "desktop"]},
  {"text": "One stutter of {ms} ms", "apps": ["core"]},
  {"text": "One stutter of {ms} ms.", "apps": ["core"]},
  {"text": "Only allow a device you have in front of you.", "apps": ["android", "apple"]},

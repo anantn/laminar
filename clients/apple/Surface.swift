@@ -510,8 +510,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
     }
     #endif
     link.reportAdmin(s.admin_front != 0 && s.controlling != 0 && s.locked == 0, at: now)
-    if link.macLocked != (s.locked != 0) { link.macLocked = s.locked != 0 }
-    if link.hostAsks != (s.locked == 2) { link.hostAsks = s.locked == 2 }
+    link.reportLocked(s.locked)
     if link.takesCopies != (s.takes_copies != 0) { link.takesCopies = s.takes_copies != 0 }
     if link.controlling != (s.controlling != 0) {
       link.controlling = s.controlling != 0

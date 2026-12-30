@@ -350,6 +350,20 @@ private final class LockedRun: @unchecked Sendable {
   private(set) var place = ""
   private var greeterOnly = false
   private(set) var prompting = false
+  private(set) var fromLost = false
+  @Published private(set) var refused = false
+  var onRefusal: (() -> Void)?
+  private var pairing: SHA256.Digest?
+  func pairingSaved(_ computer: Computer?) {
+    guard refused, let computer, Self.place(of: computer) == place else { return }
+    if Session.secret(computer.id).map({ SHA256.hash(data: $0) }) != pairing { allowPrompt() }
+  }
+  private func allowPrompt() {
+    guard refused else { return }
+    refused = false
+    pairing = nil
+    says = ""
+  }
   private var seen = false
   private var cleared = false
   /// The last page was a prompt, without a local password field.
@@ -370,19 +384,24 @@ private final class LockedRun: @unchecked Sendable {
   }
   /// What the open session says: the PC is locked, or shows its desktop. Nil without a session.
   private var locked: Bool?
+  private var sessionPrompt = false
   /// The lock screen went and the PC is still locked: its clock is back.
   private var back = false
   /// The desktop is back or someone has signed in.
   var done: (() -> Void)?
 
-  func show(_ computer: Computer, at answered: String, locked: Bool? = nil, prompt: Bool = false) {
+  func show(_ computer: Computer, at answered: String, locked: Bool? = nil, prompt: Bool = false, fromLost: Bool = false) {
     // The ordinary Mac host shows its own lock screen.
     guard locked == nil || computer.windows == true && computer.mac != true else { return }
     let route = LockedAccess.route(computer, prompt: prompt)
     if route != .paired || prompting != prompt { stop() }
     prompting = prompt
     if place != Self.place(of: computer) || greeterOnly != computer.greeterOnly { stop() }
-    if !open { (password, asked) = ("", kind == .prompt) }
+    if !open {
+      self.fromLost = fromLost
+      (password, asked) = ("", kind == .prompt)
+    }
+    sessionPrompt = prompt && locked == true
     (says, open, self.locked) = ("", true, locked)
     guard run == nil else { return soon() }
     (name, place, greeterOnly) = (computer.title, Self.place(of: computer), computer.greeterOnly)
@@ -391,6 +410,9 @@ private final class LockedRun: @unchecked Sendable {
     case .changed: return end(.changed)
     default: break
     }
+    #if !UI_TEST && !os(tvOS)
+    if prompt { pairing = Session.secret(computer.id).map { SHA256.hash(data: $0) } }
+    #endif
     #if os(macOS)  // macOS puts "Laminar is trying to" before it.
     let run = LockedRun(reason: greeterOnly ? T("sign in") : T("sign in to \(name) or answer permission prompts"))
     #else
@@ -416,7 +438,10 @@ private final class LockedRun: @unchecked Sendable {
   private static func place(of computer: Computer) -> String { "\(computer.id) \(computer.pinID ?? "")" }
   /// Another computer is chosen, or this one is forgotten.
   func leave(unless computer: Computer?) {
-    if !place.isEmpty, computer.map(Self.place) != place { stop() }
+    if !place.isEmpty, computer.map(Self.place) != place {
+      allowPrompt()
+      stop()
+    }
   }
   private func leave() {
     stop()
@@ -433,15 +458,26 @@ private final class LockedRun: @unchecked Sendable {
   /// With the desktop back there is nothing to wait for. A second later, as a
   /// session that connects again begins without knowing. Nor once the session is
   /// lost (nil), as nothing takes the clock away then.
-  func told(locked: Bool?) {
+  func told(_ screen: UInt32?) {
     // An update can stop the service before it sends Gone.
-    if self.locked == true && locked == false && kind == .prompt { leave() }
-    self.locked = locked
+    if sessionPrompt, let screen, screen != 2 {
+      allowPrompt()
+      if screen == 0 && open && (prompting || kind == .prompt) { leave() }
+    }
+    sessionPrompt = screen == 2
+    locked = screen.map { $0 != 0 }
     if locked == nil { soon() }
-    guard locked == false && waits else { return }
-    Task { [weak self] in
+    settle()
+  }
+  private func settle() {
+    guard locked == false && (waits || refused) else { return }
+    Task { [weak self, weak run] in
       try? await Task.sleep(for: .seconds(1))
-      if let self, self.locked == false, self.waits { self.leave() }
+      guard let self, self.locked == false else { return }
+      self.allowPrompt()
+      // A prompt can still be on its way to its page.
+      if self.prompting { try? await Task.sleep(for: .seconds(5)) }
+      if self.run === run, self.locked == false, self.waits { self.leave() }
     }
   }
   private func clear() {
@@ -455,7 +491,8 @@ private final class LockedRun: @unchecked Sendable {
     case .ready:
       seated = true
       // The desktop came back while the device still asked for a face.
-      if locked == false && waits { leave() }
+      if !prompting && locked == false && waits { leave() }
+      settle()
       soon()
     case .begin(let kind, let size, let layout):
       self.layout = layout
@@ -498,6 +535,12 @@ private final class LockedRun: @unchecked Sendable {
     case .unreachable: over(saying: T("Can’t reach \(name)"), T("It may be off or on another network."))
     case .changed where prompting: over(saying: T("Remove this computer and pair again."))
     case .changed: over(saying: T("\(name) looks like a different computer. Remove it here and pair again."))
+    #if !os(tvOS)
+    case .refused where prompting:
+      refused = true
+      onRefusal?()
+      over(saying: T("This \(Self.device) is no longer allowed"), T("On \(name), choose “Allow administrator access” under Paired devices."))
+    #endif
     case .refused: over(saying: T("This \(Self.device) is no longer allowed"), T("Turn on “Sign in remotely” on \(name), then connect once."))
     case .busy: over(saying: T("Another device is using this screen"))
     // The login window can disappear with its connection.
@@ -587,6 +630,7 @@ private final class LockedRun: @unchecked Sendable {
   func letIn() { heard(.ready) }
   func late() { heard(.nothing(1)) }
   func lose() { end(.lost) }
+  func refuse() { end(.refused) }
   #endif
   #if UI_TEST
   /// Which connection answers now.
@@ -663,7 +707,7 @@ struct LockedSays: View {
         if !locked.says.isEmpty {
           LockedNotice(text: locked.says, act: {}, dismiss: { locked.says = "" })
         } else if link.windowsLocked && !hidden {
-          let allowed = allowed ?? LockedAccess.available(link.selected, prompt: link.hostAsks)
+          let allowed = !(link.hostAsks && locked.refused) && (allowed ?? LockedAccess.available(link.selected, prompt: link.hostAsks))
           LockedNotice(text: link.hostAsks ? link.permissionNotice(allowed ? .allowed : .connected) : T("\(link.hostName) is locked"),
                        action: !allowed ? nil : link.hostAsks ? T("Answer here") : T("Unlock here"),
                        act: { link.showLocked() }, dismiss: { hidden = true })
@@ -676,12 +720,12 @@ struct LockedSays: View {
     .onChange(of: link.windowsLocked, initial: true) {
       hidden = false
       allowed = link.windowsLocked ? LockedAccess.available(link.selected, prompt: link.hostAsks) : nil
-      if !link.windowsLocked { locked.says = "" }
+      if !link.windowsLocked && !locked.open && !locked.refused { locked.says = "" }
     }
     .onChange(of: link.hostAsks) {
       hidden = false
       allowed = nil
-      if link.windowsLocked && link.hostAsks != locked.prompting && locked.open { locked.stop() }
+      if link.windowsLocked && link.hostAsks && !locked.prompting && locked.open { locked.stop() }
     }
     .onReceive(NotificationCenter.default.publisher(for: Session.savedPairing).receive(on: RunLoop.main)) { _ in allowed = nil }
     .onChange(of: link.adminFront) { hidden = false }
@@ -1021,16 +1065,15 @@ struct LockedOverlay: View {
 #elseif os(iOS)
 extension View {
   func lockedScreens(_ link: Link, fromLost: Bool = false) -> some View {
-    modifier(LockedCover(link: link, locked: link.lockedScreens, fromLost: fromLost))
+    modifier(LockedCover(locked: link.lockedScreens, fromLost: fromLost))
   }
 }
 private struct LockedCover: ViewModifier {
-  let link: Link
   @ObservedObject var locked: LockedLink
   // A prompt opens directly from the sheet, without dismissing it first.
   let fromLost: Bool
   func body(content: Content) -> some View {
-    content.fullScreenCover(isPresented: Binding(get: { locked.open && link.retryAsking == fromLost }, set: { if !$0 { locked.stop() } })) {
+    content.fullScreenCover(isPresented: Binding(get: { locked.open && locked.fromLost == fromLost }, set: { if !$0 && locked.fromLost == fromLost { locked.stop() } })) {
       LockedPage(locked: locked, name: locked.name)
     }
   }

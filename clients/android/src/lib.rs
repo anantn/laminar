@@ -243,8 +243,8 @@ struct State {
     why: &'static str,
     /// The offer stays under the open page, including during a dial.
     offer: bool,
-    #[serde(skip)]
-    answering: bool,
+    #[serde(flatten)]
+    prompt: retry::Prompt,
     /// Which try to reconnect may look for the login window, and which dial of it.
     seek: usize,
     turn: u32,
@@ -537,12 +537,14 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 person_key.clone(),
             )
         };
+        let before = computer.saved.clone();
         let dialed = if let Some((dialed, saved, at)) = fresh.take() {
             (computer.saved, route) = (saved, at);
             Ok(dialed)
         } else {
             dial(route, code, &mut computer.saved, person)
         };
+        if before != computer.saved { state.lock().unwrap().prompt.pairing_changed(); }
         let mut signed_out = false;
         let error = match dialed {
             Ok(dialed) => {
@@ -568,10 +570,13 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 told.clear();
                 {
                     let mut s = state.lock().unwrap();
+                    // The stream needs its surface for the first picture even
+                    // while a permission sheet is still covering it.
+                    s.streamed = true;
+                    s.strip.locked = 0;
                     (s.phase, s.why) = retry::connected(s.phase, s.why, false);
                     if s.why.is_empty() {
                         s.seek = 0;
-                        s.streamed = true;
                         s.text = computer.title().into();
                     }
                 }
@@ -594,6 +599,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                             return Ok(());
                         }
                         current.lock().unwrap().clone_from(&bytes);
+                        if computer.saved != bytes { state.lock().unwrap().prompt.pairing_changed(); }
                         computer.saved = bytes;
                     }
                     let now = Computer { quiet, ..computer.clone() };
@@ -710,7 +716,9 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
             _ => 0.,
         };
         let mut lost = if asking {
-            retry::prompt_sheet(state.lock().unwrap().offer, now - since)
+            let mut s = state.lock().unwrap();
+            s.offer |= s.prompt.answering;
+            retry::prompt_sheet(s.offer || s.prompt.refused, now - since)
         } else {
             signed_out || now - since >= patience && !more
         };
@@ -726,7 +734,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         {
             let mut s = state.lock().unwrap();
             if !asking {
-                (s.offer, s.answering) = (false, false);
+                s.offer = false;
             }
             let shown = match () {
                 () if signed_out => "signedOut",
@@ -759,7 +767,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 (s.seek, s.phase) = (0, "lost");
             }
             let visible = held.plane.1.get() || !streamed;
-            let ready = uptime() >= next && retry::ready(visible, lost, asking, state.lock().unwrap().answering);
+            let ready = uptime() >= next && retry::ready(visible, lost, asking, state.lock().unwrap().prompt.answering);
             if ready && !seek {
                 break;
             }
@@ -867,6 +875,7 @@ fn stream(
     let mut lift = 0.;
     let mut polled = 0.;
     let mut asking = state.lock().unwrap().why == "asking";
+    let mut desktop = None;
     loop {
         unsafe { libc::eventfd_read(*BELL, &mut 0) };
         for e in events.try_iter() {
@@ -1087,18 +1096,29 @@ fn stream(
                 health: if silent > 2.5 { 0 } else { felt },
                 height: h,
             };
-            state.lock().unwrap().strip = strip.clone();
+            let mut state = state.lock().unwrap();
+            state.strip = strip.clone();
+            // A prompt answered between sessions has no falling edge here.
+            // As on the other viewers, give the new session time to report it.
+            desktop = (drawn && s.locked == 0).then(|| desktop.unwrap_or(now));
+            if desktop.is_some_and(|since| now - since > 1.) { state.prompt.refused = false; }
         }
         if let Some(bytes) = laminar_live::locked::verified(viewer.live()) {
             let _ = keep(held.quiet, Some(bytes));
         }
         if viewer.step()? {
+            let previous = s.locked;
             if viewer.layers(&mut base, &mut unused, &mut s)? {
                 if s.opaque_movie == 0 {
                     unsafe { plane_pixels(plane.0, false, w as _, h as _, base.as_ptr()) }
                 }
                 (drawn, dirty, updated) = (true, true, true);
                 shown += 1;
+            }
+            if s.locked != previous {
+                let mut state = state.lock().unwrap();
+                state.prompt.report(previous, s.locked);
+                state.strip.locked = s.locked;
             }
             if let Some((shape, pixels)) = viewer.cursor() {
                 unsafe {
@@ -1164,7 +1184,7 @@ fn stream(
         if shown && asking {
             let mut state = state.lock().unwrap();
             (state.phase, state.why) = retry::connected(state.phase, state.why, true);
-            (state.seek, state.offer, state.answering) = (0, false, false);
+            (state.seek, state.offer) = (0, false);
             asking = false;
         }
         if shown && updated {
@@ -1423,8 +1443,7 @@ extern "C" fn android_set(what: i32, value: i32) {
     // A press during Viewer::dial must take effect before the next wait.
     if what == 13 {
         if let Some((_, state)) = &*SESSION.lock().unwrap() {
-            let mut s = state.lock().unwrap();
-            s.answering = value != 0 && s.why == "asking";
+            state.lock().unwrap().prompt.page(value);
         }
         return;
     }

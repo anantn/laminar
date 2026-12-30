@@ -223,7 +223,7 @@ class Main : ComponentActivity() {
                 val now = Native.state()
                 if (now != was) {
                     state = JSONObject(now)
-                    if (locked.answering && state.optString("why") != "asking") locked.stop()
+                    locked.told(state)
                 }
                 was = now
                 state.optString("notice").let { if (it.isNotEmpty()) Toast.makeText(this@Main, it, Toast.LENGTH_SHORT).show() }
@@ -237,7 +237,7 @@ class Main : ComponentActivity() {
         LaunchedEffect(pages.toList()) { failure = "" }
         // One look beside each redial. A slow one can span several turns.
         val seek = state.optLong("seek")
-        if (open && seek != 0L) LaunchedEffect(target, seek) {
+        if (open && seek != 0L && !locked.open && !locked.refused) LaunchedEffect(target, seek) {
             val route = login(this@Main, target.address, state.optBoolean("greeter", state.optBoolean("mac")), state.optString("why") == "asking")
             if (route != Login.Paired) return@LaunchedEffect
             snapshotFlow { state.optInt("turn") }.first {
@@ -343,9 +343,6 @@ class Main : ComponentActivity() {
         // After locking, Windows first shows its clock, on the ordinary desktop, where
         // the service sees nothing. A key takes it away, and then the password is there.
         // F15 does nothing in a program, should the PC have been unlocked just now.
-        LaunchedEffect(state.getString("phase"), state.optInt("locked")) {
-            when (state.getString("phase")) { "streaming" -> locked.told(state.optInt("locked")); "lost" -> locked.told(-1) }
-        }
         LaunchedEffect(locked.open) {
             while (locked.open) {
                 delay(200)
@@ -373,19 +370,21 @@ class Main : ComponentActivity() {
         // It may be there with nobody signed in. Looks for as long as this shows.
         val greeter = state.optBoolean("greeter", state.optBoolean("mac"))
         var changed by remember(target.address, state.getString("why")) { mutableStateOf(false) }
-        var away by remember(target.address, state.getString("why")) { mutableStateOf(state.optBoolean("offer") || state.getString("why") == "signedOut") }
-        LaunchedEffect(target.address, state.getString("why")) {
+        val asking = state.getString("why") == "asking"
+        var found by remember(target.address, state.getString("why")) { mutableStateOf(state.optBoolean("offer") || state.getString("why") == "signedOut") }
+        val away = found && !(asking && locked.refused)
+        LaunchedEffect(target.address, state.getString("why"), locked.refused, locked.open) {
+            if (locked.open || asking && locked.refused) return@LaunchedEffect
             if (!greeter && !state.optBoolean("windows")) return@LaunchedEffect
             if (state.getString("why") in listOf("taken", "ended", "removed", "busy")) return@LaunchedEffect
-            while (!away) {
+            while (!found) {
                 val route = login(this@Main, target.address, greeter, state.optString("why") == "asking")
                 changed = route == Login.Changed
                 if (changed || route == Login.Off) return@LaunchedEffect
-                away = loginAnswers(target.routes)
+                found = loginAnswers(target.routes)
                 delay(4000)
             }
         }
-        val asking = state.getString("why") == "asking"
         val (title, text) = if (asking) {
             F("{name} is asking for permission", host) to (if (away) "" else F("Someone needs to respond at {name}.", host))
         } else if (away) {
@@ -402,8 +401,9 @@ class Main : ComponentActivity() {
         BackHandler { back() }
         Mark(0, 36f)
         Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-        val line = if (changed) loginChanged(host) else locked.says.ifEmpty { text }
-        if (line.isNotEmpty()) Text(line, Modifier.widthIn(max = 420.dp), color = haze, textAlign = TextAlign.Center)
+        val line = if (changed) loginChanged(host) else text
+        if (locked.says.isNotEmpty()) LockedNotice(locked.says, null, {}) { locked.says = "" }
+        else if (line.isNotEmpty()) Text(line, Modifier.widthIn(max = 420.dp), color = haze, textAlign = TextAlign.Center)
         val again = when {
             away && asking -> T("Answer here")
             away -> if (greeter) T("Sign in") else T("Unlock here")
