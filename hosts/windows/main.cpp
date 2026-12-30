@@ -528,7 +528,10 @@ int main(int argc, char **argv) try {
       ExitProcess(124);
     }).detach();
   if (!beside) {
-    idleWait = true; // it can be stopped while it waits for another host
+    idleWait = true; // it can be stopped while it waits for Windows' Welcome or another host
+    // Started by the sign-in. A device that got through now would read "asking for permission".
+    for (int i = 0; i < 300 && welcoming(); ++i)
+      Sleep(100);
     ccd::recover();
     settleDesktop();
     idleWait = false;
