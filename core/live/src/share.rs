@@ -54,7 +54,9 @@ pub struct Status {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_answer: bool,
     /// Mac login window. Even without a viewer, can paired devices control this Mac?
-    pub login_possible: bool,
+    /// None: a host from before 0.16 that still runs after an app update doesn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_possible: Option<bool>,
     /// While switched on, devices that still need to connect once.
     pub login_pending: Vec<String>,
     /// The same on a Windows PC, with the devices that need an administrator's
@@ -110,7 +112,7 @@ impl Status {
         let approved = std::mem::take(&mut status.login_status.approved);
         let mut online = status.devices.iter().filter(|d| d.live).peekable();
         status.can_answer = status.state == "streaming" && status.viewer.is_some()
-            && status.controlling && status.login_possible && online.peek().is_some()
+            && status.controlling && status.login_possible == Some(true) && online.peek().is_some()
             && online.all(|d| approved.contains(&d.id));
         Ok(status)
     }
@@ -1229,7 +1231,7 @@ mod tests {
             name: "studio".into(),
             viewer: Some("Steam Deck".into()),
             controlling: true,
-            login_possible: true,
+            login_possible: Some(true),
             login_pending: vec!["iPhone".into()],
             login_status: Login { pending: vec!["0000000000000033".into()], keys: [("000000000000002a".into(), "key".into())].into(), ..Default::default() },
             stats: "1280×800 · 60 fps · 11 ms".into(),
@@ -1392,6 +1394,24 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"x").unwrap();
         assert!(Server::open(&path, |_| {}).is_err());
+    }
+
+    /// After an app update, the sharing part from before still runs for a while.
+    /// What it doesn't say has to reach the app's page as not said.
+    #[test]
+    fn older_host() {
+        let path = temp("older");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let host = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _app = Client::dial(&path, move |s| drop(tx.send(s.map(|s| serde_json::to_value(s).unwrap())))).unwrap();
+        let mut host = host.accept().unwrap().0;
+        for (said, passed) in [("", None), (r#","login_possible":false"#, Some(false)), (r#","login_possible":true"#, Some(true))] {
+            writeln!(host, r#"{{"state":"ready","name":"studio"{said}}}"#).unwrap();
+            let status = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(status["state"], "ready");
+            assert_eq!(status.get("login_possible").map(|p| p.as_bool().unwrap()), passed);
+        }
     }
 
     /// The fixture the Swift and C# apps decode, so all three agree on names.
