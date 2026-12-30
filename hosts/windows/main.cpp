@@ -835,6 +835,7 @@ int main(int argc, char **argv) try {
         if (DeleteFileW(stopRequest().c_str())) {
           fprintf(stderr, "Stop requested while keeping the display: putting it back\n");
           phone.disconnect();
+          if (ccd::Stay<>::last.joinable()) ccd::Stay<>::last.join(); // ExitProcess would end it early
           ExitProcess(0);
         }
         // Even with the real monitors on, the prompt may be on the kept

@@ -117,11 +117,17 @@ public:
     guard.check();
     Desktop desk;
     desktop_icons::keep(); // before any display changes
-    desk.capture(original, original, only);
-    if (!only)
-      desk.hasCursor = GetCursorPos(&desk.cursor);
-    journal.save(original, desk);
-    require(journal.load().matches(original), "Journal readback");
+    try {
+      desk.capture(original, original, only);
+      if (!only)
+        desk.hasCursor = GetCursorPos(&desk.cursor);
+      journal.save(original, desk);
+      require(journal.load().matches(original), "Journal readback");
+    } catch (...) {
+      Stay{}.settle(); // keep() above has called off the last session's
+      throw;
+    }
+    Stay{}.keep();
   }
   // The shepherd can encounter windows first opened during the session.
   void remember(HWND w, const Config &active) {

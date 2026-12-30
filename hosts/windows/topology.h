@@ -1,6 +1,7 @@
 #pragma once
 #include "icons.h"
 #include "note.h"
+#include "stay.h"
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include "placement.h"
 
@@ -618,7 +620,9 @@ struct LateWindows {
 template <class Backend> void restore(const Journal &j, Backend &system, bool shifted = false) {
   const bool journal = j.exists();
   if (!journal) {
-    desktop_icons::putBack(desktop_icons::location(), journal);
+    auto number = desktop_icons::putBack(desktop_icons::location(), journal);
+    if constexpr (std::is_same_v<Backend, System>)
+      Stay{}.settle(number, GetTickCount64()); // A crash just after clearing the journal.
     return;
   }
   Desktop desktop;
@@ -651,6 +655,7 @@ template <class Backend> void restore(const Journal &j, Backend &system, bool sh
   auto final = system.active();
   final.log("Restored");
   require(final.matches(saved), "Restore changed before commit");
+  auto verifiedAt = GetTickCount64();
   auto input = LateWindows::lastInput();
   auto late = desktop.restore(saved, final);
   auto began = GetTickCount64();
@@ -659,6 +664,8 @@ template <class Backend> void restore(const Journal &j, Backend &system, bool sh
   if (!late.empty())
     desktop_icons::restored.windows = LateWindows{std::move(late), std::move(saved), j.file, number, began, shifted, input};
   require(DeleteFileW(j.file.c_str()), "Cannot clear journal");
+  if constexpr (std::is_same_v<Backend, System>)
+    Stay{}.settle(number, verifiedAt);
 }
 
 struct Lock {

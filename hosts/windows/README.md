@@ -103,6 +103,8 @@ No program ends up half-sized or smaller than without sharp text. Games that tak
 
 ### Display recovery
 
+On Windows 11, Laminar turns off “Minimize windows when a monitor is disconnected” only while a session holds the display. Laminar stores nothing for this change and leaves your saved setting alone.
+
 Before attaching a display the host starts the guard and writes the original display paths, modes, primary, cursor position and visible application windows to `%LOCALAPPDATA%\Laminar\topology.bin`. Window records include the process image, a hash of the window class, the show state and the normal rectangle relative to the original monitor. The journal contains no titles. Changes to the display layout are volatile.
 
 After attachment the host records where Windows placed each window. Before a handover or disconnect it compares that placement with the live window. If you moved a window to a physical display that will remain connected, that placement takes precedence. On disconnect the host restores the original primary or reactivates the physical paths before releasing the virtual display. It verifies the layout by device path and tries the saved modes and then the Windows display database if necessary. It refuses to drop unexpected displays.
