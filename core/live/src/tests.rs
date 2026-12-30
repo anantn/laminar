@@ -5191,7 +5191,7 @@ fn a_kept_address_decides_whether_this_network_hears_of_the_host() -> anyhow::Re
     extern "C" fn never(_: u32) -> i32 {
         0
     }
-    let announced = |kept: Option<&std::ffi::CStr>, lan: i32, tailnet: i32| -> anyhow::Result<bool> {
+    let once = |kept: Option<&std::ffi::CStr>, lan: i32, tailnet: i32| -> anyhow::Result<Option<bool>> {
         let port = std::net::UdpSocket::bind("127.0.0.1:0")?.local_addr()?.port();
         let bind = std::ffi::CString::new(format!("127.0.0.1:{port}"))?;
         let host = live_new(1);
@@ -5206,8 +5206,17 @@ fn a_kept_address_decides_whether_this_network_hears_of_the_host() -> anyhow::Re
             live_free(host);
             found
         };
-        assert!(found == 0 || found == i32::from(port), "{found}");
-        Ok(found != 0)
+        assert!([-1, 0, i32::from(port)].contains(&found), "{found}");
+        Ok((found >= 0).then_some(found != 0))
+    };
+    // A test beside this one can take the free port before the host does.
+    let announced = |kept, lan, tailnet| -> anyhow::Result<bool> {
+        for _ in 0..5 {
+            if let Some(found) = once(kept, lan, tailnet)? {
+                return Ok(found);
+            }
+        }
+        anyhow::bail!("no port to listen on, five times")
     };
     // Automatic: only with this network chosen. Loopback alone: never.
     assert!(announced(None, 1, 1)? && !announced(None, 0, 1)?);
