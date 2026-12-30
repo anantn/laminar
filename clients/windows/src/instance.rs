@@ -5,8 +5,65 @@ use anyhow::Result;
 use std::{
     env, fs::{self, File, TryLockError},
     io::{ErrorKind, Read, Write}, net::Shutdown, os::unix::net::{UnixListener, UnixStream},
-    path::PathBuf, time::Duration,
+    path::PathBuf, sync::atomic::{AtomicBool, Ordering::Relaxed}, time::Duration,
 };
+
+// SDL 3.4's SDL_EventSignal_Init leaves non-default handlers alone. Install
+// ours before SDL starts so a signal never looks like closing the window.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+pub fn listen_for_stop() -> std::io::Result<()> {
+    extern "C" fn stop(_: libc::c_int) {
+        STOP.store(true, Relaxed);
+    }
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(sig, std::ptr::null(), &mut action) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if action.sa_sigaction != libc::SIG_DFL { continue; }
+            action.sa_sigaction = stop as *const () as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESTART;
+            if libc::sigaction(sig, &action, std::ptr::null_mut()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn stopping() -> bool {
+    STOP.load(Relaxed)
+}
+
+#[test]
+fn stop_survives_sdl_start_and_respects_nohup() -> Result<()> {
+    // Signal dispositions belong to the process, not to this test's thread.
+    let Ok(sig) = env::var("LAMINAR_TEST_STOP") else {
+        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            let status = std::process::Command::new(env::current_exe()?)
+                .arg("instance::stop_survives_sdl_start_and_respects_nohup")
+                .env("LAMINAR_TEST_STOP", sig.to_string()).status()?;
+            assert!(status.success(), "{sig}: {status}");
+        }
+        return Ok(());
+    };
+    let sig = sig.parse()?;
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        libc::signal(sig, libc::SIG_DFL);
+    }
+    listen_for_stop()?;
+    if sig == libc::SIGTERM { unsafe { libc::raise(sig); } }
+    let sdl = sdl3::init()?;
+    let _events = sdl.event()?;
+    if sig == libc::SIGINT { unsafe { libc::raise(libc::SIGHUP); } }
+    assert_eq!(stopping(), sig == libc::SIGTERM);
+    unsafe { libc::raise(sig); }
+    assert!(stopping());
+    Ok(())
+}
 
 pub struct Owner {
     listener: UnixListener,

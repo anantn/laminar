@@ -4,7 +4,8 @@ use anyhow::Result;
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
@@ -116,6 +117,8 @@ struct Live {
     state: State,
     send: Sender<String>,
     pairing: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    child: Option<Arc<Mutex<Child>>>,
 }
 
 enum News {
@@ -154,6 +157,10 @@ impl App {
             self.canvas.window_mut().hide();
             while !self.streams.live.is_empty() {
                 while self.event().is_some() {}
+                if super::instance::stopping() {
+                    self.streams.close_all(Duration::from_secs(3));
+                    break;
+                }
                 if let Some(next) = self.reopen() { return Some(next); }
                 if let Ok(News::Line(address, event)) = self.streams.rx.recv_timeout(Duration::from_millis(100)) {
                     self.streams.line(address, event);
@@ -192,6 +199,8 @@ impl App {
     }
 
     pub fn open(&mut self, hosts: &mut Vec<Computer>, address: &str, mut code: Option<&str>) {
+        #[cfg(target_os = "linux")]
+        if super::instance::stopping() { return; }
         if !hosts.iter().any(|h| h.address == address) {
             hosts.push(Computer { address: address.into(), ..Default::default() });
             code = code.or(Some(laminar_live::NEW_CODE));
@@ -238,7 +247,12 @@ impl List {
         if let Some(token) = token {
             cmd.env("XDG_ACTIVATION_TOKEN", token);
         }
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        self.follow(address, code.is_some(), child);
+        Ok(())
+    }
+
+    fn follow(&mut self, address: &str, pairing: bool, mut child: Child) {
         let mut input = child.stdin.take().unwrap();
         let out = child.stdout.take().unwrap();
         let (send, lines) = mpsc::channel::<String>();
@@ -247,7 +261,8 @@ impl List {
                 if writeln!(input, "{line}").is_err() { break; }
             }
         });
-        self.live.insert(address.into(), Live { state: State::Connecting, send, pairing: code.is_some() });
+        let child = Arc::new(Mutex::new(child));
+        self.live.insert(address.into(), Live { state: State::Connecting, send, pairing, child: Some(child.clone()) });
         let (tx, address) = (self.tx.clone(), address.to_owned());
         std::thread::spawn(move || {
             let mut end = None;
@@ -258,12 +273,39 @@ impl List {
                     Err(_) => {}
                 }
             }
-            let ok = child.wait().is_ok_and(|s| s.success());
+            // Even after stdout closes, leave the child available to close_all.
+            // Kill and reap through the same handle so a reused PID is safe.
+            let ok = loop {
+                let status = child.lock().unwrap().try_wait();
+                match status {
+                    Ok(Some(s)) => break s.success(),
+                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                    Err(_) => break false,
+                }
+            };
             let _ = tx.send(News::Line(address, end.unwrap_or_else(|| Report::Ended {
                 error: (!ok).then(|| tr!("Couldn’t connect").into()), pair: false,
             })));
         });
-        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn close_all(&mut self, grace: Duration) {
+        // Give every viewer time to send Leave. The reader reports Ended only
+        // after the process exits. Ignore focus, pairing and new launches now.
+        let until = Instant::now() + grace;
+        for live in self.live.values() {
+            let _ = live.send.send("close".into());
+        }
+        while !self.live.is_empty() && Instant::now() < until {
+            let left = until.saturating_duration_since(Instant::now());
+            if let Ok(News::Line(address, Report::Ended { .. })) = self.rx.recv_timeout(left) {
+                self.live.remove(&address);
+            }
+        }
+        for child in self.live.values().filter_map(|live| live.child.as_ref()) {
+            let _ = child.lock().unwrap().kill();
+        }
     }
 
     // The two pipes have independent readers. Give the latest window its turn
@@ -358,9 +400,31 @@ impl List {
                 ("waking", 0) => State::Waking,
                 _ => continue,
             };
-            self.live.insert(h.address.clone(), Live { state, send: mpsc::channel().0, pairing: false });
+            self.live.insert(h.address.clone(), Live { state, send: mpsc::channel().0, pairing: false, child: None });
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stopping_closes_every_stream_and_kills_only_the_one_that_stays() -> Result<()> {
+    use std::os::unix::process::ExitStatusExt;
+    let mut list = List::default();
+    let mut start = |address, script: &str| -> Result<_> {
+        let child = Command::new("sh").args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        list.follow(address, false, child);
+        Ok(list.live[address].child.clone().unwrap())
+    };
+    let streaming = start("a", r#"read line && test "$line" = close"#)?;
+    let connecting = start("b", r#"read line && test "$line" = close"#)?;
+    // Even an Ended line and EOF aren't proof that the process exited.
+    let stuck = start("c", r#"echo '{"event":"ended"}'; exec sleep 5 >&-"#)?;
+    list.line("a".into(), Report::Connected);
+    list.close_all(Duration::from_millis(500));
+    assert!(streaming.lock().unwrap().wait()?.success());
+    assert!(connecting.lock().unwrap().wait()?.success());
+    assert_eq!(stuck.lock().unwrap().wait()?.signal(), Some(libc::SIGKILL));
+    Ok(())
 }
 
 #[test]
@@ -374,7 +438,7 @@ fn focus_and_retries_follow_the_lines_from_each_process() {
     let mut list = List::default();
     let mut add = |a: &str| {
         let (send, rx) = mpsc::channel();
-        list.live.insert(a.into(), Live { send, state: State::Connecting, pairing: false });
+        list.live.insert(a.into(), Live { send, state: State::Connecting, pairing: false, child: None });
         rx
     };
     let (a, b, c) = (add("a"), add("b"), add("c"));
@@ -406,7 +470,7 @@ fn focus_and_retries_follow_the_lines_from_each_process() {
 fn showing_or_stopping_a_stream_never_opens_another() {
     let mut list = List::default();
     let (send, rx) = mpsc::channel();
-    list.live.insert("one".into(), Live { send, state: State::Streaming, pairing: false });
+    list.live.insert("one".into(), Live { send, state: State::Streaming, pairing: false, child: None });
     list.open("one", None, Some("token".into())).unwrap();
     list.open("one", None, None).unwrap();
     list.line("one".into(), Report::Waking);
@@ -423,7 +487,7 @@ fn only_the_latest_window_gets_the_mic_after_release_or_exit() {
     let mut list = List::default();
     let mut add = |address: &str| {
         let (send, rx) = mpsc::channel();
-        list.live.insert(address.into(), Live { send, state: State::Streaming, pairing: false });
+        list.live.insert(address.into(), Live { send, state: State::Streaming, pairing: false, child: None });
         rx
     };
     let (a, b, c) = (add("a"), add("b"), add("c"));

@@ -341,6 +341,11 @@ impl App {
         self.drop_click = vec![up, down];
     }
     fn event(&mut self) -> Option<Event> {
+        #[cfg(target_os = "linux")]
+        if instance::stopping() {
+            self.quit = true;
+            return None;
+        }
         self.commands();
         self.remember(false);
         if let Some(click) = self.drop_click.pop() {
@@ -1151,6 +1156,10 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--bridge") {
         return bridge::run();
+    }
+    #[cfg(target_os = "linux")]
+    if streams::desktop() && !screenshot() {
+        instance::listen_for_stop()?;
     }
     // "Keep session logs" in Settings, before the first session.
     laminar_live::set_logs(!shell::settings().no_logs);
