@@ -51,14 +51,16 @@ extern "C" inline int32_t allow(uint32_t index) {
 struct Rule {
   long profiles;
   bool allows;
+  long protocol = 256; // any
 };
 
 // Do these rules let this network's devices in? `on` has a bit for each kind of
 // network connected now whose firewall is on. A blocking rule wins, and Windows
 // makes two of those when its own question is answered with Cancel.
-inline bool lets(const std::vector<Rule> &rules, long on) {
+inline bool lets(const std::vector<Rule> &rules, long on, long protocol = NET_FW_IP_PROTOCOL_UDP) {
   long open = 0;
   for (auto &r : rules) {
+    if (r.protocol != 256 && r.protocol != protocol) continue;
     if (!r.allows && (r.profiles & on)) return false;
     if (r.allows) open |= r.profiles;
   }
@@ -68,7 +70,7 @@ inline bool lets(const std::vector<Rule> &rules, long on) {
 // Can devices on this network reach this PC through Windows Firewall? Reading
 // needs no administrator rights. 1 yes, 0 no, -1 it couldn't be read. `program`
 // asks for another executable (tests).
-inline int open(const wchar_t *program) {
+inline int open(const wchar_t *program, long wanted = NET_FW_IP_PROTOCOL_UDP) {
   (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   wchar_t exe[MAX_PATH]{};
   if (program) wcsncpy(exe, program, MAX_PATH - 1);
@@ -112,12 +114,18 @@ inline int open(const wchar_t *program) {
         SUCCEEDED(rule->get_Enabled(&enabled)) && enabled && SUCCEEDED(rule->get_Action(&action)) &&
         SUCCEEDED(rule->get_Profiles(&profiles)) && SUCCEEDED(rule->get_Protocol(&protocol)) &&
         // 256 is every protocol.
-        (protocol == 256 || protocol == NET_FW_IP_PROTOCOL_UDP))
-      rules.push_back({profiles, action == NET_FW_ACTION_ALLOW});
+        (protocol == 256 || protocol == wanted)) {
+      // An invite listens on a random port. A single allowed TCP port won't do.
+      BSTR ports = nullptr;
+      if (protocol != NET_FW_IP_PROTOCOL_TCP || action == NET_FW_ACTION_BLOCK ||
+          (SUCCEEDED(rule->get_LocalPorts(&ports)) && ports && !wcscmp(ports, L"*")))
+        rules.push_back({profiles, action == NET_FW_ACTION_ALLOW, protocol});
+      SysFreeString(ports);
+    }
     SysFreeString(name);
     rule->Release();
   }
-  result = !shut && lets(rules, on);
+  result = !shut && lets(rules, on, wanted);
 done:
   if (each) each->Release();
   if (unknown) unknown->Release();

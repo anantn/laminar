@@ -19,6 +19,11 @@ int wmain(int argc, wchar_t **argv) {
   assert(lan::lets({}, 0));             // the firewall is off
   assert(!lan::lets({}, home));         // no rule yet
   assert(lan::lets({{every, true}}, home | cafe)); // the rule Laminar adds
+  constexpr long tcp = NET_FW_IP_PROTOCOL_TCP, udp = NET_FW_IP_PROTOCOL_UDP;
+  assert(lan::lets({{every, true}}, home | cafe, tcp));
+  assert(!lan::lets({{every, true, udp}}, home, tcp));
+  assert(!lan::lets({{every, true}, {home, false, tcp}}, home, tcp));
+  assert(lan::lets({{every, true}, {home, false, tcp}}, home));
   assert(lan::lets({{home, true}}, home));
   assert(!lan::lets({{home, true}}, cafe)); // allowed at home, now in a café
   assert(!lan::lets({{home, true}}, home | cafe));

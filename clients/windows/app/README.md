@@ -5,7 +5,7 @@ options, pairing and settings. The viewer exe keeps the pairing secrets
 (`computers.dpapi`, DPAPI) and draws each stream in its own window:
 
 - `laminar-viewer.exe --bridge` answers JSON lines on stdin and stdout: list,
-  probe, find, forget, and the choices for each computer (see `../src/bridge.rs`).
+  probe, find, forget, invite, invite-stop, and the choices for each computer (see `../src/bridge.rs`).
 - `laminar-viewer.exe --session=ADDRESS` runs one stream and reports events
   such as `connecting`, `connected` and `ended` as JSON lines. To pair, the app
   adds `--code=new`. The viewer sends a `code` event with four digits that the
@@ -27,10 +27,19 @@ dotnet publish -c Release -p:IncludeSourceRevisionInInformationalVersion=false "
 The app lands in `bin\Release\net10.0-windows10.0.26100.0\win-x64\publish`, self-contained (.NET and the Windows App SDK ship beside it; users install nothing). Publishing leaves out what the app doesn't use of both and compiles the rest ahead, so a class that is only found by its name at run time can be missing there: try a change with the published app. `dotnet build` is quicker and leaves nothing out. Then copy `laminar-viewer.exe` (from `clients/windows/windows.sh`) into the
 same folder. Both must sit together in a private, writable folder.
 
-To share this PC from the app (the This PC page), also copy the host from
-`hosts/windows/build.sh`: `laminar.exe` renamed to `laminar-host.exe`, and
-`laminar-guard.exe`, and beside them `laminar-allow.exe`, which has the service for
-locked screens inside (`hosts/windows/locked`), and `Laminar Setup.exe`, which asks for an administrator. Share-on registers a per-user logon task "Laminar Share"
+For **Pair with your phone**, also put `laminar-host.exe` (the renamed
+`laminar.exe` from `hosts/windows/build.sh`) and its matching `Laminar Setup.exe`
+beside the viewer. The bridge runs the host with `--invite NAME` while the
+dialog is open. It saves the pairings and gives the app the results without
+the secrets. If Windows Firewall blocks the phone, Allow… runs Setup with
+`--firewall`. This neither enables sharing nor installs drivers. Before first share,
+`Share\firewall` tells the uninstaller to remove the rule.
+`--screen=invite|invite-phone|invite-over|invite-blocked|invited` shows made-up
+examples without starting a listener.
+
+To share this PC from the app (the This PC page), copy the same host and Setup
+plus `laminar-guard.exe` and `laminar-allow.exe`, which has the service for
+locked screens inside (`hosts/windows/locked`). Share-on registers a per-user logon task "Laminar Share"
 that runs the host with `--share`; the page talks to it over the named pipe
 `laminar-share-<your SID>`, which only your own account can open.
 `LAMINAR_SHARE_HOME=<folder>` makes a test profile that never registers the

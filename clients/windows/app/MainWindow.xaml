@@ -30,15 +30,20 @@
         PaneDisplayMode="Left" OpenPaneLength="272"
         IsBackButtonVisible="Collapsed" IsPaneToggleButtonVisible="False"
         IsSettingsVisible="True" IsTitleBarAutoPaddingEnabled="False"
-        SelectionChanged="OnSelectionChanged">
+        SelectionChanged="OnSelectionChanged" ItemInvoked="OnItemInvoked">
       <!-- Add computer goes right under the last computer; This PC sits at the
            bottom with Settings. Rebuild() places both. -->
       <NavigationView.MenuItems>
-        <NavigationViewItem x:Name="AddItem" Content="{local:Tr Text='Add computer'}" SelectsOnInvoked="False"
-                            Tapped="OnAddTapped">
+        <NavigationViewItem x:Name="AddItem" Content="{local:Tr Text='Add computer'}" SelectsOnInvoked="False">
           <NavigationViewItem.Icon>
             <SymbolIcon Symbol="Add" />
           </NavigationViewItem.Icon>
+          <FlyoutBase.AttachedFlyout>
+            <MenuFlyout x:Name="AddMenu">
+              <MenuFlyoutItem Text="{local:Tr Text='By address…'}" Click="OnAddClick" />
+              <MenuFlyoutItem Text="{local:Tr Text='With your phone…'}" Click="OnInviteClick" />
+            </MenuFlyout>
+          </FlyoutBase.AttachedFlyout>
         </NavigationViewItem>
       </NavigationView.MenuItems>
 
@@ -337,8 +342,11 @@
           <TextBlock x:Name="EmptyNote" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="360"
                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                      Text="{local:Tr Text='Open Laminar on a computer, then add it here by its address.'}" />
-          <Button x:Name="EmptyAdd" Content="{local:Tr Text='Add computer'}" Style="{StaticResource AccentButtonStyle}"
-                  HorizontalAlignment="Center" Margin="0,12,0,0" Click="OnAddClick" />
+          <StackPanel x:Name="EmptyAdd" HorizontalAlignment="Center" Margin="0,12,0,0" Spacing="8">
+            <Button Content="{local:Tr Text='Add computer…'}" Style="{StaticResource AccentButtonStyle}"
+                    HorizontalAlignment="Stretch" Click="OnAddClick" />
+            <Button Content="{local:Tr Text='Pair with your phone…'}" HorizontalAlignment="Stretch" Click="OnInviteClick" />
+          </StackPanel>
           <Grid x:Name="EmptyChoices" ColumnSpacing="12" Margin="0,12,0,0">
             <Grid.ColumnDefinitions>
               <ColumnDefinition />
@@ -365,6 +373,8 @@
               </StackPanel>
             </Button>
           </Grid>
+          <HyperlinkButton x:Name="EmptyPhone" Content="{local:Tr Text='Pair with your phone…'}"
+                           HorizontalAlignment="Center" Click="OnInviteClick" />
         </StackPanel>
 
         <!-- Settings -->

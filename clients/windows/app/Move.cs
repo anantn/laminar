@@ -35,7 +35,7 @@ public sealed class ShareSettings
     public static ShareSettings First => new() { Lan = true };
     /// Also on networks Windows marks Public (a café, a hotel). Off unless chosen.
     public bool PublicNetworks { get; set; }
-    /// The app added its firewall rule (laminar-host.exe --drivers does it all).
+    /// The app added its firewall rule, for sharing or pairing.
     public bool Firewall { get; set; }
     /// Windows was asked for the display and controller drivers once. Never again by itself.
     public bool Drivers { get; set; }
@@ -88,6 +88,25 @@ public interface IHostTask
 
 public sealed class Move(string old, string home, IHostTask task)
 {
+    public enum Permission { Yes, No, Failed }
+
+    // The uninstaller needs to know even if the app exits while Setup runs.
+    // Creating share.json would skip the old host's settings on first share.
+    public async Task<Permission> PhoneFirewall(ShareSettings settings, Func<Task<int>> run)
+    {
+        var marker = Path.Combine(home, "firewall");
+        try
+        {
+            var first = !File.Exists(SettingsPath) && !File.Exists(marker);
+            if (first) { Directory.CreateDirectory(home); File.WriteAllText(marker, ""); }
+            var result = await run();
+            if (result == 0) { settings.Firewall = true; return Permission.Yes; }
+            if (first) File.Delete(marker);
+            return result == -1 ? Permission.No : Permission.Failed;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return Permission.Failed; }
+    }
+
     public List<string> Log { get; } = [];
     public string Vault => Path.Combine(home, "phone.dpapi");
     public string SettingsPath => Path.Combine(home, "share.json");

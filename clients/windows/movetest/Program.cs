@@ -81,6 +81,24 @@ if (args is ["--task"]) return RealTask();
 try
 {
     {
+        var home = Path.Combine(root, "phone");
+        var task = new FakeTask();
+        var m = new Move(Old("phone"), home, task);
+        var marker = Path.Combine(home, "firewall");
+        var settings = ShareSettings.First;
+        Task<Move.Permission> Ask(int code) => m.PhoneFirewall(settings, () =>
+        {
+            Check(File.Exists(marker), "uninstall knows before Setup runs");
+            return Task.FromResult(code);
+        });
+        Check(await Ask(-1) == Move.Permission.No && !File.Exists(marker), "declined, nothing added");
+        Check(await Ask(1) == Move.Permission.Failed && !File.Exists(marker), "failed, nothing added");
+        Check(await Ask(0) == Move.Permission.Yes && File.Exists(marker), "uninstall removes the rule before first share");
+        Check(settings.Firewall && !settings.Drivers && !File.Exists(m.SettingsPath) && !task.Calls.Any(),
+            "no drivers, sharing settings or task");
+        Check(m.Existing() is { Lan: false }, "first share can still take the old settings");
+    }
+    {
         Console.WriteLine("A. First move while the old host runs");
         var old = Old("a"); var home = Path.Combine(root, "a", "home");
         var shell = RunOld(old); var before = Hash(old);

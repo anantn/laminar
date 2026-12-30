@@ -29,7 +29,8 @@ const wchar_t *program(const std::vector<std::wstring> &w) {
       if (w[i++] != x) return false;
     return true;
   };
-  if (is({L"--drivers"}) || is({L"--lan", L"--drivers"}) || is({L"--install-mic"}) || is({L"--remove-setup"}))
+  if (is({L"--firewall"}) || is({L"--drivers"}) || is({L"--lan", L"--drivers"}) ||
+      is({L"--install-mic"}) || is({L"--remove-setup"}))
     return L"laminar-host.exe";
   bool one = w.size() == 3 && w[0] == L"prompts" && w[2].size() == 44 && w[2].back() == L'=' &&
              w[2].find_first_not_of(L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") == 43;

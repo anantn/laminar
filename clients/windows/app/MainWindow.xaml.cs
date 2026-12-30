@@ -88,6 +88,7 @@ public sealed partial class MainWindow : Window
         // Keep passing focus between open streams after the list closes.
         AppWindow.Closing += (_, e) =>
         {
+            closeInvite?.Invoke();
             if (sessions.Count == 0 || Argument("shot") is not null) return;
             e.Cancel = closed = true;
             probeTimer.Stop();
@@ -189,6 +190,10 @@ public sealed partial class MainWindow : Window
         {
             case "settings": Nav.SelectedItem = Nav.SettingsItem; break;
             case "add": _ = AddAsync(); break;
+            case "add-menu": AddMenu.ShowAt(AddItem); break;
+            case "invite" or "invite-phone" or "invite-over" or "invite-blocked" or "invited":
+                _ = InviteAsync(screen);
+                break;
             case "pair": _ = PairAsync("workshop.local:49761"); break;
             case "code": _ = ShowCodeAsync(Argument("at") ?? "127.0.0.1:1"); break; // the code stays up while something at --at listens and says nothing
             case "connect" when selected is not null: Connect(selected); break;
@@ -226,7 +231,7 @@ public sealed partial class MainWindow : Window
             case "list":
                 computers = [.. m.GetProperty("computers").EnumerateArray()
                     .Select(c => new Computer(c.GetProperty("address").GetString()!, c.GetProperty("name").GetString()!))];
-                if (Environment.GetCommandLineArgs().Contains("--screen=empty")) computers = [];
+                if (Argument("screen") is "empty" or "empty-shared") computers = [];
                 foreach (var c in computers)
                     if (store.For(c.Address).Old() is { } old)
                     {
@@ -395,7 +400,7 @@ public sealed partial class MainWindow : Window
     {
         EmptyTitle.Text = share.On ? T("No computers yet") : T("What would you like to do?");
         EmptyNote.Visibility = EmptyAdd.Visibility = Shown(share.On);
-        EmptyChoices.Visibility = Shown(!share.On);
+        EmptyChoices.Visibility = EmptyPhone.Visibility = Shown(!share.On);
     }
 
     void OnShareThisClick(object sender, RoutedEventArgs e) => Nav.SelectedItem = thisPc;
@@ -777,7 +782,11 @@ public sealed partial class MainWindow : Window
 
     // ---- Adding, pairing, renaming and forgetting
 
-    void OnAddTapped(object sender, TappedRoutedEventArgs e) => _ = AddAsync();
+    void OnItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (args.InvokedItemContainer == AddItem) AddMenu.ShowAt(AddItem);
+    }
+    void OnInviteClick(object sender, RoutedEventArgs e) => _ = InviteAsync();
     void OnAddClick(object sender, RoutedEventArgs e) => _ = AddAsync();
 
     async Task AddAsync()
@@ -830,6 +839,203 @@ public sealed partial class MainWindow : Window
         await ShowCodeAsync(address);
         selected = address;
         if (items.TryGetValue(address, out var row)) Nav.SelectedItem = row;
+    }
+
+    int inviteNumber;
+    Action? closeInvite;
+
+    // One bitmap pixel per screen pixel, including a white border of four squares.
+    static void DrawCode(Image image, int side, string squares, double scale)
+    {
+        int step = Math.Max(1, (int)Math.Round(260 * scale / (side + 8)));
+        int size = (side + 8) * step;
+        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap(size, size);
+        var pixels = new byte[size * size * 4];
+        Array.Fill(pixels, (byte)255);
+        for (int y = 0; y < side * step; y++)
+            for (int x = 0; x < side * step; x++)
+                if (squares[y / step * side + x / step] == '1')
+                {
+                    int i = ((y + step * 4) * size + x + step * 4) * 4;
+                    pixels[i] = pixels[i + 1] = pixels[i + 2] = 0;
+                }
+        using (var stream = bitmap.PixelBuffer.AsStream()) stream.Write(pixels);
+        bitmap.Invalidate();
+        image.Width = image.Height = size / scale;
+        image.Source = bitmap;
+    }
+
+    // A pattern for pictures only. It carries no pairing information.
+    static string ExampleCode(int side)
+    {
+        var random = new Random(7);
+        var squares = new char[side * side];
+        for (int i = 0; i < squares.Length; i++)
+        {
+            int x = i % side, y = i / side;
+            int dx = Math.Min(x, side - x - 1), dy = Math.Min(y, side - y - 1);
+            bool dark = dx < 8 && dy < 8 && (x < 8 || y < 8)
+                ? Math.Max(Math.Abs(dx - 3), Math.Abs(dy - 3)) is 0 or 1 or 3
+                : random.Next(2) == 1;
+            squares[i] = dark ? '1' : '0';
+        }
+        return new string(squares);
+    }
+
+    async Task InviteAsync(string? preview = null)
+    {
+        var panel = new StackPanel { Spacing = 12, MinWidth = 360 };
+        var note = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var code = new Image { HorizontalAlignment = HorizontalAlignment.Center };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(code, T("QR code for a paired phone"));
+        var left = new TextBlock { HorizontalAlignment = HorizontalAlignment.Center, Style = (Style)Application.Current.Resources["CardNote"] };
+        var ring = new ProgressRing { Width = 24, Height = 24 };
+        foreach (var part in new UIElement[] { note, ring, code, left }) panel.Children.Add(part);
+        var dialog = Dialog(T("Pair with your phone"), panel, "");
+        var root = dialog.XamlRoot;
+        var clock = DispatcherQueue.CreateTimer();
+        clock.Interval = TimeSpan.FromSeconds(1);
+        var scan = T("In Laminar on a paired phone, choose Scan a new device’s code.");
+        bool stopped = false, blocked = false;
+        int ask = 0, side = 0;
+        long until = 0;
+        string squares = "";
+        double scale = 0;
+        void draw()
+        {
+            if (side > 0 && scale != root.RasterizationScale)
+                DrawCode(code, side, squares, scale = root.RasterizationScale);
+        }
+        void changed(XamlRoot sender, XamlRootChangedEventArgs args) => draw();
+        void tick()
+        {
+            var s = Math.Max(0, (until - Environment.TickCount64 + 999) / 1000);
+            var time = $"{s / 60}:{s % 60:00}";
+            left.Text = F($"Code expires in {time}");
+        }
+        clock.Tick += (_, _) => tick();
+        void page(string text, string action = "", bool busy = false)
+        {
+            clock.Stop();
+            code.Source = null;
+            side = 0;
+            squares = "";
+            scale = 0;
+            code.Visibility = left.Visibility = Visibility.Collapsed;
+            ring.IsActive = busy;
+            ring.Visibility = Shown(busy);
+            note.Text = text;
+            dialog.PrimaryButtonText = action;
+            dialog.DefaultButton = action.Length > 0 ? ContentDialogButton.Primary : ContentDialogButton.None;
+        }
+        void show(string state, JsonElement m = default)
+        {
+            if (stopped) return;
+            blocked = state == "blocked";
+            switch (state)
+            {
+                case "code":
+                    page(scan);
+                    side = preview is null ? m.GetProperty("side").GetInt32() : 41;
+                    squares = preview is null ? m.GetProperty("squares").GetString()! : ExampleCode(side);
+                    draw();
+                    code.Visibility = left.Visibility = Visibility.Visible;
+                    until = Environment.TickCount64 + (preview is null ? 300000 : 284000);
+                    tick();
+                    if (preview is null) clock.Start();
+                    break;
+                case "waiting": note.Text = scan; break;
+                case "phone":
+                    var phone = preview is null ? m.GetProperty("phone").GetString() : "Sam’s iPhone"; // English
+                    note.Text = F($"Now tap Allow on {phone}.");
+                    break;
+                case "blocked": page(T("Allow Laminar through Windows Firewall."), T("Allow…")); break;
+                case "over": page(T("Code expired"), T("Try again")); break;
+                case "done":
+                    var added = m.GetProperty("names").EnumerateArray().Select(item => item.GetString()!).ToArray();
+                    var n = added.Length;
+                    dialog.Title = n == 0 ? T("No computers were added") : n == 1 ? F($"{added[0]} is ready")
+                        : N(n, $"1 computer is ready", $"{n} computers are ready");
+                    var lines = new List<string>();
+                    if (n > 0)
+                    {
+                        var device = m.GetProperty("by").GetString();
+                        var names = n == 1 ? added[0] : string.Join(", ", added[..^1]) + (n > 2 ? ", and " : " and ") + added[^1];
+                        lines.Add(F($"{device} added {names}."));
+                    }
+                    foreach (var f in m.GetProperty("failed").EnumerateArray())
+                        lines.Add($"{f[0].GetString()}: {T(f[1].GetString()!)}");
+                    page(string.Join("\n", lines));
+                    dialog.CloseButtonText = T("Done");
+                    dialog.DefaultButton = ContentDialogButton.Close;
+                    break;
+                default: page(T("Couldn’t start pairing. Check this device’s network and try again."), T("Try again")); break;
+            }
+        }
+        void start()
+        {
+            blocked = false;
+            page(scan, busy: true);
+            if (!bridge.Running) { show("failed"); return; }
+            ask = ++inviteNumber;
+            bridge.Send(new { op = "invite", ask });
+        }
+        void line(JsonElement m)
+        {
+            if (m.GetProperty("op").GetString() == "invite" && m.GetProperty("ask").GetInt32() == ask)
+                show(m.GetProperty("state").GetString()!, m);
+        }
+        void exited() => show("failed");
+        void stop()
+        {
+            if (stopped) return;
+            stopped = true;
+            clock.Stop();
+            root.Changed -= changed;
+            bridge.Line -= line;
+            bridge.Exited -= exited;
+            if (ask != 0) bridge.Send(new { op = "invite-stop" });
+            closeInvite = null;
+        }
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            args.Cancel = true;
+            if (preview is not null || stopped) return;
+            if (!blocked) { start(); return; }
+            dialog.IsPrimaryButtonEnabled = false;
+            var answer = await share.OpenPhoneFirewall();
+            if (stopped) return;
+            dialog.IsPrimaryButtonEnabled = true;
+            if (answer == Move.Permission.Yes) start();
+            else if (answer == Move.Permission.Failed) note.Text = T("Windows Firewall is blocking Laminar.");
+        };
+        dialog.Opened += (_, _) =>
+        {
+            if (stopped) return;
+            root.Changed += changed;
+            switch (preview)
+            {
+                case "invite": show("code"); break;
+                case "invite-phone": show("code"); show("phone"); break;
+                case "invite-blocked": show("blocked"); break;
+                case "invite-over": show("over"); break;
+                case "invited":
+                    show("done", JsonSerializer.SerializeToElement(new {
+                        by = "Sam’s iPhone", names = new[] { "Workshop", "Office PC" }, // English
+                        failed = new[] { new[] { "Living room", "Can’t reach this computer." } }, // English
+                    }));
+                    break;
+                default:
+                    bridge.Line += line;
+                    bridge.Exited += exited;
+                    start();
+                    break;
+            }
+        };
+        dialog.Closing += (_, _) => stop();
+        closeInvite = () => { stop(); dialog.Hide(); };
+        try { await dialog.ShowAsync(); }
+        finally { stop(); }
     }
 
     /// This PC shows four digits, and someone types them on the computer.

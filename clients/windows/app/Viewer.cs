@@ -10,6 +10,7 @@ namespace Laminar;
 public sealed class Viewer : IDisposable
 {
     readonly Process process;
+    readonly bool session;
     readonly DispatcherQueue ui = DispatcherQueue.GetForCurrentThread();
 
     public event Action<JsonElement>? Line;
@@ -19,6 +20,7 @@ public sealed class Viewer : IDisposable
 
     Viewer(IEnumerable<string> args, bool session = false)
     {
+        this.session = session;
         var start = new ProcessStartInfo(ExePath)
         {
             UseShellExecute = false,
@@ -52,7 +54,7 @@ public sealed class Viewer : IDisposable
                 ui.TryEnqueue(() => Line?.Invoke(message));
             }
         }
-        catch (IOException) { }
+        catch (Exception e) when (e is IOException or InvalidOperationException) { }
         ui.TryEnqueue(() => Exited?.Invoke());
     }
 
@@ -88,7 +90,13 @@ public sealed class Viewer : IDisposable
 
     public void Dispose()
     {
-        try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { }
+        if (session) Stop();
+        else
+        {
+            // On EOF the bridge finishes saving any answer from the phone.
+            try { process.StandardInput.Close(); }
+            catch (Exception e) when (e is IOException or InvalidOperationException) { }
+        }
         process.Dispose();
     }
 }

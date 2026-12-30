@@ -336,7 +336,50 @@ static bool displayOpens() try { return bool(openVirtualDisplay()); } catch (con
 static bool forApp = false;
 constexpr const char *whyNot = "why-not.txt";
 
+// The bridge holds stdin open for the life of the dialog. Only its pipe may
+// receive the answer, which includes the new pairings.
+static int invite() {
+  auto say = [](const std::string &line) { return puts(line.c_str()) >= 0 && fflush(stdout) == 0; };
+  auto failed = [&] { say(R"({"state":"failed"})"); return 1; };
+  int open = lan::open(nullptr, NET_FW_IP_PROTOCOL_TCP);
+  if (!open) { say(R"({"state":"blocked"})"); return 0; }
+  if (GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE) return failed();
+  HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+  auto here = [&] { return PeekNamedPipe(in, nullptr, 0, nullptr, nullptr, nullptr); };
+  if (!here()) return 0;
+  int count;
+  auto words = CommandLineToArgvW(GetCommandLineW(), &count);
+  if (!words) return failed();
+  auto name = count == 3 ? apps::utf8(words[2]) : std::string();
+  LocalFree(words);
+  std::unique_ptr<Invite, decltype(&live_invite_close)> code(live_invite(name.c_str()), live_invite_close);
+  if (!code) return failed();
+  uint8_t dark[128 * 128];
+  int side = live_invite_squares(code.get(), dark, sizeof dark);
+  if (side <= 0) return failed();
+  std::string squares;
+  for (int n = 0; n < side * side; ++n) squares += dark[n] ? '1' : '0';
+  if (!say(R"({"state":"code","side":)" + std::to_string(side) + R"(,"squares":")" + squares + "\"}")) return 1;
+  std::vector<char> text(1 << 16);
+  std::string last;
+  for (bool on = true; on;) {
+    on = here(); // Once more after it closes: an answer may have come since the last look.
+    int state;
+    while ((state = live_invite_poll(code.get(), text.data(), text.size())) < 0) text.resize(-state);
+    if (state == 2) { say(std::string(R"({"state":"done","answer":)") + text.data() + "}"); break; }
+    if (!on) break;
+    if (state == 3) { say(R"({"state":"over"})"); break; }
+    auto line = state == 0 ? R"({"state":"waiting"})"
+                           : R"({"state":"phone","phone":)" + share::quote(text.data()) + "}";
+    if (line != last && !say(line)) break;
+    last = line;
+    Sleep(200);
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) try {
+  if (argc == 3 && !strcmp(argv[1], "--invite")) return invite();
   if (int done = live_recognize(); done >= 0)
     return done;
   setvbuf(stderr, nullptr, _IONBF, 0);

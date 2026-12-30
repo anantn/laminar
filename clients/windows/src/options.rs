@@ -65,7 +65,8 @@ mod tests {
                 let rest = &text[i + 3..];
                 let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(rest.len());
                 let name = &rest[..end];
-                if name.is_empty() || name == "{name" {
+                // The bridge gives the host an option of its own.
+                if name.is_empty() || name == "{name" || text[..i].ends_with("host.arg(") {
                     continue;
                 }
                 if rest[end..].starts_with('=') { valued.insert(name.to_owned()) } else { plain.insert(name.to_owned()) };

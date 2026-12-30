@@ -380,9 +380,10 @@ Section "Uninstall"
   MessageBox MB_YESNO|MB_DEFBUTTON2 "Also delete Laminar’s settings, session history, and paired devices?" /SD IDNO IDNO keep
     StrCpy $R2 "delete"
   keep:
-  ; What sharing set up needs the administrator again. Without sharing nothing is asked.
+  ; Pairing with a phone can add the firewall rule before this PC ever shares.
   StrCpy $R3 ""
   ${If} ${FileExists} "$LOCALAPPDATA\Laminar\Share\share.json"
+  ${OrIf} ${FileExists} "$LOCALAPPDATA\Laminar\Share\firewall"
   ${OrIf} ${FileExists} "$PROGRAMFILES64\Laminar\laminar-keeper.exe"
     StrCpy $R3 "set up"
   ${EndIf}

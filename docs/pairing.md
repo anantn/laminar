@@ -48,6 +48,7 @@ A paired phone gains nothing it couldn't do by opening the computer and typing t
 - **Limits at the host:** four requests at once, three of them from the local network; two checks at once from one address, and a crowded host says so (33 `~` bytes) instead of closing.
 - **C interface:** `live_desk_*` for the card, `live_invite_*` for the QR code, `live_vouch_*` for the phone, prompt event 5 for the list of requests (on a host) or the code to show (on a new device).
 - **QR text:** `LAMINAR:` and base32, so it fits the QR code's compact letters. The camera app does nothing with it.
+- **Windows Firewall.** The bridge starts the copy of `laminar-host.exe` beside it with `--invite NAME`. That program checks for inbound TCP access before listening on a random port. If it can’t read the firewall rules, it listens anyway. If blocked, the app offers Allow… to run `Laminar Setup.exe --firewall` as administrator. This adds sharing’s rule for that program on the local subnet and Tailscale (`100.64.0.0/10`), without installing drivers or turning on sharing. Declining leaves the listener closed. Closing the dialog closes the host’s stdin. The bridge saves any valid answer it reads through the private pipe, even if the dialog has closed or the app quits during the address checks.
 - **Tests:** `cargo test -p laminar-live --lib` (`ask`, `vouch`, `gate`, `pair`), `tests/conform/letting-in.sh` (a whole Linux host: wrong code, right code, a phone that lets a device in, removing the phone), `clients/web/pairing.mjs` (the page in Chrome).
 
 | | Shows a code | Shows a QR code | Scans and allows | Takes the code as a host |
@@ -56,7 +57,7 @@ A paired phone gains nothing it couldn't do by opening the computer and typing t
 | Apple TV | yes | yes, on its home page | - | - |
 | Mac | yes | yes | - | card, menu bar, `--pair` |
 | Steam Deck, Linux | yes | yes | - | `--pair` |
-| Windows | yes | not yet | - | card, `--pair` |
+| Windows | yes | yes | - | card, `--pair` |
 | Android | yes | - | yes | - |
 | Web page | yes | no, a page can't listen | no, it can't sign | - |
 

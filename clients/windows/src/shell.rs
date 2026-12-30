@@ -394,17 +394,29 @@ impl Invited {
         None
     }
 }
+/// Pick an address before locking the file. Replace any of this computer's addresses.
+pub struct Pairing {
+    addresses: Vec<String>,
+    computer: Computer,
+}
+impl Pairing {
+    pub fn new(c: laminar_live::viewer::GrantedHost) -> Option<Self> {
+        let up = |a: &&String| Viewer::reachable(a) == 1;
+        let address = c.addresses.iter().find(up).or(c.addresses.first())?.clone();
+        Some(Self { addresses: c.addresses, computer: Computer { address, name: c.name, saved: c.saved } })
+    }
+    pub fn insert(self, hosts: &mut Vec<Computer>) -> String {
+        hosts.retain(|h| !self.addresses.contains(&h.address));
+        let name = self.computer.name.clone();
+        hosts.insert(0, self.computer);
+        name
+    }
+}
 /// Saves what a phone added, and says so.
 fn admit(all: laminar_live::viewer::Granted, hosts: &mut Vec<Computer>, path: &Path) -> Result<(String, Vec<String>)> {
     let mut names = vec![];
-    for c in all.added {
-        let up = |a: &&String| Viewer::reachable(a) == 1;
-        let Some(address) = c.addresses.iter().find(up).or(c.addresses.first()) else { continue };
-        *hosts = storage::computers(path, |hosts| {
-            hosts.retain(|h| !c.addresses.contains(&h.address));
-            hosts.insert(0, Computer { address: address.clone(), name: c.name.clone(), saved: c.saved });
-        })?;
-        names.push(c.name);
+    for pairing in all.added.into_iter().filter_map(Pairing::new) {
+        *hosts = storage::computers(path, |hosts| names.push(pairing.insert(hosts)))?;
     }
     let head = match &names[..] {
         [] => tr!("No computers were added").into(),

@@ -6,6 +6,12 @@
 //!
 //! Requests and replies:
 //! - `{"op":"list"}` → `{"op":"list","computers":[{"address","name"}]}`
+//! - `{"op":"invite"}` → `invite` replies with state `blocked`, `code` (side and
+//!   squares, row-major 1 for dark), `waiting`, `phone` (phone), `over`, `failed`
+//!   or `done` (by, names, failed as [name, reason] pairs), then `list` on success.
+//!   Echoes an optional request number `ask`. Replaces the previous invite.
+//! - `{"op":"invite-stop"}` → closes the listener. An answer in flight still
+//!   updates `list` without an `invite` reply.
 //! - `{"op":"probe","address"}` → `{"op":"probe","address","up":0|1,"ms"}`
 //!   (answers arrive in any order; probes run in parallel)
 //! - `{"op":"find","address"}` → `{"op":"find","address","found"}`: the address
@@ -33,6 +39,9 @@ use laminar_live::viewer::Viewer;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::path::Path;
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 fn send(reply: Value) {
@@ -42,11 +51,133 @@ fn send(reply: Value) {
 }
 
 fn list() -> Result<Value> {
-    let computers: Vec<Value> = load(&computers_path()?)?
+    Ok(listed(&load(&computers_path()?)?))
+}
+
+fn listed(hosts: &[super::Computer]) -> Value {
+    let computers: Vec<Value> = hosts
         .iter()
         .map(|c| json!({"address": c.address, "name": c.name}))
         .collect();
-    Ok(json!({"op": "list", "computers": computers}))
+    json!({"op": "list", "computers": computers})
+}
+
+#[derive(Default)]
+struct Invite {
+    number: u64,
+    pipe: Option<ChildStdin>,
+    saving: usize,
+}
+
+impl Invite {
+    fn stop(&mut self) {
+        self.number += 1;
+        self.pipe = None;
+    }
+}
+
+#[derive(Default)]
+struct Invites {
+    current: Mutex<Invite>,
+    saved: Condvar,
+}
+
+impl Invites {
+    fn shutdown(&self) {
+        let mut active = self.current.lock().unwrap();
+        active.stop();
+        while active.saving != 0 {
+            active = self.saved.wait(active).unwrap();
+        }
+    }
+}
+
+fn invite(invites: Arc<Invites>, ask: Option<u64>) -> Result<()> {
+    let path = computers_path()?;
+    let mut host = Command::new(std::env::current_exe()?.with_file_name("laminar-host.exe"));
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut host, 0x08000000); // CREATE_NO_WINDOW
+    let mut child = host.arg("--invite").arg(laminar_live::viewer::device_name())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let lines = std::io::BufReader::new(child.stdout.take().unwrap());
+    let number = {
+        let mut active = invites.current.lock().unwrap();
+        active.pipe = child.stdin.take();
+        active.number
+    };
+    std::thread::spawn(move || {
+        invited(lines, &invites, number, ask, &path, shell::Pairing::new, send);
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+// Never forward a host line. In particular, answer contains private keys.
+#[derive(serde::Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+enum HostLine {
+    Code { side: usize, squares: String },
+    Waiting,
+    Phone { phone: String },
+    Done { answer: Value },
+    Blocked,
+    Over,
+    Failed,
+}
+
+fn invited(
+    lines: impl BufRead, invites: &Invites, number: u64, ask: Option<u64>, path: &Path,
+    mut probe: impl FnMut(laminar_live::viewer::GrantedHost) -> Option<shell::Pairing>,
+    mut reply: impl FnMut(Value),
+) {
+    use HostLine::*;
+    let mut lines = lines.lines();
+    loop {
+        let raw = lines.next().and_then(Result::ok);
+        // Register a valid answer under the same lock that shutdown checks.
+        let mut active = invites.current.lock().unwrap();
+        let line = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Failed);
+        let mut list = None;
+        let mut message = match line {
+            Code { side, squares } if (1..=128).contains(&side) && squares.len() == side * side
+                && squares.bytes().all(|b| matches!(b, b'0' | b'1')) =>
+                json!({"state":"code", "side":side, "squares":squares}),
+            Waiting => json!({"state":"waiting"}),
+            Phone { phone } => json!({"state":"phone", "phone":phone}),
+            Blocked => json!({"state":"blocked"}),
+            Over => json!({"state":"over"}),
+            Done { answer } if let Some(all) = laminar_live::viewer::granted(&answer.to_string()) => {
+                // The computers already let us in. Stop can close the pipe while we probe.
+                active.saving += 1;
+                drop(active);
+                let pairings: Vec<_> = all.added.into_iter().filter_map(&mut probe).collect();
+                active = invites.current.lock().unwrap();
+                let mut names = vec![];
+                let saved = storage::computers(path, |hosts| {
+                    for p in pairings { names.push(p.insert(hosts)); }
+                });
+                active.saving -= 1;
+                invites.saved.notify_one();
+                match saved {
+                    Ok(hosts) => {
+                        list = Some(listed(&hosts));
+                        json!({"state":"done", "by":all.by, "names":names, "failed":all.failed})
+                    }
+                    Err(_) => json!({"state":"failed"}),
+                }
+            }
+            _ => json!({"state":"failed"}),
+        };
+        let more = matches!(message["state"].as_str(), Some("code" | "waiting" | "phone"));
+        if active.number == number {
+            message["op"] = json!("invite");
+            message["ask"] = json!(ask);
+            reply(message);
+            if !more { active.stop(); }
+        }
+        if let Some(list) = list { reply(list); }
+        if !more { return; }
+    }
 }
 
 // Only for the computer's page. The session still checks each key separately.
@@ -139,6 +270,13 @@ fn history(open: &mut HashMap<String, Past>, address: &str, request: &Value) -> 
 }
 
 pub fn run() -> Result<()> {
+    let invites = Arc::new(Invites::default());
+    let result = requests(&invites);
+    invites.shutdown();
+    result
+}
+
+fn requests(invites: &Arc<Invites>) -> Result<()> {
     let mut open = HashMap::new();
     for line in std::io::stdin().lock().lines() {
         let line = line?;
@@ -149,6 +287,13 @@ pub fn run() -> Result<()> {
             shell::called(&address, title);
         }
         match request["op"].as_str() {
+            Some("invite" | "invite-stop") => {
+                invites.current.lock().unwrap().stop();
+                let ask = request["ask"].as_u64();
+                if request["op"] == "invite" && invite(invites.clone(), ask).is_err() {
+                    send(json!({"op":"invite", "ask":ask, "state":"failed"}));
+                }
+            }
             Some("list") => {
                 send(list().unwrap_or_else(|e| json!({"op": "error", "error": format!("{e:#}")})))
             }
@@ -218,6 +363,91 @@ pub fn run() -> Result<()> {
             }
             _ => send(json!({"op": "error", "error": "unknown request"})),
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn invite_saves_late_answers_and_replies_without_secrets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("computers.json");
+    let invites = Invites::default();
+    let lines = br#"{"state":"code","side":2,"squares":"0110","saved":"private"}
+{"state":"waiting"}
+{"state":"phone","phone":"mobile","answer":"private"}
+{"state":"done","answer":{"by":"mobile","added":[{"name":"desk","addresses":["127.0.0.1:0"],"saved":"c2VjcmV0"}],"failed":[{"name":"away","why":"offline","saved":"private"}]}}
+"#;
+    let done = lines.split(|&c| c == b'\n').nth(3).unwrap();
+    invites.current.lock().unwrap().stop();
+    let mut replies = vec![];
+    invited(&lines[..], &invites, 0, Some(7), &path, shell::Pairing::new, |m| replies.push(m));
+    assert_eq!(replies, [json!({"op":"list","computers":[{"address":"127.0.0.1:0","name":"desk"}]})]);
+    assert_eq!(load(&path)?[0].saved, b"secret");
+    replies.clear();
+    invited(&lines[..], &invites, 1, Some(8), &path, shell::Pairing::new, |m| replies.push(m));
+    assert_eq!(replies, [
+        json!({"op":"invite","ask":8,"state":"code","side":2,"squares":"0110"}),
+        json!({"op":"invite","ask":8,"state":"waiting"}),
+        json!({"op":"invite","ask":8,"state":"phone","phone":"mobile"}),
+        json!({"op":"invite","ask":8,"state":"done","by":"mobile","names":["desk"],"failed":[["away","offline"]]}),
+        json!({"op":"list","computers":[{"address":"127.0.0.1:0","name":"desk"}]}),
+    ]);
+    assert_eq!(load(&path)?[0].saved, b"secret");
+    invited(b"broken".as_slice(), &invites, 1, Some(8), &path, shell::Pairing::new, |_| panic!("late reply"));
+    std::fs::write(&path, b"unreadable")?;
+    replies.clear();
+    invited(done, &invites, 2, Some(9), &path, shell::Pairing::new, |m| replies.push(m));
+    assert_eq!(replies, [json!({"op":"invite","ask":9,"state":"failed"})]);
+    assert_eq!(std::fs::read(&path)?, b"unreadable");
+    Ok(())
+}
+
+#[test]
+fn invite_stopped_during_probing_saves_and_only_sends_the_list() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("computers.json");
+    let invites = Invites::default();
+    let done = json!({"state":"done","answer":{"by":"mobile","added":[
+        {"name":"desk","addresses":["127.0.0.1:0"],"saved":"c2VjcmV0"},
+        {"name":"away","addresses":["127.0.0.2:0"],"saved":"YWxzbw=="}
+    ],"failed":[]}}).to_string();
+    let mut replies = vec![];
+    std::thread::scope(|scope| {
+        invited(done.as_bytes(), &invites, 0, Some(7), &path, |c| {
+            if c.name == "desk" {
+                invites.current.try_lock().unwrap().stop();
+                scope.spawn(|| {
+                    invites.shutdown();
+                    assert!(path.exists());
+                });
+                // Let EOF stop the listener too before the first probe returns.
+                while invites.current.lock().unwrap().number == 1 { std::thread::yield_now(); }
+            }
+            shell::Pairing::new(c)
+        }, |m| replies.push(m));
+    });
+    assert_eq!(replies, [json!({"op":"list","computers":[
+        {"address":"127.0.0.2:0","name":"away"}, {"address":"127.0.0.1:0","name":"desk"}
+    ]})]);
+    let hosts = load(&path)?;
+    assert_eq!(hosts[0].saved, b"also");
+    assert_eq!(hosts[1].saved, b"secret");
+    Ok(())
+}
+
+#[test]
+fn invite_stops_on_block_expiry_or_broken_pipe() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("computers.json");
+    for (line, state) in [
+        (r#"{"state":"blocked"}"#, "blocked"), (r#"{"state":"over"}"#, "over"),
+        ("", "failed"), ("broken", "failed"), (r#"{"state":"done","answer":{}}"#, "failed"),
+        (r#"{"state":"code","side":2,"squares":"1"}"#, "failed"),
+    ] {
+        let mut replies = vec![];
+        invited(line.as_bytes(), &Invites::default(), 0, None, &path, shell::Pairing::new, |m| replies.push(m));
+        assert_eq!(replies, [json!({"op":"invite","ask":null,"state":state})]);
+        assert!(!path.exists());
     }
     Ok(())
 }

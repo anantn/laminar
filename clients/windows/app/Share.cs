@@ -9,8 +9,8 @@ using static Laminar.Say;
 
 namespace Laminar;
 
-// This PC: sharing this computer from the app. Viewing never needs any of it;
-// nothing is installed or asked for until Share is first switched on. The
+// This PC: sharing this computer from the app. Pairing with a phone can
+// ask for the firewall rule alone, without switching on sharing. The
 // sharing engine is laminar-host.exe (the host, with laminar-guard.exe) beside the app, run
 // at logon by a per-user scheduled task in the interactive session it
 // captures. The page talks to it over the share pipe (core/live/src/share.rs),
@@ -325,6 +325,10 @@ public sealed class Share : IDisposable
         return !shut || !settings.Lan;
     }
 
+    public Task<Move.Permission> OpenPhoneFirewall() => TestHome is not null
+        ? Task.FromResult(Move.Permission.Failed)
+        : new Move(OldFolder, Home, HostTask).PhoneFirewall(Settings, () => Ran("--firewall", false, true));
+
     /// Runs laminar-host.exe for one answer, as an administrator if asked (Windows asks).
     static async Task<int> Ran(string what, bool lan, bool ask)
     {
@@ -336,7 +340,7 @@ public sealed class Share : IDisposable
             if (ask) start.Verb = "runas";
             return await Finished(start);
         }
-        catch (System.ComponentModel.Win32Exception) { return -1; } // declined at the Windows prompt
+        catch (System.ComponentModel.Win32Exception e) { return e.NativeErrorCode == 1223 ? -1 : -2; }
     }
 
     /// The program's exit code. Starting it can take many seconds, while Windows checks a new
