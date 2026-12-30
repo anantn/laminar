@@ -21,19 +21,33 @@ pub struct Prompt {
     pub answering: bool,
     pub refused: bool,
     desktops: u32,
+    desk_refused: bool,
+    // A session or its control can come and go between two UI polls.
+    desk_turn: u32,
 }
 impl Prompt {
     pub fn page(&mut self, value: i32) {
         self.answering = value == 1;
         if value == 2 { self.refused = true; }
     }
-    pub fn report(&mut self, previous: u32, screen: u32) {
+    pub fn denied(&mut self, stream: usize, refused: i32) {
+        if stream != 0 && stream as i32 == refused { self.desk_refused = true; }
+    }
+    pub fn new_session(&mut self) {
+        self.desk_refused = false;
+    }
+    pub fn leave_desk(&mut self) {
+        self.desk_turn = self.desk_turn.wrapping_add(1);
+    }
+    pub fn report(&mut self, previous: u32, screen: u32, lost_control: bool) {
+        if lost_control || screen == 1 { self.leave_desk(); }
         if previous == 2 && screen != 2 {
             self.refused = false;
             if screen == 0 { self.desktops = self.desktops.wrapping_add(1); }
         }
     }
     pub fn pairing_changed(&mut self) {
+        self.desk_refused = false;
         self.refused = false;
     }
 }
@@ -90,24 +104,46 @@ fn the_page_outlasts_a_stream_and_its_retries() {
         assert!(!ready(true, false, asking, prompt.answering));
         let (phase, why) = connected("lost", "asking", false);
         assert_eq!(connected(phase, why, true), ("streaming", ""));
-        prompt.report(0, 0); // A new viewer starts with an empty sample.
-        prompt.report(0, 2);
+        prompt.report(0, 0, false); // A new viewer starts with an empty sample.
+        prompt.report(0, 2, false);
         assert_eq!(prompt.desktops, 0);
         assert!(prompt.answering);
     }
-    prompt.report(2, 0);
+    prompt.report(2, 0, false);
     assert_eq!(prompt.desktops, 1);
     prompt.page(0);
     assert!(ready(true, false, false, prompt.answering));
     prompt.page(1);
     prompt.page(2);
     assert!(ready(true, true, true, prompt.answering));
-    prompt.report(0, 0);
-    prompt.report(0, 2);
+    prompt.report(0, 0, false);
+    prompt.report(0, 2, false);
     assert!(prompt.refused);
-    prompt.report(2, 0);
+    prompt.report(2, 0, false);
     assert!(!prompt.refused);
     prompt.page(2);
     prompt.pairing_changed();
     assert!(!prompt.refused);
+
+    // The desk link waits for Gone even after the ordinary desktop returns.
+    prompt.page(1);
+    prompt.new_session();
+    prompt.report(2, 0, false);
+    assert_eq!(prompt.desk_turn, 0);
+    prompt.report(0, 0, true);
+    prompt.report(0, 1, false);
+    prompt.leave_desk();
+    assert_eq!(prompt.desk_turn, 3);
+    assert!(prompt.answering);
+    prompt.page(0);
+    prompt.denied(1, 1);
+    prompt.report(2, 0, false);
+    assert!(prompt.desk_refused && !prompt.answering && !prompt.refused);
+    prompt.new_session();
+    assert!(!prompt.desk_refused);
+    prompt.denied(2, 1);
+    assert!(!prompt.desk_refused);
+    prompt.denied(2, 2);
+    prompt.pairing_changed();
+    assert!(!prompt.desk_refused);
 }

@@ -8,8 +8,8 @@ use laminar_locked::{
     hand::PERSON,
     line::{Key, MOST, frame, unframe},
     person::SIGNATURE,
-    say::{Text, typable},
-    view::{Act, Show, View},
+    say::{Input, Kind, Text, typable},
+    view::{Act, Control, Show, View},
 };
 use p256::elliptic_curve::zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use std::{
     ffi::{CStr, c_char, c_void},
     io::{ErrorKind, Read, Write},
     net::{Shutdown, TcpStream, ToSocketAddrs},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -25,7 +25,7 @@ use std::{
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum LockedEnd {
-    /// By live_locked_stop.
+    /// By live_locked_stop or the end of the prompt’s wait for a window.
     Stopped = 0,
     /// Nothing answers there: off, another network, or not set up.
     Unreachable,
@@ -148,13 +148,15 @@ pub(crate) struct ViewerLogin {
     off: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prompts: Option<Prompts>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) desk: bool,
 }
 impl Drop for ViewerLogin {
     fn drop(&mut self) { self.mine.zeroize(); }
 }
 impl Default for ViewerLogin {
     fn default() -> Self {
-        Self { mine: Base64::encode_string(&Key::new().save()[..]), pinned: None, changed: false, windows: false, off: false, prompts: None }
+        Self { mine: Base64::encode_string(&Key::new().save()[..]), pinned: None, changed: false, windows: false, off: false, prompts: None, desk: false }
     }
 }
 impl ViewerLogin {
@@ -252,7 +254,11 @@ struct Pc {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Kept {
-    Prompt { prompt_key: String, pc: Pc, sign: bool },
+    Prompt {
+        prompt_key: String, pc: Pc, sign: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        desk: bool,
+    },
     Login { login_key: String, pc: Pc, #[serde(default)] windows: bool },
 }
 
@@ -288,6 +294,12 @@ pub fn mac_login(saved: &[u8]) -> Result<Option<LoginCredential>> {
     credential(vault.current, false)
 }
 
+/// The host advertised service 6 or newer. Access still needs prompts().
+pub fn desk(saved: &[u8]) -> bool {
+    serde_json::from_slice::<crate::pair::Vault>(saved).ok().and_then(|v| v.current.login)
+        .is_some_and(|l| l.windows && l.desk)
+}
+
 /// None for an older PC, Some(None) when the switch gives no prompt access.
 pub fn prompts(saved: &[u8]) -> Result<Option<Option<LoginCredential>>> {
     let Ok(vault) = serde_json::from_slice::<crate::pair::Vault>(saved) else { return Ok(None) };
@@ -312,29 +324,54 @@ fn credential(contact: crate::pair::Contact, prompt: bool) -> Result<Option<Logi
             Some(Prompts::Changed) => bail!("Person key changed"),
             _ => return Ok(None),
         };
-        Kept::Prompt { prompt_key: mine, pc, sign }
+        Kept::Prompt { prompt_key: mine, pc, sign, desk: login.desk }
     } else {
         Kept::Login { login_key: mine, pc, windows: login.windows }
     };
     Ok(Some(Zeroizing::new(serde_json::to_string(&kept)?)))
 }
 
+mod control;
+pub use control::{live_locked_control, live_locked_desk, live_locked_tap, live_locked_window};
+
+#[derive(Clone)]
 pub struct Locked {
     start: Instant,
-    /// Stopped? And what to shut then. Never held for long, so that stop never waits.
-    stop: Mutex<(bool, Option<TcpStream>)>,
-    /// Records leave in the order they were sealed in, so both happen under this lock.
-    talk: Mutex<Option<(View, TcpStream)>>,
+    talk: Arc<Mutex<Talk>>,
+    wake: Arc<Condvar>,
 }
-/// A record of ours is about 530 bytes. If there is no room for one, the PC
-/// has stopped reading, and whoever waits for us may be the thread that draws.
-/// It counts for each write: a PC that takes a few bytes at a time could hold us
-/// for longer, but only the one that let this device in gets that far.
-const WRITE: Duration = Duration::from_millis(500);
+#[derive(Default)]
+struct Talk {
+    stopped: bool,
+    socket: Option<TcpStream>,
+    view: Option<View>,
+    out: std::collections::VecDeque<Vec<u8>>,
+    ordinary: Vec<Input>,
+    desk: control::Desk,
+}
+impl Talk {
+    fn end(&mut self) {
+        if let Some(mut view) = self.view.take() {
+            view.end();
+            self.ordinary.extend(view.ordinary());
+        }
+        self.desk = Default::default();
+        self.out.clear();
+        if let Some(stream) = self.socket.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+    fn queue(&mut self, record: Vec<u8>) -> laminar_locked::Result<()> {
+        if self.out.len() >= 64 { return Err(Bad); }
+        self.out.push_back(record);
+        Ok(())
+    }
+}
+const WRITE: Duration = Duration::from_secs(5);
 type End<T = LockedEnd> = std::result::Result<T, LockedEnd>;
 impl Default for Locked {
     fn default() -> Self {
-        Locked { start: Instant::now(), stop: Mutex::default(), talk: Mutex::default() }
+        Locked { start: Instant::now(), talk: Arc::default(), wake: Arc::default() }
     }
 }
 impl Locked {
@@ -342,16 +379,18 @@ impl Locked {
         self.start.elapsed().as_millis() as u64
     }
     fn stopped(&self) -> bool {
-        self.stop.lock().unwrap().0
+        self.talk().stopped
     }
     fn stop(&self) {
-        let mut stop = self.stop.lock().unwrap();
-        stop.0 = true;
-        if let Some(stream) = stop.1.take() {
-            let _ = stream.shutdown(Shutdown::Both);
-        }
+        let mut talk = self.talk();
+        talk.stopped = true;
+        talk.end();
+        self.wake.notify_one();
     }
-    fn talk(&self) -> MutexGuard<'_, Option<(View, TcpStream)>> {
+    fn leave(&self) {
+        if !self.talk().desk.leave() { self.stop(); }
+    }
+    fn talk(&self) -> MutexGuard<'_, Talk> {
         self.talk.lock().unwrap()
     }
     fn dial(&self, host: &str, port: u16) -> End<Wire> {
@@ -363,37 +402,65 @@ impl Locked {
             let Ok(stream) = TcpStream::connect_timeout(&to, Duration::from_secs(4)) else { continue };
             let set = stream.set_nodelay(true).and(stream.set_write_timeout(Some(WRITE)));
             let (Ok(()), Ok(ours)) = (set, stream.try_clone()) else { continue };
-            let mut stop = self.stop.lock().unwrap();
-            if stop.0 {
+            let mut stop = self.talk();
+            if stop.stopped {
                 return Err(LockedEnd::Stopped);
             }
-            stop.1 = Some(ours);
+            stop.socket = Some(ours);
             return Ok(Wire { stream, got: vec![] });
         }
         Err(LockedEnd::Unreachable)
     }
-    /// After an error it is over: half a record may be on the way.
-    fn say(&self, what: impl FnOnce(&mut View, u64) -> laminar_locked::Result<Option<Vec<u8>>>) -> Result<bool> {
+    // Seal under the same lock as next_input. Only the writer waits for TCP.
+    fn say(&self, what: impl FnOnce(&mut View, &mut control::Desk, u64) -> laminar_locked::Result<Option<Vec<u8>>>) -> Result<bool> {
         let mut talk = self.talk();
-        let Some((view, stream)) = &mut *talk else { bail!("over") };
-        let said = match what(view, self.now()) {
-            Ok(None) => return Ok(false),
-            Ok(Some(record)) => stream.write_all(&frame(&record)).map_err(Into::into),
-            Err(Bad) => Err(anyhow!("over")),
-        };
-        if said.is_err() {
-            view.end();
-            let _ = stream.shutdown(Shutdown::Both);
-            *talk = None;
-        }
-        said.map(|()| true)
+        let Talk { view: Some(view), desk, .. } = &mut *talk else { bail!("over") };
+        let sent = what(view, desk, self.now()).and_then(|record| match record {
+            Some(bytes) => talk.queue(bytes).map(|()| true),
+            None => Ok(false),
+        });
+        if sent.is_err() { talk.end(); }
+        self.wake.notify_one();
+        sent.map_err(|_| anyhow!("over"))
     }
-    /// Gives up the socket.
+    fn write(&self, mut stream: TcpStream) {
+        let mut retry = 0;
+        let mut talk = self.talk();
+        while talk.view.is_some() {
+            let now = self.now();
+            let record = if let Some(record) = talk.out.pop_front() {
+                record
+            } else {
+                match talk.view.as_mut().unwrap().next_input(now) {
+                    Ok(Some(record)) => {
+                        // A neighbouring move may have to wait, even if no
+                        // more input comes to wake us.
+                        retry = now + 8;
+                        record
+                    }
+                    Ok(None) => {
+                        talk = if retry > now {
+                            self.wake.wait_timeout(talk, Duration::from_millis(retry - now)).unwrap().0
+                        } else {
+                            self.wake.wait(talk).unwrap()
+                        };
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            };
+            drop(talk);
+            let sent = stream.write_all(&frame(&record));
+            talk = self.talk();
+            if sent.is_err() { break; }
+        }
+        talk.end();
+    }
     fn close(&self, end: LockedEnd) -> LockedEnd {
-        *self.talk() = None;
-        let mut stop = self.stop.lock().unwrap();
-        stop.1 = None;
-        if stop.0 { LockedEnd::Stopped } else { end }
+        let mut talk = self.talk();
+        talk.end();
+        self.wake.notify_one();
+        if talk.stopped { LockedEnd::Stopped } else { end }
     }
 
     /// Until it is over. The person has agreed to nothing yet.
@@ -405,38 +472,47 @@ impl Locked {
         let kept: Kept = serde_json::from_str(kept).map_err(|_| LockedEnd::Refused)?;
         let (key, pc) = kept.parts();
         let key = load(key).map_err(|_| LockedEnd::Refused)?;
-        let mut wire = self.dial(host, pc.port)?;
+        let wire = self.dial(host, pc.port)?;
         let now = self.now();
         let (view, first) = match &kept {
             Kept::Login { windows: true, .. } => View::paired(&key, &pc.key, now),
             Kept::Login { .. } => View::login(&key, &pc.key, now),
-            Kept::Prompt { sign, .. } => View::prompt(&key, &pc.key, now, *sign),
+            Kept::Prompt { sign, desk, .. } => View::desk(&key, &pc.key, now, *sign, if *desk { 6 } else { 0 }),
         }.map_err(|_| LockedEnd::Refused)?;
-        wire.stream.write_all(&frame(&first)).map_err(|_| LockedEnd::Refused)?;
-        *self.talk() = Some((view, wire.stream.try_clone().map_err(|_| LockedEnd::Lost)?));
+        let stream = wire.stream.try_clone().map_err(|_| LockedEnd::Lost)?;
+        {
+            let mut talk = self.talk();
+            if talk.stopped { return Err(LockedEnd::Stopped); }
+            talk.view = Some(talk.desk.start(matches!(kept, Kept::Prompt { desk: true, .. }), view));
+            talk.out.push_back(first);
+        }
+        std::thread::scope(|scope| {
+            std::thread::Builder::new().spawn_scoped(scope, || self.write(stream)).map_err(|_| LockedEnd::Lost)?;
+            let end = self.read(wire, call);
+            self.close(LockedEnd::Lost);
+            end
+        })
+    }
+    fn read(&self, mut wire: Wire, call: &mut dyn FnMut(&LockedShow, &mut [u8]) -> usize) -> End {
         let mut end = LockedEnd::Refused;
         loop {
-            let Some(record) = wire.next(Duration::from_secs(1), MOST).map_err(|_| end)? else {
-                self.say(View::tick).map_err(|_| end)?;
-                continue;
-            };
+            let record = wire.next(Duration::from_millis(250), MOST).map_err(|_| end)?;
             let mut show = None;
-            self.say(|view, now| {
-                let (send, it) = view.hear(&record, now)?;
-                show = it;
-                Ok(send)
-            })
-            .map_err(|_| end)?;
-            // A busy screen must not keep us from saying that we are here. Someone
-            // else having the place is the last word, though.
-            if !matches!(show, Some(Show::Busy)) {
-                self.say(View::tick).map_err(|_| end)?;
-            }
+            let mut finished = false;
+            self.say(|view, desk, now| {
+                if let Some(record) = record {
+                    let (send, it) = view.hear(&record, now)?;
+                    show = desk.heard(view, it, now);
+                    if send.is_some() || matches!(show, Some(Show::Busy)) { return Ok(send); }
+                }
+                finished = desk.finished(now, matches!(show, Some(Show::Gone)));
+                view.tick(now)
+            }).map_err(|_| end)?;
             match show {
                 None => {}
                 Some(Show::Agree(said)) => {
                     let signed = sign(&said, call)?;
-                    self.say(|view, now| view.agreed(signed, now).map(Some)).map_err(|_| end)?;
+                    self.say(|view, _, now| view.agreed(signed, now).map(Some)).map_err(|_| end)?;
                 }
                 Some(Show::Busy) => return Ok(LockedEnd::Busy),
                 Some(Show::Ready) => {
@@ -458,6 +534,7 @@ impl Locked {
                     call(&LockedShow { kind: why as i32, ..nothing }, &mut []);
                 }
             }
+            if finished { return Ok(LockedEnd::Stopped); }
         }
     }
 
@@ -576,6 +653,8 @@ unsafe fn write_credential(saved: *const u8, length: usize, out: *mut c_char, ro
 }
 /// Runs until it is over, on a thread of its own. Returns why it ended.
 /// Pass kept from live_locked_mac or live_locked_prompt and a host without a port.
+/// For Take control, ask at Sign with “Control administrator windows on {name}”
+/// (lowercase “control” on macOS). Reuse the connection for subsequent prompts.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn live_locked_open(
     l: &Locked,
@@ -591,13 +670,13 @@ pub unsafe extern "C" fn live_locked_open(
 /// This picture is on the screen now.
 #[unsafe(no_mangle)]
 pub extern "C" fn live_locked_shown(l: &Locked, picture: u32) {
-    let _ = l.say(|view, now| view.shown(picture, now));
+    let _ = l.say(|view, _, now| view.shown(picture, now));
 }
 /// 1 when an answer or an input counts: something is on the screen, and has
 /// been for half a second.
 #[unsafe(no_mangle)]
 pub extern "C" fn live_locked_ready(l: &Locked) -> i32 {
-    l.talk().as_ref().is_some_and(|(view, _)| view.ready(l.now())).into()
+    l.talk().view.as_ref().is_some_and(|view| view.ready(l.now())).into()
 }
 /// Yes (1) or No (0) for a permission prompt. These all give 1 if it was sent,
 /// 0 if there is nothing to answer, or not for half a second yet.
@@ -631,7 +710,7 @@ pub extern "C" fn live_locked_turn(l: &Locked, x: u16, y: u16, steps: i8) -> i32
     act(l, Act::Turn { x, y, steps })
 }
 fn act(l: &Locked, act: Act) -> i32 {
-    l.say(|view, now| view.act(act, now)).unwrap_or(false).into()
+    l.say(|view, desk, now| desk.act(view, act, now)).unwrap_or(false).into()
 }
 
 #[cfg(test)]
@@ -653,6 +732,8 @@ mod tests {
     /// Not one that could be opened, but it says 640x400 where a JPEG does.
     const PICTURE: [u8; 23] =
         [0xff, 0xd8, 0xff, 0xc0, 0, 9, 8, 1, 144, 2, 128, 1, 0, 0xff, 0xda, 0, 2, 5, 0xff, 0, 6, 0xff, 0xd9];
+    mod desktop;
+
     fn chip() -> SigningKey {
         SigningKey::from_slice(&[7; 32]).unwrap()
     }
@@ -664,7 +745,7 @@ mod tests {
         der.as_bytes().len()
     }
     fn locked() -> Locked {
-        Locked { start: Instant::now(), stop: Mutex::default(), talk: Mutex::default() }
+        Locked::default()
     }
     fn accept(listener: &TcpListener) -> Wire {
         Wire { stream: listener.accept().unwrap().0, got: vec![] }
@@ -683,7 +764,7 @@ mod tests {
         let kept = Kept::Prompt {
             prompt_key: Base64::encode_string(&mine.save()[..]),
             pc: Pc { key: pc.public, name: String::new(), port },
-            sign: true,
+            sign: true, desk: false,
         };
         let mut hand = Hand::new(pc);
         hand.windows(&grants, Some("S-1"), vec![PairedDevice { key: mine.public }]);
@@ -851,12 +932,13 @@ mod tests {
         let _silent = accept(&listener);
         let (view, _) = View::login(&Key::new(), &Key::new().public, 0).unwrap();
         let l = locked();
-        l.stop.lock().unwrap().1 = Some(stream.try_clone().unwrap());
-        *l.talk() = Some((view, stream));
+        l.talk().socket = Some(stream.try_clone().unwrap());
+        l.talk().view = Some(view);
         std::thread::scope(|s| {
+            s.spawn(|| l.write(stream));
             let said = s.spawn(|| {
                 let start = Instant::now();
-                while l.say(|_, _| Ok(Some(vec![0; 60_000]))).is_ok() {
+                while l.say(|_, _, _| Ok(Some(vec![0; 60_000]))).is_ok() {
                     assert!(start.elapsed() < Duration::from_secs(20));
                 }
             });
@@ -869,6 +951,6 @@ mod tests {
             said.join().unwrap();
         });
         // Over for good: nothing is written behind half a record.
-        assert!(l.talk().is_none() && l.say(View::tick).is_err());
+        assert!(l.talk().view.is_none() && l.say(|v, _, now| v.tick(now)).is_err());
     }
 }

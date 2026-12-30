@@ -913,6 +913,13 @@ struct SessionView: View {
       if !active { link.surface?.cancelInput() }
     }
     .onChange(of: active, initial: true) { link.dictation.seen = active }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in link.lockedScreens.stopDesk() }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { note in
+      if note.object as? NSWindow === link.surface?.window { link.lockedScreens.stopDesk() }
+    }
+    .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in
+      link.lockedScreens.stopDesk()
+    }
     .onReceive(link.lockedScreens.$open.dropFirst()) { _ in DispatchQueue.main.async { FullPanel.bars() } }
     .onChange(of: link.active, initial: true) {
       guard !link.active else { return }

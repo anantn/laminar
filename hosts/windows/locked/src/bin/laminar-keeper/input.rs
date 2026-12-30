@@ -94,10 +94,10 @@ fn up(what: &INPUT) -> bool {
         }
     }
 }
-fn key(code: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+pub fn key(code: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: code, wScan: scan, dwFlags: flags, ..Default::default() } } }
 }
-fn letter(unit: u16, up: bool) -> INPUT {
+pub fn letter(unit: u16, up: bool) -> INPUT {
     key(VIRTUAL_KEY(0), unit, if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE })
 }
 fn press(what: Key, to: &mut Vec<INPUT>) {

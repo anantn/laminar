@@ -7,6 +7,7 @@ use laminar_live::{
     Action, DEFAULT_SCREEN, Sample,
     clip::{Copied, News},
     gestures::TouchPoint,
+    locked::{self, Locked, live_locked_control},
     monitors::{self, Monitor},
     ring::{self, Ring, Step},
     touch::{Pulse, Touch},
@@ -256,6 +257,9 @@ struct State {
     waiting: Option<(u32, String)>,
     #[serde(flatten)]
     strip: Strip,
+    desk: bool,
+    /// Identifies the stream a Take control press belongs to.
+    stream: usize,
 }
 /// What the strip and its panel show. Lengths are in dp.
 #[derive(Serialize, Clone, Default)]
@@ -279,6 +283,9 @@ struct Strip {
     /// 1 locked, 2 a permission prompt is up.
     locked: u32,
     admin_front: bool,
+    controlling: bool,
+    admin_waiting: bool,
+    administrator: String,
     /// The computer has a Laminar microphone, it is switched on, and it is
     /// open: on a computer that can tell, only while an app there listens.
     mic: [bool; 3],
@@ -333,6 +340,7 @@ enum Event {
     Again(bool),
     /// It answered for this try and this pairing.
     Login(usize, Vec<u8>),
+    Control(usize, Option<Locked>),
     Stop,
 }
 // The window is a counted reference that moves to the session's thread.
@@ -404,6 +412,8 @@ struct Held {
     /// Whose menu it is: started in Steam, a computer has another.
     menu: String,
     dictating: bool,
+    /// The session owns this clone until it has detached it from Live.
+    control: Option<Locked>,
     /// The microphone's switch for a computer that says when its apps listen.
     microphone: bool,
 }
@@ -499,6 +509,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
         menu: String::new(),
         dictating: false,
         microphone: false,
+        control: None,
     };
     let mut display = held.desktop(XY { x: r.width, y: r.height });
     // A person's own connect takes the session from another device. The
@@ -570,10 +581,12 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 told.clear();
                 {
                     let mut s = state.lock().unwrap();
-                    // The stream needs its surface for the first picture even
-                    // while a permission sheet is still covering it.
+                    s.stream = next_seek();
+                    s.prompt.new_session();
+                    s.desk = locked::desk(&computer.saved);
+                    s.strip = Strip::default();
+                    // The stream needs its surface even under the wait sheet.
                     s.streamed = true;
-                    s.strip.locked = 0;
                     (s.phase, s.why) = retry::connected(s.phase, s.why, false);
                     if s.why.is_empty() {
                         s.seek = 0;
@@ -617,6 +630,16 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                     &current,
                     &mut keep,
                 );
+                // Every return from stream, including errors and a fresh dial.
+                if held.control.is_some() {
+                    live_locked_control(viewer.live(), None);
+                    held.control = None;
+                }
+                {
+                    let mut s = state.lock().unwrap();
+                    s.stream = 0;
+                    s.prompt.leave_desk();
+                }
                 computer.quiet = held.quiet;
                 unsafe {
                     sound_stop();
@@ -752,6 +775,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 s.seek = 0;
             }
             // The first dial may never reach the stream that fills these in.
+            s.desk = locked::desk(&computer.saved);
             s.strip.greeter = computer.greeter_only();
             (s.strip.mac, s.strip.windows) = (computer.mac, computer.windows);
             let title = computer.title();
@@ -875,6 +899,7 @@ fn stream(
     let mut lift = 0.;
     let mut polled = 0.;
     let mut asking = state.lock().unwrap().why == "asking";
+    let stream = state.lock().unwrap().stream;
     let mut desktop = None;
     loop {
         unsafe { libc::eventfd_read(*BELL, &mut 0) };
@@ -895,6 +920,12 @@ fn stream(
                         if saved == *current.lock().unwrap() {
                             (s.seek, s.phase, s.offer) = (0, "lost", true);
                         }
+                    }
+                }
+                Event::Control(id, link) if id == stream => {
+                    if link.is_none() || s.controlling != 0 && s.locked != 1 {
+                        ensure!(live_locked_control(viewer.live(), link.as_ref()) >= 0, "input failed");
+                        held.control = link;
                     }
                 }
                 Event::Key(key, special) => touch.key(viewer.live(), key, special)?,
@@ -1066,6 +1097,7 @@ fn stream(
                 mbps = (bytes.saturating_sub(second.1) as f64 * 8. / span / 1e6) as f32;
                 (second, shown) = ((now, bytes), 0);
             }
+            let window = held.control.as_ref().and_then(Locked::window);
             strip = Strip {
                 picture: strip.picture,
                 zoomed: touch.view.zoom > 1.,
@@ -1082,6 +1114,9 @@ fn stream(
                 menu: held.menu.clone(),
                 without: ["windows", "search", "dictate"].into_iter().filter(|&id| if id == "dictate" { !viewer.dictation() } else { !ring::has(id, viewer.mac_host(), viewer.windows_host()) }).collect(),
                 admin_front: s.admin_front != 0 && s.controlling != 0,
+                controlling: s.controlling != 0,
+                admin_waiting: window == Some(None),
+                administrator: window.flatten().unwrap_or_default(),
                 locked: if viewer.windows_host() { s.locked } else { 0 },
                 mic: [viewer.microphone(), mic, mic && used != Some(false)],
                 dictating: viewer.dictation().then_some(held.dictating),
@@ -1108,6 +1143,7 @@ fn stream(
         }
         if viewer.step()? {
             let previous = s.locked;
+            let controlling = s.controlling != 0;
             if viewer.layers(&mut base, &mut unused, &mut s)? {
                 if s.opaque_movie == 0 {
                     unsafe { plane_pixels(plane.0, false, w as _, h as _, base.as_ptr()) }
@@ -1115,10 +1151,16 @@ fn stream(
                 (drawn, dirty, updated) = (true, true, true);
                 shown += 1;
             }
-            if s.locked != previous {
+            let lost_control = controlling && s.controlling == 0;
+            if lost_control || s.locked != previous {
                 let mut state = state.lock().unwrap();
-                state.prompt.report(previous, s.locked);
+                state.prompt.report(previous, s.locked, lost_control);
                 state.strip.locked = s.locked;
+                state.strip.controlling = s.controlling != 0;
+            }
+            if held.control.is_some() && (s.locked == 1 || s.controlling == 0) {
+                ensure!(live_locked_control(viewer.live(), None) >= 0, "input failed");
+                held.control = None;
             }
             if let Some((shape, pixels)) = viewer.cursor() {
                 unsafe {
@@ -1139,7 +1181,9 @@ fn stream(
         if !dirty || !drawn || !plane.1.get() {
             let touch = if tick >= 0. { tick } else { f64::MAX };
             let pads = if PADS.lock().unwrap().iter().any(Option::is_some) { polled } else { f64::MAX };
-            viewer.rest([*BELL, -1], Duration::from_secs_f64((touch.min(pads) - uptime()).clamp(0., 1.)));
+            // The second socket can change the bar on a still desktop.
+            let until = if held.control.is_some() { told } else { f64::MAX };
+            viewer.rest([*BELL, -1], Duration::from_secs_f64((touch.min(pads).min(until) - uptime()).clamp(0., 1.)));
             continue;
         }
         let window = size(plane);
@@ -1183,6 +1227,11 @@ fn stream(
         };
         if shown && asking {
             let mut state = state.lock().unwrap();
+            // Publish ownership with the first picture. The previous poll
+            // may still say view only when a prompt precedes the session.
+            state.strip.controlling = s.controlling != 0;
+            if s.controlling == 0 || s.locked == 1 { state.prompt.leave_desk(); }
+            state.strip.locked = s.locked;
             (state.phase, state.why) = retry::connected(state.phase, state.why, true);
             (state.seek, state.offer) = (0, false);
             asking = false;
@@ -1258,6 +1307,11 @@ fn send(e: Event) {
         let _ = events.send(e);
         unsafe { libc::eventfd_write(*BELL, 1) };
     }
+}
+/// Clone under Kotlin's gate. No borrowed JNI pointer crosses the queue.
+#[unsafe(no_mangle)]
+extern "C" fn android_control(stream: usize, link: Option<&Locked>) {
+    send(Event::Control(stream, link.cloned()));
 }
 /// Called on the session's thread while it pairs.
 extern "C" fn compare(event: i32, words: *const c_char, _: u32) -> i32 {
@@ -1441,9 +1495,11 @@ extern "C" fn android_covered(top: f32, height: f32) {
 #[unsafe(no_mangle)]
 extern "C" fn android_set(what: i32, value: i32) {
     // A press during Viewer::dial must take effect before the next wait.
-    if what == 13 {
+    if what == 13 || what == 14 {
         if let Some((_, state)) = &*SESSION.lock().unwrap() {
-            state.lock().unwrap().prompt.page(value);
+            let mut s = state.lock().unwrap();
+            let stream = s.stream;
+            if what == 13 { s.prompt.page(value); } else { s.prompt.denied(stream, value); }
         }
         return;
     }

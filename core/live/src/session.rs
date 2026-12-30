@@ -1832,6 +1832,8 @@ impl Live {
         }
     }
     pub(super) fn step(&mut self) -> Result<i32> {
+        #[cfg(not(target_family = "wasm"))]
+        if self.locked.is_some() { self.route(None)?; }
         let now = clock();
         if let Some(a) = &self.audio {
             let totals = if self.host {
@@ -2090,8 +2092,13 @@ impl Live {
             // A host that takes no input opens nothing either.
             if self.adapter.inject.is_some() && !self.gate.alone {
                 hello.launchers = self.launch.offer();
-                #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 { hello.login = crate::login::offer(); }
+                #[cfg(windows)]
+                if let Some((offer, desk)) = crate::login::offer() {
+                    hello.login = Some(offer);
+                    hello.desk = desk.then(|| true.into());
+                }
             }
             hello.width = self.w;
             hello.height = self.h;

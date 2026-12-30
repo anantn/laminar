@@ -101,6 +101,8 @@ pub(super) extern "C" fn live_drain(l: &mut Live) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_close(l: &mut Live) {
+    #[cfg(not(target_family = "wasm"))]
+    locked::live_locked_control(l, None);
     if let Some(mut q) = l.reports.outbox.take()
         && let Err(e) = q.seal(l.timing.bytes)
     {
@@ -1077,6 +1079,8 @@ pub(super) extern "C" fn live_reconfigure(l: &mut Live) -> i32 {
 /// and the host treats it as a lost link: its display waits for a return.
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_away(l: &mut Live) {
+    #[cfg(not(target_family = "wasm"))]
+    locked::live_locked_control(l, None);
     l.timing.away = !l.host;
 }
 
@@ -1553,6 +1557,9 @@ pub(super) extern "C" fn live_input(l: &mut Live, a: &mut Action) -> i32 {
             let t = clock();
             l.reports.quiet_until = t + 150_000_000;
             l.frames.input(t, a);
+            // Only ordinary input gets an epoch, repeats or a pending pointer ack.
+            #[cfg(not(target_family = "wasm"))]
+            if l.route(Some(*a))? { return Ok(1); }
             l.send_input(*a)?;
             if matches!(a.kind, 1 | 8) {
                 l.timing.pending_input = l.timing.pending_input.max(a.input_seq);

@@ -132,6 +132,7 @@ pub struct Hud {
     pub host: (bool, bool),
     /// The microphone: on, off, or None when the host can't take it.
     pub mic: Option<bool>,
+    pub administrator: Option<String>,
     /// Switched on, and closed until an app on the computer listens.
     pub mic_waits: bool,
     /// Dictating, not, or None when the host has it turned off.
@@ -196,6 +197,7 @@ impl Hud {
             full: false,
             host: (false, false),
             mic: None,
+            administrator: None,
             mic_waits: false,
             dictating: None,
             caption: String::new(),
@@ -681,6 +683,13 @@ impl Hud {
         if state == State::Reconnecting {
             dim(c, p, w, h)?;
             chip(c, p, w, h, host, now - self.quiet_since, "")?;
+        }
+        // The native title bar isn't visible in full screen or on the Deck.
+        if let Some(app) = &self.administrator {
+            let f = Font::Semi(14);
+            let room = w - 112. - p.measure(&administrator(""), f)?.0;
+            let app = super::shell::fit(p, app, f, room)?;
+            note(c, p, w, 16., &administrator(&app), MIST, false)?;
         }
         if self.mic == Some(true) && !self.open() {
             // A live mic: one small coral dot; a click opens More.
@@ -1445,6 +1454,10 @@ pub fn live_mic(c: &mut WindowCanvas, p: &Painter, x: f32, y: f32) -> Result<()>
     p.rrect(c, FRect::new(x - 2.5, y - 6.5, 5., 8.), 2.5, MIST)?;
     p.rrect(c, FRect::new(x - 0.75, y + 2., 1.5, 3.5), 0.5, MIST)?;
     p.rrect(c, FRect::new(x - 3.5, y + 5., 7., 1.5), 0.5, MIST)
+}
+
+pub fn administrator(app: &str) -> String {
+    tr!("Administrator control: {app}", app = app)
 }
 
 /// A small rounded label in the corner or a toast, in the same glass.

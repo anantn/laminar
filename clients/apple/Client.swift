@@ -475,6 +475,25 @@ final class Link: ObservableObject, @unchecked Sendable {
   let presentations = DispatchGroup()
   private var closing = false
   private(set) var session: Session?
+  // The session worker owns this reference until Live has drained releases.
+  private var attached: LockedRun?
+  @MainActor func attachLocked(_ reader: LockedRun) {
+    #if !UI_TEST
+    let revision = self.revision
+    worker.async { [self] in
+      guard pumping, run == revision, let session, state.controlling != 0, state.locked != 1,
+        live_locked_control(session.handle, reader.live) >= 0 else {
+        return DispatchQueue.main.async { self.lockedScreens.stopDesk(reader) }
+      }
+      attached = reader
+    }
+    #endif
+  }
+  func detachLocked(_ reader: LockedRun) {
+    guard attached === reader else { return }
+    if let session { _ = live_locked_control(session.handle, nil) }
+    attached = nil
+  }
   private var account = ""
   // Fresh-only dials beside the running session (live_fresh_due), all on
   // the worker. A dial that connects waits in `ready` while the running
@@ -624,11 +643,25 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   private var adminSince: CFTimeInterval?
   @Published var adminFront = false
-  func reportAdmin(_ on: Bool, at now: CFTimeInterval) {
-    if !on { adminSince = nil }
+  @Published var administrator: String?
+  @Published var adminAccess: Bool?
+  @Published private var adminMissing = false
+  func refreshAdmin() {
+    adminAccess = LockedAccess.desk(selected) ? LockedAccess.available(selected, prompt: true) : nil
+  }
+  @MainActor func reportAdmin(_ on: Bool, at now: CFTimeInterval) {
+    let window = lockedScreens.window(at: now)
+    let app: String?
+    if case .control(let name) = window { app = name } else { app = nil }
+    if administrator != app { administrator = app }
+    if adminMissing != (window == .missing) { adminMissing = window == .missing }
+    if app != nil || (!on && window != .take) { adminSince = nil }
     else if adminSince == nil { adminSince = now }
     let show = adminSince.map { now - $0 >= 1 } ?? false
-    if adminFront != show { adminFront = show }
+    if adminFront != show {
+      if show { refreshAdmin() }
+      adminFront = show
+    }
   }
   var adminNotice: String {
     #if os(iOS)
@@ -638,6 +671,24 @@ final class Link: ObservableObject, @unchecked Sendable {
     #endif
     return T("A window on \(hostName) is running as administrator") + "\n" + action
   }
+  #if !os(tvOS)
+  @MainActor var adminWords: (text: String, action: String?) {
+    guard let adminAccess, !adminMissing || lockedScreens.deskRefused else { return (adminNotice, nil) }
+    let title = T("A window on \(hostName) is running as administrator")
+    if adminAccess && !lockedScreens.deskRefused { return (title, T("Take control")) }
+    #if os(iOS)
+    let move = T("This device can’t control it. Tap another window or the taskbar.")
+    #else
+    let move = T("This device can’t control it. Click another window or the taskbar.")
+    #endif
+    let allow = T("On \(hostName), choose “Allow administrator access” under Paired devices.")
+    return (title + "\n" + move + "\n" + allow, nil)
+  }
+  @MainActor func takeControl() {
+    guard let selected, adminFront, !lockedScreens.deskRefused, controlling, !macLocked, !suspended, !lost, reconnecting == nil else { return }
+    lockedScreens.show(selected, at: answered, locked: false, prompt: true, take: true, session: self)
+  }
+  #endif
   enum PermissionNotice { case allowed, connected, retrying }
   func permissionNotice(_ state: PermissionNotice) -> String {
     let title = T("\(hostName) is asking for permission")
@@ -667,7 +718,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     let away = self.away
     let prompt = away ? retryAsking : hostAsks
     guard away ? (!active || lost) : (windowsLocked && selected.windows == true) else { return }
-    if prompt && lockedScreens.refused { return }
+    if prompt && (lockedScreens.refused || lockedScreens.deskRefused) { return }
     if away && prompt { return answerPrompt() }
     // A wake retry could dial again while the login window opens.
     if selected.greeterOnly && !active {
@@ -689,7 +740,8 @@ final class Link: ObservableObject, @unchecked Sendable {
       // Somebody may have chosen another one since.
       guard self.selected?.id == selected.id, self.selected?.pinID == selected.pinID else { return }
       if selected.greeterOnly && (self.connects != turn || self.active != hadStream) { return }
-      self.lockedScreens.show(selected, at: self.answered, locked: away ? nil : self.macLocked, prompt: prompt)
+      guard !self.suspended, away || (self.windowsLocked && self.hostAsks == prompt && self.connects == turn) else { return }
+      self.lockedScreens.show(selected, at: self.answered, locked: away ? nil : self.macLocked, prompt: prompt, session: away ? nil : self)
     }
     if !away { Task { await passClock() } }
   }
@@ -972,6 +1024,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   @MainActor func suspend() {
     guard !suspended else { return }
     suspended = true
+    lockedScreens.stopDesk()
     promptRetry?.cancel()
     guard code == newCode && !active else {
       stop(drain: false, away: true)
@@ -1234,6 +1287,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   }
   var hostName: String { selected?.title ?? address }
   @MainActor func handshake(_ token: Int, pairing: Bool) {
+    lockedScreens.newSession()
     reportLocked(nil)
     // Even a first refusal belongs on the stream page. On later dials keep
     // its surface (and the last picture) until the new session has one.
@@ -1244,12 +1298,12 @@ final class Link: ObservableObject, @unchecked Sendable {
     finishingPair = !active && pairing
     active = true
   }
-  @MainActor func pictureReady(_ token: Int) {
+  @MainActor func pictureReady(_ token: Int, controls: Bool = false) {
     guard retryAsking else { return }
     revision = token
-    endPrompt()
+    endPrompt(resume: controls)
   }
-  @MainActor private func endPrompt() {
+  @MainActor private func endPrompt(resume: Bool = false) {
     guard retryAsking else { return }
     promptRetry?.cancel()
     promptRetry = nil
@@ -1260,6 +1314,11 @@ final class Link: ObservableObject, @unchecked Sendable {
     #if os(tvOS)
     lockedScreens.stop()
     #else
+    if resume && lockedScreens.desk && LockedAccess.desk(selected) && LockedAccess.available(selected, prompt: true) {
+      lockedScreens.attach(to: self)
+    } else {
+      lockedScreens.stopDesk()
+    }
     loginWarning = ""
     #endif
   }
@@ -2141,6 +2200,13 @@ final class Link: ObservableObject, @unchecked Sendable {
       var meta = Sprite(), sample = Sample()
       let sprite = live_sprite(session.handle, &meta, &cursor) > 0
       let changed = live_layers(session.handle, &base, &movie, &sample) > 0
+      // A full-screen prompt can cover Surface and pause its display link.
+      if (sample.locked == 1 && state.locked != 1) || (sample.controlling == 0 && state.controlling != 0) {
+        if let attached { detachLocked(attached) }
+        DispatchQueue.main.async {
+          if self.revision == token { self.lockedScreens.stopDesk() }
+        }
+      }
       var picture: Picture?
       if changed {
         let pixel = sample.movie_width == 0 ? nil : live_picture(session.handle).map {
@@ -2168,13 +2234,14 @@ final class Link: ObservableObject, @unchecked Sendable {
       }
       if changed {
         promptDial = false
+        let controls = sample.controlling != 0 && sample.locked != 1
         let posted = DispatchTime.now().uptimeNanoseconds
         DispatchQueue.main.async { [weak self] in
           guard let self else { return }
           let late = DispatchTime.now().uptimeNanoseconds &- posted
           self.lock.withLock { self.mainLate = max(self.mainLate, late) }
           if self.retryAsking && self.lock.withLock({ self.pumping && self.run == token }) {
-            self.pictureReady(token)
+            self.pictureReady(token, controls: controls)
           }
           self.surface?.drawReadyFrame()
         }
@@ -2446,6 +2513,8 @@ final class Link: ObservableObject, @unchecked Sendable {
       tellLocked(nil)
       #endif
       surface?.cancelInput()
+      lockedScreens.stopDesk()
+      administrator = nil
       #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
       shown = nil
       #endif
@@ -2477,6 +2546,7 @@ final class Link: ObservableObject, @unchecked Sendable {
       #if os(tvOS)
       self.controllers.release()
       #endif
+      if let attached = self.attached { self.detachLocked(attached) }
       guard let s = self.session else { return }
       // Wait off the UI thread for already submitted drawables. Never hold
       // the display lock across a receipt or depend on a live network.
@@ -3470,11 +3540,19 @@ struct ViewerContent: View {
           if CommandLine.arguments.contains("--ui-half-open") { link.posture(true) }
           if let words = argument("--ui-dictate") { words.isEmpty ? link.dictation.previewLoading() : link.dictation.preview(words) }
           if CommandLine.arguments.contains("--ui-mic") { link.audio.mic = true }
-          // --ui-locked asks|asks-there|locked|says|prompt|waiting|again|signin|linux, with --ui-locked-picture FILE.
+          // --ui-locked take|denied|controlling|asks|asks-there|locked|says|prompt|waiting|again|signin|linux, with --ui-locked-picture FILE.
           if let what = argument("--ui-locked") {
             var pc = Computer(id: "locked-test", address: "Office PC", name: "Office PC")
             pc.windows = true
             if what == "asks-there" { pc.id = "not-let-in" }
+            if ["take", "denied", "controlling"].contains(what) {
+              pc.id = "locked-test-desk-" + what
+              link.selected = pc
+              link.refreshAdmin()
+              link.adminFront = what != "controlling"
+              if !link.adminFront { link.administrator = "Task Manager" }  // English
+              return
+            }
             link.selected = pc
             (link.macLocked, link.hostAsks) = (true, what == "asks" || what == "asks-there")
             if what == "says" { link.lockedScreens.says = "Office PC can’t show this screen\nSomeone needs to respond at Office PC." }

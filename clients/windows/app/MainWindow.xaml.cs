@@ -528,7 +528,7 @@ public sealed partial class MainWindow : Window
         var possible = st?.LoginPossible == true;
         var note = st is null ? T("Still on while sharing is off.")
             : !possible ? T("Other devices can only watch. Let them control this PC first.")
-            : T("Sign in and unlock from paired devices.");
+            : T("Sign in and unlock from paired devices. Devices with administrator access can answer permission prompts and control administrator windows.");
         LoginOffCard.Visibility = Shown(st is null && on);
         var state = $"{on} {listed} {loginBusy} {possible} {st is null}";
         if (loginState == state) return;

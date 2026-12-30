@@ -84,6 +84,7 @@ enum LockedAccess {
       if let example = preview {
         out.initialize(to: 0)
         switch example {
+        case "locked-test-desk-denied": return use(prompt ? -3 : 1, out)
         case _ where example.hasPrefix("locked-test"): return use(1, out)
         case "mac-login-on", "locked-on": return use(1, out)
         case "locked-without-prompts": return use(prompt ? -3 : 1, out)
@@ -105,6 +106,20 @@ enum LockedAccess {
     return withMac(computer, prompt: prompt) { result, _ in
       Route.choose(result)
     }
+  }
+
+  static func desk(_ computer: Computer?) -> Bool {
+    guard let computer, computer.windows == true else { return false }
+    #if os(tvOS)
+    return false
+    #elseif UI_TEST
+    return computer.id.hasPrefix("locked-test-desk")
+    #elseif FIXTURE && targetEnvironment(simulator)
+    if argument("--ui-locked") != nil { return computer.id.hasPrefix("locked-test-desk") }
+    #endif
+    return Session.secret(computer.id)?.withUnsafeBytes {
+      live_locked_desk($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+    } ?? false
   }
 
   static func available(_ computer: Computer?, prompt: Bool) -> Bool {
@@ -191,18 +206,18 @@ enum LockedOver {
 
 /// One run of live_locked_open, on a thread of its own.
 /// What it hears goes to `tell` on the main thread, in order.
-private final class LockedRun: @unchecked Sendable {
+final class LockedRun: @unchecked Sendable {
   enum Heard {
     case ready, begin(kind: Int32, CGSize, String), picture(UInt32, CGImage), gone, nothing(Int32)
     case over(LockedOver)
   }
-  private let live = live_locked_new()!
+  let live = live_locked_new()!
+  // The reader, input queue and session worker each retain their run until
+  // their last use. In particular the worker drops it only after detaching.
+  deinit { live_locked_free(live) }
   #if !os(tvOS)
   private let context = LAContext()
   #endif
-  /// Held while `live` is used from other threads than its own.
-  private let gate = NSLock()
-  private var freed = false
   private let input = DispatchQueue(label: "locked.input", qos: .userInteractive)
   var tell: @MainActor (Heard) -> Void
   #if !os(tvOS)
@@ -222,9 +237,6 @@ private final class LockedRun: @unchecked Sendable {
   private func start(_ body: @escaping () -> LockedOver) {
     let thread = Thread { [self] in
       let end = body()
-      gate.withLock { freed = true }
-      // Nobody is inside any more: `use` holds the gate for as long as it is.
-      live_locked_free(live)
       say(.over(end))
     }
     thread.qualityOfService = .userInteractive
@@ -266,12 +278,12 @@ private final class LockedRun: @unchecked Sendable {
     // A question for a face or finger that is up goes away with it.
     context.invalidate()
     #endif
-    gate.withLock { if !freed { live_locked_stop(live) } }
+    live_locked_stop(live)
   }
   /// Not on the main thread: a PC that stops reading holds it for a moment.
   func act(_ what: @escaping (OpaquePointer) -> Int32, then: (@MainActor (Int32) -> Void)? = nil) {
     input.async { [self] in
-      let answer = gate.withLock { freed ? 0 : what(live) }
+      let answer = what(live)
       if let then { DispatchQueue.main.async { MainActor.assumeIsolated { then(answer) } } }
     }
   }
@@ -304,7 +316,9 @@ private final class LockedRun: @unchecked Sendable {
                                       width: image.width, height: image.height))
       }
       if show.last != 0, let image = canvas?.makeImage() { say(.picture(show.picture, image)) }
-    case LockedWhat_Gone.rawValue: say(.gone)
+    case LockedWhat_Gone.rawValue:
+      canvas = nil
+      say(.gone)
     case LockedWhat_Nothing.rawValue: say(.nothing(show.kind))
     default: break
     }
@@ -327,7 +341,8 @@ private final class LockedRun: @unchecked Sendable {
   @Published private(set) var picture: CGImage? {
     didSet {
       if picture == nil { prompt = nil }
-      else if kind == .prompt, let picture, oldValue == nil { prompt = promptArea(picture) }
+      // The first pictures can still show it fading in.
+      else if kind == .prompt, let picture, prompt == nil && !ready { prompt = promptArea(picture) }
     }
   }
   /// The picture has been up for half a second, so answers count.
@@ -344,6 +359,44 @@ private final class LockedRun: @unchecked Sendable {
   var waits: Bool { open && seated && kind == nil }
   private(set) var number: UInt32 = 0
   private var run: LockedRun?
+  private(set) var desk = false
+  private var since: CFTimeInterval?
+  private weak var owner: Link?
+  private var pending = false
+
+  func attach(to link: Link) {
+    guard desk, let run, owner == nil else { return }
+    owner = link
+    // Until Begin, detaching in core would also stop the page waiting for its prompt.
+    pending = open && kind == nil
+    if !pending { link.attachLocked(run) }
+  }
+  private func detach() {
+    if let owner, let run {
+      owner.administrator = nil
+      owner.worker.async { owner.detachLocked(run) }
+    }
+    (owner, desk, pending, since) = (nil, false, false, nil)
+  }
+  func stopDesk(_ reader: LockedRun? = nil) {
+    guard desk, reader == nil || reader === run else { return }
+    if open { detach() } else { stop() }
+  }
+  func newSession() {
+    if owner != nil { stopDesk() }
+    deskRefused = false
+  }
+
+  enum Window: Equatable { case none, missing, take, control(String) }
+  func window(at now: CFTimeInterval) -> Window {
+    guard desk, let run else { return .none }
+    var name = [CChar](repeating: 0, count: 121)
+    switch live_locked_window(run.live, &name, name.count) {
+    case 2: return .control(String(cString: name))
+    case 1: return .take
+    default: return since.map { now - $0 >= 1 } == true ? .missing : .none
+    }
+  }
   /// Of the computer that what is typed goes to.
   private(set) var name = ""
   /// The computer that `run` belongs to. No other one's page ever uses it.
@@ -352,11 +405,15 @@ private final class LockedRun: @unchecked Sendable {
   private(set) var prompting = false
   private(set) var fromLost = false
   @Published private(set) var refused = false
+  @Published private(set) var deskRefused = false
   var onRefusal: (() -> Void)?
   private var pairing: SHA256.Digest?
   func pairingSaved(_ computer: Computer?) {
-    guard refused, let computer, Self.place(of: computer) == place else { return }
-    if Session.secret(computer.id).map({ SHA256.hash(data: $0) }) != pairing { allowPrompt() }
+    guard refused || deskRefused, let computer, Self.place(of: computer) == place else { return }
+    if Session.secret(computer.id).map({ SHA256.hash(data: $0) }) != pairing {
+      deskRefused = false
+      allowPrompt()
+    }
   }
   private func allowPrompt() {
     guard refused else { return }
@@ -390,11 +447,14 @@ private final class LockedRun: @unchecked Sendable {
   /// The desktop is back or someone has signed in.
   var done: (() -> Void)?
 
-  func show(_ computer: Computer, at answered: String, locked: Bool? = nil, prompt: Bool = false, fromLost: Bool = false) {
+  func show(_ computer: Computer, at answered: String, locked: Bool? = nil, prompt: Bool = false,
+            fromLost: Bool = false, take: Bool = false, session: Link? = nil) {
     // The ordinary Mac host shows its own lock screen.
     guard locked == nil || computer.windows == true && computer.mac != true else { return }
     let route = LockedAccess.route(computer, prompt: prompt)
-    if route != .paired || prompting != prompt { stop() }
+    let desk = prompt && session?.controlling != false && !deskRefused && LockedAccess.desk(computer)
+    if take && (!desk || route != .paired) { return }
+    if route != .paired || prompting != prompt || self.desk != desk { stop() }
     prompting = prompt
     if place != Self.place(of: computer) || greeterOnly != computer.greeterOnly { stop() }
     if !open {
@@ -402,8 +462,11 @@ private final class LockedRun: @unchecked Sendable {
       (password, asked) = ("", kind == .prompt)
     }
     sessionPrompt = prompt && locked == true
-    (says, open, self.locked) = ("", true, locked)
-    guard run == nil else { return soon() }
+    (says, open, self.locked) = ("", !take, locked)
+    if let run {
+      if take { live_locked_tap(run.live) }
+      return soon()
+    }
     (name, place, greeterOnly) = (computer.title, Self.place(of: computer), computer.greeterOnly)
     switch route {
     case .off: return end(.refused)
@@ -414,22 +477,29 @@ private final class LockedRun: @unchecked Sendable {
     if prompt { pairing = Session.secret(computer.id).map { SHA256.hash(data: $0) } }
     #endif
     #if os(macOS)  // macOS puts "Laminar is trying to" before it.
-    let run = LockedRun(reason: greeterOnly ? T("sign in") : T("sign in to \(name) or answer permission prompts"))
+    let reason = take ? T("control administrator windows on \(name)") :
+      greeterOnly ? T("sign in") : T("sign in to \(name) or answer permission prompts")
     #else
-    let run = LockedRun(reason: greeterOnly ? T("Sign in") : T("Sign in to \(name) or answer permission prompts"))
+    let reason = take ? T("Control administrator windows on \(name)") :
+      greeterOnly ? T("Sign in") : T("Sign in to \(name) or answer permission prompts")
     #endif
+    let run = LockedRun(reason: reason)
     run.tell = { [weak self, weak run] in
       // One that was stopped has nothing more to say, also not about the next one.
       guard let self, let run, self.run === run else { return }
       self.heard($0)
     }
     self.run = run
+    self.desk = desk
+    if take { live_locked_tap(run.live) }
+    if let session { attach(to: session) }
     #if !UI_TEST
     run.open(computer, at: computer.bares(answered), prompt: prompt)
     #endif
   }
   func stop() {
     run?.stop()
+    detach()
     run = nil
     clear()
     (open, seated, says, place) = (false, false, "", "")
@@ -439,6 +509,7 @@ private final class LockedRun: @unchecked Sendable {
   /// Another computer is chosen, or this one is forgotten.
   func leave(unless computer: Computer?) {
     if !place.isEmpty, computer.map(Self.place) != place {
+      deskRefused = false
       allowPrompt()
       stop()
     }
@@ -459,10 +530,11 @@ private final class LockedRun: @unchecked Sendable {
   /// session that connects again begins without knowing. Nor once the session is
   /// lost (nil), as nothing takes the clock away then.
   func told(_ screen: UInt32?) {
+    if screen == 1 || (screen == nil && owner != nil) { stopDesk() }
     // An update can stop the service before it sends Gone.
     if sessionPrompt, let screen, screen != 2 {
       allowPrompt()
-      if screen == 0 && open && (prompting || kind == .prompt) { leave() }
+      if screen == 0 && !desk && open && (prompting || kind == .prompt) { leave() }
     }
     sessionPrompt = screen == 2
     locked = screen.map { $0 != 0 }
@@ -490,11 +562,19 @@ private final class LockedRun: @unchecked Sendable {
     switch what {
     case .ready:
       seated = true
+      since = CACurrentMediaTime()
       // The desktop came back while the device still asked for a face.
       if !prompting && locked == false && waits { leave() }
       settle()
       soon()
     case .begin(let kind, let size, let layout):
+      if desk && kind == Kind.prompt.rawValue {
+        if pending, let run {
+          pending = false
+          owner?.attachLocked(run)
+        }
+        if !open { fromLost = false; open = true }
+      }
       self.layout = layout
       buttons.removeAll()
       // What was typed for the screen before could go to another one.
@@ -506,12 +586,19 @@ private final class LockedRun: @unchecked Sendable {
       (self.kind, self.size) = (Kind(rawValue: kind), size)
     case .picture(let number, let image): (self.number, picture) = (number, image)
     case .gone:
+      if desk {
+        open = false
+        clear()
+        says = ""
+        return
+      }
       // Windows goes back to its clock when nobody types for half a minute.
       guard open && locked == true && kind == .lock else { return leave() }
       let typed = password
       clear()
       (password, back) = (typed, true)
     case .nothing(let why):
+      if desk && !open { return }
       switch why {
       case 3:
         (password, back) = ("", false)
@@ -526,6 +613,8 @@ private final class LockedRun: @unchecked Sendable {
     }
   }
   private func end(_ end: LockedOver) {
+    if desk && !open && end == .refused { deskRefused = true }
+    detach()
     run = nil
     let (shown, signingIn) = (open, kind == .signIn || kind == .keyboard)
     clear()
@@ -587,6 +676,7 @@ private final class LockedRun: @unchecked Sendable {
     }
   }
   func answer(_ yes: Bool) {
+    guard kind == .prompt && ready else { return }
     says = ""
     run?.act({ live_locked_answer($0, yes ? 1 : 0) })
   }
@@ -707,12 +797,13 @@ struct LockedSays: View {
         if !locked.says.isEmpty {
           LockedNotice(text: locked.says, act: {}, dismiss: { locked.says = "" })
         } else if link.windowsLocked && !hidden {
-          let allowed = !(link.hostAsks && locked.refused) && (allowed ?? LockedAccess.available(link.selected, prompt: link.hostAsks))
+          let allowed = !(link.hostAsks && (locked.refused || locked.deskRefused)) && (allowed ?? LockedAccess.available(link.selected, prompt: link.hostAsks))
           LockedNotice(text: link.hostAsks ? link.permissionNotice(allowed ? .allowed : .connected) : T("\(link.hostName) is locked"),
                        action: !allowed ? nil : link.hostAsks ? T("Answer here") : T("Unlock here"),
                        act: { link.showLocked() }, dismiss: { hidden = true })
         } else if link.adminFront && !hidden {
-          LockedNotice(text: link.adminNotice, act: {}, dismiss: { hidden = true })
+          let notice = link.adminWords
+          LockedNotice(text: notice.text, action: notice.action, act: { link.takeControl() }, dismiss: { hidden = true })
             .padding(.bottom, 48)  // the taskbar stays free
         }
       }
@@ -727,7 +818,10 @@ struct LockedSays: View {
       allowed = nil
       if link.windowsLocked && link.hostAsks && !locked.prompting && locked.open { locked.stop() }
     }
-    .onReceive(NotificationCenter.default.publisher(for: Session.savedPairing).receive(on: RunLoop.main)) { _ in allowed = nil }
+    .onReceive(NotificationCenter.default.publisher(for: Session.savedPairing).receive(on: RunLoop.main)) { _ in
+      allowed = nil
+      if link.adminFront { link.refreshAdmin() }
+    }
     .onChange(of: link.adminFront) { hidden = false }
   }
 }
@@ -1073,7 +1167,7 @@ private struct LockedCover: ViewModifier {
   // A prompt opens directly from the sheet, without dismissing it first.
   let fromLost: Bool
   func body(content: Content) -> some View {
-    content.fullScreenCover(isPresented: Binding(get: { locked.open && locked.fromLost == fromLost }, set: { if !$0 && locked.fromLost == fromLost { locked.stop() } })) {
+    content.fullScreenCover(isPresented: Binding(get: { locked.open && locked.fromLost == fromLost }, set: { if !$0 && locked.open && locked.fromLost == fromLost { locked.stop() } })) {
       LockedPage(locked: locked, name: locked.name)
     }
   }

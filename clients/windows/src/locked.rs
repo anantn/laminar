@@ -262,6 +262,7 @@ enum Hit {
     Key(usize),
     Send,
     Open,
+    Take,
     Dismiss,
 }
 
@@ -414,6 +415,11 @@ pub struct Locked<'a> {
     hidden: bool,
     admin_since: Option<f64>,
     admin: bool,
+    pub desk: bool,
+    missing: bool,
+    // A prompt and administrator windows share a connection. Sign-in never does.
+    controlling: bool,
+    window: Option<Option<String>>,
     /// What the host says: 0, 1 locked, 2 a permission prompt.
     is: u32,
     hits: Vec<(Hit, FRect)>,
@@ -469,6 +475,10 @@ impl<'a> Locked<'a> {
             hidden: false,
             admin_since: None,
             admin: false,
+            desk: false,
+            missing: false,
+            controlling: false,
+            window: None,
             is: 0,
             hits: vec![],
             focus: Hit::Field,
@@ -504,13 +514,28 @@ impl<'a> Locked<'a> {
     pub fn handover(&mut self, name: &str, system: System) {
         self.prompt.report(None);
         self.desktop = None;
+        self.leave_windows();
         if self.answering() { return }
         let mut next = Self::new(self.creator, &self.address, name, system);
+        next.desk = self.desk;
         if self.refused() {
             next.prompt.refused = true;
             next.says = std::mem::take(&mut self.says);
         }
         *self = next;
+    }
+    /// A prompt can precede the session's first picture. Only that session takes over its connection.
+    pub fn first_picture(&mut self, name: &str, system: System, here: bool) {
+        if !(here && self.controlling && self.allowed) { return self.handover(name, system); }
+        self.prompt.report(None);
+        self.desktop = None;
+        self.paired = matches!(Access::load(&self.address, self.system, None, false), Access::Paired(_));
+    }
+    /// An open prompt can be answered without control of the desktop, but its
+    /// connection no longer waits for a window.
+    pub fn leave_windows(&mut self) {
+        if !self.controlling { return }
+        if self.answering() { self.controlling = false; } else { self.stop(); }
     }
     pub fn verified(&mut self) {
         if self.refused() { self.says.clear(); }
@@ -520,19 +545,23 @@ impl<'a> Locked<'a> {
     }
 
     pub fn show(&mut self) {
-        let prompt = self.is == 2;
+        self.start(false);
+    }
+    fn start(&mut self, take: bool) {
+        let prompt = take || self.is == 2;
         if prompt && self.refused() { return }
         self.prompting = prompt;
         let access = Access::load(&self.address, self.system, None, prompt);
-        if self.link.is_some() && !matches!(access, Access::Paired(_)) {
+        if self.link.is_some() && (!matches!(access, Access::Paired(_)) || self.controlling != (prompt && self.desk)) {
             self.stop();
         }
         if !self.open {
             self.asked = self.kind == PROMPT;
         }
-        (self.open, self.done, self.since) = (true, false, Instant::now());
+        (self.open, self.done, self.since) = (!take, false, Instant::now());
         self.says.clear();
-        if self.link.is_some() {
+        if let Some((link, _)) = &self.link {
+            if take { core::live_locked_tap(link); }
             return;
         }
         if matches!(access, Access::Changed) {
@@ -540,7 +569,10 @@ impl<'a> Locked<'a> {
             self.says = changed(&self.name);
             return;
         }
+        self.controlling = prompt && self.desk;
+        self.seated = false;
         let (link, address) = (Arc::new(core::Locked::default()), self.address.clone());
+        if take { core::live_locked_tap(&link); }
         let (tell, heard) = channel();
         let mine = link.clone();
         thread::spawn(move || {
@@ -567,13 +599,14 @@ impl<'a> Locked<'a> {
     pub fn keeps(&self, e: &Event) -> bool {
         !self.open && matches!(e, Event::KeyDown { .. } | Event::TextInput { .. }) && rest(Instant::now())
     }
-    fn stop(&mut self) {
+    pub fn stop(&mut self) {
         if let Some((link, _)) = self.link.take() {
             core::live_locked_stop(&link);
         }
         self.shut();
         self.clear();
         self.seated = false;
+        self.controlling = false;
     }
     fn clear(&mut self) {
         self.hits.clear();
@@ -609,7 +642,7 @@ impl<'a> Locked<'a> {
         }
         // Updating the keeper can close the prompt link before Gone arrives.
         let refused = self.refused();
-        if self.prompt.report(session) && self.answering() { self.leave(); }
+        if self.prompt.report(session) && self.answering() && !self.controlling { self.leave(); }
         if refused && !self.refused() { self.says.clear(); }
         self.desktop = (session == Some(0)).then(|| self.desktop.unwrap_or_else(Instant::now));
         let desktop = self.desktop.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
@@ -620,7 +653,7 @@ impl<'a> Locked<'a> {
             fresh = true;
         }
         if self.is != is {
-            if is != 0 && self.open && !self.answering() { self.stop(); }
+            if self.controlling && is == 1 || !self.controlling && is != 0 && self.open && !self.answering() { self.stop(); }
             (self.is, self.hidden, fresh) = (is, false, true);
             if is == 0 && !self.answering() && !self.refused() {
                 self.says.clear();
@@ -631,6 +664,7 @@ impl<'a> Locked<'a> {
             match heard {
                 Heard::Ready => (self.seated, self.since) = (true, Instant::now()),
                 Heard::Begin { kind, size, layout } => {
+                    if self.controlling && kind == PROMPT { self.open = true; }
                     self.layout = layout;
                     // What was typed for the screen before could go to another one.
                     // The lock screen is the same one after its clock.
@@ -668,7 +702,13 @@ impl<'a> Locked<'a> {
                     self.clear();
                     (self.password.0, self.back) = (typed, true);
                 }
+                Heard::Gone if self.controlling => {
+                    self.shut();
+                    self.clear();
+                    self.says.clear();
+                }
                 Heard::Gone => self.leave(),
+                Heard::Nothing(_) if self.controlling && !self.open => {}
                 Heard::Nothing(3) => {
                     self.password.wipe();
                     self.shut();
@@ -715,7 +755,10 @@ impl<'a> Locked<'a> {
     }
     fn over(&mut self, end: End) {
         let (shown, signing_in, name) = (self.open, matches!(self.kind, SIGN_IN | KEYBOARD), self.name.clone());
+        // The notice then says how to allow this device again.
+        if self.controlling && !shown && matches!(end, End::Refused) { self.allowed = false; }
         self.link = None;
+        self.controlling = false;
         self.shut();
         self.clear();
         self.seated = false;
@@ -770,6 +813,7 @@ impl<'a> Locked<'a> {
             }
             Hit::Send => self.send(),
             Hit::Open => self.show(),
+            Hit::Take => self.start(true),
             Hit::Dismiss if !self.says.is_empty() => self.says.clear(),
             Hit::Dismiss => self.hidden = true,
         }
@@ -781,8 +825,16 @@ impl<'a> Locked<'a> {
         (self.ready && self.picture.is_some() && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h)
             .then(|| (((x - r.x) / r.w * self.size.0 as f32) as u16, ((y - r.y) / r.h * self.size.1 as f32) as u16))
     }
+    pub fn background(e: &Event) -> bool {
+        matches!(e, Event::AppDidEnterBackground { .. }
+            | Event::Window { win_event: sdl3::event::WindowEvent::Hidden | sdl3::event::WindowEvent::Minimized, .. })
+    }
     /// `k`: event units a point. True: it was for the page or the notice.
     pub fn event(&mut self, e: &Event, k: f32) -> bool {
+        if Self::background(e) {
+            self.leave_windows();
+            return false;
+        }
         let hit = |hits: &[(Hit, FRect)], x: f32, y: f32| {
             hits.iter().find(|(_, r)| super::cursor::inside(*r, (x, y))).map(|h| h.0)
         };
@@ -793,10 +845,13 @@ impl<'a> Locked<'a> {
                 Event::MouseButtonUp { x, y, .. } => (x, y, true),
                 _ => return false,
             };
-            let Some(hit) = hit(&self.hits, x / k, y / k) else { return false };
-            if up {
-                self.press(hit);
+            let here = hit(&self.hits, x / k, y / k);
+            if !up {
+                self.buttons.control = here;
+                return here.is_some();
             }
+            let Some(began) = self.buttons.control.take() else { return false };
+            if here == Some(began) { self.press(began); }
             return true;
         }
         match e {
@@ -873,19 +928,35 @@ impl<'a> Locked<'a> {
         self.hits.iter().any(|(_, r)| super::cursor::inside(*r, p))
     }
 
-    /// Time on the ordinary desktop, independent of the lock screen's state.
-    pub fn admin_front(&mut self, on: bool, now: f64) -> bool {
-        let show = if on {
+    pub fn attach(&self, live: &mut laminar_live::Live) -> Result<()> {
+        let link = self.link.as_ref().filter(|_| self.controlling).map(|(l, _)| l.as_ref());
+        ensure!(core::live_locked_control(live, link) >= 0, "input failed");
+        Ok(())
+    }
+
+    pub fn admin_front(&mut self, on: bool, now: f64, program: &mut Option<String>) -> bool {
+        let window = self.link.as_ref().and_then(|(l, _)| l.window());
+        // Ready can precede the first Begin. Give it the same second.
+        let missing = self.controlling && self.seated && window.is_none()
+            && self.since.elapsed() >= Duration::from_secs(1);
+        let changed = self.window != window || self.missing != missing;
+        if changed {
+            self.missing = missing;
+            *program = window.clone().flatten();
+            self.window = window;
+        }
+        let show = if program.is_none() && (on || self.window.is_some()) {
             now - *self.admin_since.get_or_insert(now) >= 1.
         } else {
             self.admin_since = None;
             false
         };
-        if self.admin == show {
-            return false;
-        }
+        if self.admin == show && !changed { return false; }
         self.admin = show;
-        self.hidden = false;
+        if !self.open && self.is == 0 {
+            self.hidden = false;
+            self.hits.clear();
+        }
         true
     }
 
@@ -905,21 +976,26 @@ impl<'a> Locked<'a> {
         } else if self.is != 0 && !self.hidden {
             notice_words(&self.name, self.is, if self.is == 1 { self.paired } else { self.allowed && !self.refused() })
         } else if self.admin && !self.hidden {
-            let title = tr!("A window on {name} is running as administrator", name = self.name);
-            let more = tr!("Laminar can’t control it. Click another window or the taskbar.");
             low = 64.; // the taskbar stays free
-            (format!("{title}\n{more}"), None)
+            admin_words(&self.name, self.desk && !self.missing, self.allowed)
         } else {
             return Ok(());
         };
         let (first, more) = text.split_once('\n').unwrap_or((&text, ""));
         let (f, small, strong) = (Font::Semi(14), Font::Ui(13), Font::Semi(14));
-        let words = p.measure(first, f)?.0.max(if more.is_empty() { 0. } else { p.measure(more, small)?.0 });
         let act = match action {
             Some(a) => p.measure(a, strong)?.0 + 30.,
             None => 0.,
         };
-        let (tall, gap) = (if more.is_empty() { 48. } else { 58. }, if act > 0. { 14. } else { 0. });
+        let gap = if act > 0. { 14. } else { 0. };
+        let room = (w - 94. - act - gap).max(80.);
+        let title = hud::wrap(p, first, f, room, usize::MAX)?;
+        let mut lines = Vec::new();
+        for line in more.lines() { lines.extend(hud::wrap(p, line, small, room, usize::MAX)?); }
+        let mut words = 0f32;
+        for line in &title { words = words.max(p.measure(line, f)?.0); }
+        for line in &lines { words = words.max(p.measure(line, small)?.0); }
+        let tall = (18. + 21. * title.len() as f32 + 19. * lines.len() as f32).max(48.);
         let wide = 18. + words + gap + act + 6. + 28. + 10.;
         let mut r = FRect::new((w - wide) / 2., h - low - tall, wide, tall);
         // In a narrow window it moves up above the bar.
@@ -928,19 +1004,21 @@ impl<'a> Locked<'a> {
         }
         hud::bubble(c, p, r, 24., 1.)?;
         let mid = r.y + tall / 2.;
-        if more.is_empty() {
-            let th = p.measure(first, f)?.1;
-            p.text(c, first, r.x + 18., mid - th / 2., f, MIST)?;
-        } else {
-            p.text(c, first, r.x + 18., mid - 20., f, MIST)?;
-            p.text(c, more, r.x + 18., mid + 1., small, HAZE)?;
+        let mut y = if tall == 48. { mid - p.measure(first, f)?.1 / 2. } else { r.y + 9. };
+        for line in title {
+            p.text(c, &line, r.x + 18., y, f, MIST)?;
+            y += 21.;
+        }
+        for line in lines {
+            p.text(c, &line, r.x + 18., y, small, HAZE)?;
+            y += 19.;
         }
         if let Some(a) = action {
             let b = FRect::new(r.x + 18. + words + gap, mid - 16., act, 32.);
             p.rrect(c, b, 16., FLOW)?;
             let th = p.measure(a, strong)?.1;
             p.center_text(c, a, b.x + b.w / 2., mid - th / 2., strong, ABYSS)?;
-            self.hits.push((Hit::Open, b));
+            self.hits.push((if self.is == 0 { Hit::Take } else { Hit::Open }, b));
         }
         let x = FRect::new(r.x + r.w - 38., mid - 16., 28., 32.);
         p.icon(c, "xmark", x.x + 14., mid, 14., HAZE)?;
@@ -1088,7 +1166,9 @@ impl<'a> Locked<'a> {
     /// For the pictures of `bar_shot`.
     pub fn example(&mut self, what: &str, picture: Option<String>) -> Result<()> {
         self.name = "Office PC".into();
-        if what == "admin" {
+        if matches!(what, "admin" | "take" | "denied") {
+            self.desk = what != "admin";
+            self.allowed = what == "take";
             self.admin = true;
             return Ok(());
         }
@@ -1164,6 +1244,30 @@ fn the_mark_only_moves_a_picture_that_needs_room() {
     assert_eq!(prompt_inset(1280., 800., 1280., 800., 190.), 0.);
     assert_eq!(prompt_inset(640., 240., 1280., 800., 190.), 72.);
     assert_eq!(prompt_inset(400., 800., 1280., 800., 0.), 0.);
+}
+
+fn admin_words(name: &str, desk: bool, allowed: bool) -> (String, Option<&'static str>) {
+    let title = tr!("A window on {name} is running as administrator", name = name);
+    if !desk {
+        let more = tr!("Laminar can’t control it. Click another window or the taskbar.");
+        (format!("{title}\n{more}"), None)
+    } else if allowed {
+        (title, Some(tr!("Take control")))
+    } else {
+        let more = tr!("This device can’t control it. Click another window or the taskbar.");
+        let allow = tr!("On {name}, choose “Allow administrator access” under Paired devices.", name = name);
+        (format!("{title}\n{more}\n{allow}"), None)
+    }
+}
+
+#[test]
+fn administrator_notices() {
+    let title = "A window on PC is running as administrator"; // English
+    assert_eq!(admin_words("PC", true, true), (title.into(), Some("Take control"))); // English
+    assert_eq!(admin_words("PC", true, false), (format!("{title}\nThis device can’t control it. Click another window or the taskbar.\nOn PC, choose “Allow administrator access” under Paired devices."), None)); // English
+    for allowed in [true, false] {
+        assert_eq!(admin_words("PC", false, allowed), (format!("{title}\nLaminar can’t control it. Click another window or the taskbar."), None)); // English
+    }
 }
 
 fn notice_words(name: &str, is: u32, allowed: bool) -> (String, Option<&'static str>) {
@@ -1356,6 +1460,34 @@ fn the_linux_page_uses_only_the_current_pairing_and_screen() -> Result<()> {
     let mut c = sdl.video()?.window("test", 800, 500).hidden().build()?.into_canvas();
     let creator = c.texture_creator();
     let mut p = Painter::new(&creator, 1.);
+    let mut admin = Locked::new(&creator, address, "desk", System::Windows);
+    let mut program = None;
+    (admin.desk, admin.allowed) = (true, true);
+    assert!(!admin.admin_front(true, 1., &mut program));
+    assert!(admin.admin_front(true, 2., &mut program));
+    let mut take = |page: &mut Locked| -> Result<bool> {
+        page.notice(&mut c, &mut p, (480., 500.), FRect::new(0., 0., 0., 0.))?;
+        Ok(page.hits.iter().any(|(h, _)| *h == Hit::Take))
+    };
+    assert!(take(&mut admin)?);
+    admin.allowed = false;
+    assert!(!take(&mut admin)?);
+    admin.allowed = true;
+    // A seated hand which serves no window. A later prompt uses that seat.
+    let (tell, heard) = channel();
+    admin.link = Some((Arc::default(), heard));
+    (admin.seated, admin.controlling) = (true, true);
+    admin.since = Instant::now() - Duration::from_secs(2);
+    assert!(admin.admin_front(true, 3., &mut program));
+    assert!(!take(&mut admin)?);
+    tell.send(Heard::Begin { kind: PROMPT, size: (640, 400), layout: String::new() }).unwrap();
+    assert!(admin.poll(Some(2)) && admin.open);
+    tell.send(Heard::Gone).unwrap();
+    assert!(admin.poll(Some(0)) && !admin.open && admin.link.is_some());
+    tell.send(Heard::Over(End::Lost)).unwrap();
+    assert!(admin.poll(Some(0)) && admin.link.is_none());
+    assert!(admin.admin_front(true, 4., &mut program));
+    assert!(take(&mut admin)?);
     let mut page = Locked::new(&creator, address, "desk", system);
     page.show();
     assert!(!page.open && page.says.contains("different computer")); // English

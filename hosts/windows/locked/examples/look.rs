@@ -4,6 +4,8 @@
 //! and the public key of the paired PC (32).
 //!
 //!     look make FILE PC_KEY   make a test device for pc.json's key and print its public keys
+//!     look desk HOST FILE [bare]   read commands on stdin, for a version 6 test PC
+//!     look session DIR PUBLIC_KEY LEFT TOP RIGHT BOTTOM   test host until Enter
 //!     look page HOST FILE FOLDER [MS ACTION ...]   exercise the viewer core on one VM prompt
 //!     look paired HOST FILE FOLDER [ASK...]   sign in with the pairing alone
 //!     look mac HOST FILE FOLDER [ASK...]      the same at a Mac's login window
@@ -18,6 +20,11 @@
 //! the screen before), hold (says nothing more, but stays).
 //! With NOT=1 in the environment no picture is kept, except one with a bright
 //! magenta spot: a test paints the ordinary desktop so, and none may come.
+#[path = "look/desk.rs"]
+mod desk;
+#[cfg(windows)]
+#[path = "../../../../core/live/src/login/seat.rs"]
+mod seat;
 use laminar_keeper::PORT;
 use laminar_locked::{
     allow::login,
@@ -320,6 +327,18 @@ fn main() -> Done {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match &args.iter().map(|s| &**s).collect::<Vec<_>>()[..] {
         ["make", file, pc] => make(file, pc),
+        ["desk", host, file] => desk::run(host, file, true),
+        ["desk", host, file, "bare"] => desk::run(host, file, false),
+        #[cfg(windows)]
+        ["session", dir, public, l, t, r, b] => {
+            let key = login::decode(public).map_err(|_| "bad public key")?;
+            let data = laminar_locked::allow::session(&key, [l.parse()?, t.parse()?, r.parse()?, b.parse()?]);
+            let _file = seat::publish(&Path::new(dir).join(laminar_locked::allow::SESSION), &data)?;
+            println!("In control until Enter");
+            std::io::stdin().read_line(&mut String::new())?;
+            Ok(())
+        }
+        ["desk" | "session", ..] => Err("look desk HOST FILE [bare] | look session DIR PUBLIC_KEY LEFT TOP RIGHT BOTTOM (Windows)".into()),
         ["page", host, file, folder, args @ ..] => page(host, file, Path::new(folder), args),
         [mode @ ("paired" | "mac"), host, file, folder, asks @ ..] => look(host, file, Path::new(folder), asks, mode),
         [host, file, folder, asks @ ..] => look(host, file, Path::new(folder), asks, "prompt"),

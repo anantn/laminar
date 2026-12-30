@@ -340,7 +340,14 @@ mod setup {
     /// A closed account's folder. False: a program has a file in it open, and it stays closed.
     fn clean(to: &Path, account: &Path) -> bool {
         let gone = to.join(format!("removing-{}-{}", std::process::id(), account.file_name().unwrap_or_default().display()));
-        if account.symlink_metadata().is_ok() && fs::rename(account, &gone).is_err() { return false; }
+        // The host looks for a closed folder once a second. Give it time
+        // to close the session file, even when it missed the first look.
+        for attempt in 0..=60 {
+            if account.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                || fs::rename(account, &gone).is_ok() { break; }
+            if attempt == 60 { return false; }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         // Out of the hand's sight. Also those that an earlier try has left.
         for old in fs::read_dir(to).into_iter().flatten().filter_map(Result::ok).filter(|d| d.file_name().to_string_lossy().starts_with("removing-")) {
             let _ = rights(&old.path(), "D:P(A;;FA;;;BA)").and_then(|_| Ok(fs::remove_dir_all(old.path())?));

@@ -1232,7 +1232,13 @@ int main(int argc, char **argv) try {
       cursor.report(live.get(), monitor, position, input.get());
       return true;
     };
+    bool seated = false;
     io.service = [&](uint64_t now) {
+      // Only the main stream, after live_host_run has granted control.
+      if (!seated && input && !beside) {
+        seated = true;
+        if (Foreground::ordinaryHost()) live_login_display(live.get(), reinterpret_cast<uintptr_t>(monitor));
+      }
       boost.pump(now);
       if (now - pairingsChecked > 1000000000ull) {
         pairingsChecked = now;
@@ -1326,6 +1332,7 @@ int main(int argc, char **argv) try {
       logged("Session ended: %s\n", e.what());
       live_end(live.get(), 5);
     }
+    if (seated) live_login_display(live.get(), 0);
     mute.reset();
     input.reset();
     pointerGuard.reset();

@@ -10,9 +10,10 @@ use crate::{
     jpeg,
     line::{Dial, Key, Line, Public},
     person,
-    say::{Ask, Key as Press, Kind, Picture, STEPS, Screen, Spot, Tell, Text, Why},
+    say::{Ask, Down, Input, Key as Press, Kind, Picture, STEPS, Screen, Spot, Tell, Text, Why, Word},
     sure,
 };
+use std::collections::VecDeque;
 
 /// Milliseconds after a screen is first seen in which nothing answers it. A tap
 /// meant for what was there before would land on it.
@@ -28,7 +29,8 @@ pub enum Show {
     /// The place is ours. Something may be up already, or later.
     Ready,
     Busy,
-    /// Forget the screen before. Show this one when its first picture is whole.
+    /// Forget the screen before. For a window see View::control. Otherwise
+    /// show this screen when its first picture is whole.
     Begin { kind: Kind, width: u16, height: u16, layout: String },
     /// Draw it over what is there. After the last part call [View::shown] with
     /// this picture, once it is on the screen.
@@ -74,9 +76,122 @@ enum Access {
     Windows,
     Prompt { sign: bool },
 }
+#[derive(Debug, PartialEq)]
+pub enum Control<'a> {
+    Tap,
+    InControl(&'a str),
+    Gone,
+}
+
+#[derive(Default)]
+struct Desk {
+    program: String,
+    control: bool,
+    down: Down,
+    sent: Down,
+    arm_buttons: u8,
+    place: Option<(u16, u16)>,
+    host: Vec<Input>,
+    queue: VecDeque<Input>,
+    next_move: u64,
+    report: u64,
+}
+impl Desk {
+    /// Keys go another way only to and from Front and a prompt. Between an
+    /// ordinary window and Over they and an ordinary drag go on untouched.
+    fn turns(kind: Option<Kind>) -> bool {
+        matches!(kind, Some(Kind::Front | Kind::Prompt))
+    }
+    fn change(&mut self, before: Option<Kind>, kind: Option<Kind>) {
+        self.queue.clear();
+        self.sent = Down::default();
+        // The hand ends the old number independently.
+        let arm = std::mem::take(&mut self.arm_buttons);
+        if !Self::turns(before) && !Self::turns(kind) {
+            self.host.extend(Down { buttons: arm, keys: vec![] }.presses(false));
+            return;
+        }
+        // Release on both ways.
+        let ups = self.down.presses(false);
+        self.host.extend(ups.iter().cloned());
+        if kind == Some(Kind::Prompt) {
+            self.place = None;
+            return;
+        }
+        let arm = kind.filter(|_| self.control);
+        self.queue.extend(ups.into_iter().filter(|i| arm.is_some_and(|k| k.takes(i))));
+        let modifiers = self.down.presses(true);
+        if arm == Some(Kind::Front) {
+            self.queue.extend(modifiers);
+        } else {
+            self.host.extend(modifiers);
+        }
+    }
+    fn route(&mut self, kind: Option<Kind>, mut input: Input) -> Result<bool> {
+        if kind == Some(Kind::Prompt) {
+            if matches!(input, Input::Physical { down: false, .. } | Input::Button { down: false, .. }) {
+                self.down.note(&input);
+            }
+            return Ok(true);
+        }
+        // Another button can still be down by the ordinary way.
+        let ordinary = self.down.buttons & !self.arm_buttons != 0;
+        self.down.note(&input);
+        match input {
+            Input::Place(x, y) => self.place = Some((x, y)),
+            Input::Step(..) => self.place = None,
+            _ => {}
+        }
+        if !self.control { return Ok(false); }
+        if kind == Some(Kind::Over) {
+            match &mut input {
+                Input::Place(..) | Input::Step(..) if self.arm_buttons == 0 => return Ok(false),
+                Input::Button { button, down: false, .. } if self.arm_buttons & (1 << *button) == 0 => return Ok(false),
+                Input::Button { down: true, .. } | Input::Wheel { .. } if ordinary => return Ok(false),
+                Input::Button { modifiers, .. } | Input::Wheel { modifiers, .. } => *modifiers = 0,
+                _ => {}
+            }
+            // A press can overtake a move sent by the ordinary host.
+            if matches!(input, Input::Button { down: true, .. } | Input::Wheel { .. })
+                && let Some((x, y)) = self.place
+            {
+                self.push(Input::Place(x, y))?;
+            }
+        }
+        if !kind.is_some_and(|k| k.takes(&input)) { return Ok(false); }
+        if let Input::Button { button, down, .. } = input {
+            if down { self.arm_buttons |= 1 << button; } else { self.arm_buttons &= !(1 << button); }
+        }
+        self.push(input)?;
+        Ok(true)
+    }
+    fn push(&mut self, input: Input) -> Result<()> {
+        // Only neighbours combine. A click must see the place before it.
+        match (self.queue.back_mut(), &input) {
+            (Some(last @ (Input::Place(..) | Input::Step(..))), Input::Place(..)) => {
+                *last = input;
+                return Ok(());
+            }
+            (Some(Input::Step(x, y)), Input::Step(dx, dy)) => {
+                let step = Input::Step(x.saturating_add(*dx), y.saturating_add(*dy));
+                if step == Input::Step(0, 0) || step.valid() {
+                    self.queue.pop_back();
+                    if step != Input::Step(0, 0) { self.queue.push_back(step); }
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        sure(self.queue.len() < 256)?;
+        self.queue.push_back(input);
+        Ok(())
+    }
+}
+
 pub struct View {
     step: Step,
     access: Access,
+    desk: Option<Desk>,
     up: Option<Up>,
     /// The highest number a picture had, of any screen.
     last: Option<Picture>,
@@ -89,7 +204,7 @@ impl View {
     fn new(key: &Key, pc: &Public, now: u64, access: Access) -> Result<(View, Vec<u8>)> {
         let (dial, first) = Dial::new(key, pc)?;
         let step = Step::Dialing(dial, now + ANSWER);
-        Ok((View { step, access, up: None, last: None, said: now, asked: now, heard: now }, first.to_vec()))
+        Ok((View { step, access, desk: None, up: None, last: None, said: now, asked: now, heard: now }, first.to_vec()))
     }
     pub fn login(key: &Key, host: &Public, now: u64) -> Result<(View, Vec<u8>)> {
         Self::new(key, host, now, Access::Login)
@@ -100,10 +215,16 @@ impl View {
     pub fn prompt(key: &Key, pc: &Public, now: u64, sign: bool) -> Result<(View, Vec<u8>)> {
         Self::new(key, pc, now, Access::Prompt { sign })
     }
-    fn say(&mut self, ask: Ask, now: u64) -> Result<Vec<u8>> {
+    /// Use zero without a service hint. Older services get the prompt path unchanged.
+    pub fn desk(key: &Key, pc: &Public, now: u64, sign: bool, version: u32) -> Result<(View, Vec<u8>)> {
+        let (mut view, first) = Self::prompt(key, pc, now, sign)?;
+        if version >= 6 { view.desk = Some(Desk::default()); }
+        Ok((view, first))
+    }
+    fn say(&mut self, ask: impl Into<Word>, now: u64) -> Result<Vec<u8>> {
         let (Step::Asking(line) | Step::Asked(line, _) | Step::Seated(line)) = &mut self.step else { return Err(Bad) };
         self.said = now;
-        line.seal(&ask.write()?)
+        line.seal(&ask.into().write()?)
     }
     /// A record from the PC. Gives a record to send, and what to show. After an
     /// error the connection is over.
@@ -118,13 +239,17 @@ impl View {
         let mut line = match std::mem::replace(&mut self.step, Step::Over) {
             Step::Dialing(dial, _) => {
                 let (line, mark) = dial.finish(record)?;
+                let ask = match self.access {
+                    Access::Windows => Word::Ask(Ask::Paired),
+                    Access::Prompt { .. } if self.desk.is_some() => Word::Desk,
+                    _ => Word::Ask(Ask::Here),
+                };
                 if !matches!(self.access, Access::Prompt { sign: true }) {
                     self.step = Step::Asked(line, now + ANSWER);
-                    let ask = if matches!(self.access, Access::Windows) { Ask::Paired } else { Ask::Here };
                     return Ok((Some(self.say(ask, now)?), None));
                 }
                 self.step = Step::Asking(line);
-                let here = self.say(Ask::Here, now)?;
+                let here = self.say(ask, now)?;
                 return Ok((Some(here), Some(Show::Agree(person::connecting(&mark)))));
             }
             // Nothing is told to a person who hasn't agreed.
@@ -152,16 +277,20 @@ impl View {
             Tell::Still => return Ok((None, None)),
             Tell::Begin { screen, kind, width, height, layout } => {
                 sure(match self.access {
-                    Access::Prompt { .. } => kind == Kind::Prompt,
+                    Access::Prompt { .. } => kind == Kind::Prompt || self.desk.is_some() && kind.window(),
                     Access::Login => matches!(kind, Kind::SignIn | Kind::Keyboard),
                     Access::Windows => matches!(kind, Kind::Lock | Kind::SignIn),
                 })?;
+                if let Some(desk) = &mut self.desk {
+                    desk.program.clone_from(&layout);
+                    desk.change(self.up.as_ref().map(|u| u.kind), Some(kind));
+                }
                 let size = (width, height);
                 self.up = Some(Up { screen, kind, size, coming: None, whole: None, shown: None, since: 0, next_click: 0 });
                 Show::Begin { kind, width, height, layout }
             }
             Tell::Part { screen, picture, x, y, last, jpeg } => {
-                let up = self.up.as_mut().filter(|up| up.screen == screen).ok_or(Bad)?;
+                let up = self.up.as_mut().filter(|up| up.screen == screen && !up.kind.window()).ok_or(Bad)?;
                 let come = match up.coming {
                     Some((it, come)) => sure(it == picture).map(|()| come)?,
                     // The next one, and only once the person sees the last.
@@ -183,7 +312,8 @@ impl View {
                 Show::Part { picture, x, y, last, jpeg }
             }
             Tell::Gone => {
-                self.up = None;
+                let before = self.up.take().map(|u| u.kind);
+                if let Some(desk) = &mut self.desk { desk.change(before, None); }
                 Show::Gone
             }
             Tell::Nothing(why) => Show::Nothing(why),
@@ -245,6 +375,43 @@ impl View {
         };
         self.say(ask, now).map(Some)
     }
+    pub fn control(&self) -> Control<'_> {
+        let Some(desk) = &self.desk else { return Control::Gone };
+        if !self.up.as_ref().is_some_and(|u| u.kind.window()) { return Control::Gone; }
+        if desk.control { Control::InControl(&desk.program) } else { Control::Tap }
+    }
+    /// The person tapped, or the caller knows this follows their own Yes.
+    pub fn tap(&mut self) {
+        if let Some(desk) = &mut self.desk && !desk.control {
+            desk.control = true;
+            if let Some(up) = &self.up { desk.change(Some(up.kind), Some(up.kind)); }
+        }
+    }
+    /// Send these by the ordinary host after Begin, Gone, tap or end, before more input.
+    pub fn ordinary(&mut self) -> Vec<Input> {
+        self.desk.as_mut().map_or_else(Vec::new, |d| std::mem::take(&mut d.host))
+    }
+    /// Feed both ways here. False means send it by the ordinary host. End on error.
+    pub fn input(&mut self, input: Input) -> Result<bool> {
+        let Some(desk) = &mut self.desk else { return Ok(false) };
+        sure(input.valid() && !matches!(input, Input::Held(_)))?;
+        let result = desk.route(self.up.as_ref().map(|u| u.kind), input);
+        if result.is_err() { self.end(); }
+        result
+    }
+    /// Drain until None. Retry in 8 ms for a waiting move.
+    pub fn next_input(&mut self, now: u64) -> Result<Option<Vec<u8>>> {
+        let (Some(desk), Some(up)) = (&mut self.desk, &self.up) else { return Ok(None) };
+        if matches!(desk.queue.front(), Some(Input::Place(..) | Input::Step(..))) {
+            let paired = up.kind == Kind::Over && matches!(desk.queue.front(), Some(Input::Place(..)))
+                && matches!(desk.queue.get(1), Some(Input::Button { down: true, .. } | Input::Wheel { .. }));
+            if now < desk.next_move && !paired { return Ok(None); }
+            desk.next_move = now + 8;
+        }
+        let Some(input) = desk.queue.pop_front() else { return Ok(None) };
+        desk.sent.note(&input);
+        self.say(Word::Input(up.screen, input), now).map(Some)
+    }
     /// Call this about every second. A word now and then keeps the place, and
     /// shows that the PC is there: it answers it. An error when it isn't.
     pub fn tick(&mut self, now: u64) -> Result<Option<Vec<u8>>> {
@@ -258,15 +425,28 @@ impl View {
             self.end();
             return Err(Bad);
         }
-        let seated = matches!(self.step, Step::Seated(_));
-        if !seated || now < self.asked + ALIVE || now < self.said.min(self.heard) + ALIVE {
-            return Ok(None);
+        if let (Some(desk), Some(up)) = (&mut self.desk, &self.up)
+            && now >= desk.report && !desk.sent.empty()
+        {
+            desk.report = now + 1_000;
+            let ask = Word::Input(up.screen, Input::Held(desk.sent.clone()));
+            return self.say(ask, now).map(Some);
         }
-        self.asked = now;
-        self.say(Ask::Still, now).map(Some)
+        let seated = matches!(self.step, Step::Seated(_));
+        if seated && now >= self.asked + ALIVE && now >= self.said.min(self.heard) + ALIVE {
+            self.asked = now;
+            return self.say(Ask::Still, now).map(Some);
+        }
+        Ok(None)
     }
     pub fn end(&mut self) {
-        (self.step, self.up) = (Step::Over, None);
+        self.step = Step::Over;
+        let before = self.up.take().map(|u| u.kind);
+        if let Some(desk) = &mut self.desk {
+            // What waits for ordinary() stays: an error may have ended it already.
+            desk.change(before, before.filter(|&k| k == Kind::Prompt));
+            *desk = Desk { host: std::mem::take(&mut desk.host), ..Desk::default() };
+        }
     }
 }
 
@@ -298,7 +478,9 @@ pub(crate) mod tests {
             let key = Key::new();
             let pc = key.public;
             let mut hand = crate::hand::tests::with_key(key, &[&v]);
-            let (view, first) = if kind == Kind::Prompt {
+            let (view, first) = if kind.window() {
+                View::desk(&v.key, &pc, 1000, true, 6)
+            } else if kind == Kind::Prompt {
                 View::prompt(&v.key, &pc, 1000, true)
             } else {
                 hand.windows(&Default::default(), None, vec![PairedDevice { key: v.key.public }]);
@@ -351,6 +533,304 @@ pub(crate) mod tests {
         fn act(&mut self, act: Act) -> Vec<Ask> {
             self.view.act(act, self.now).unwrap().map_or(vec![], |record| self.pass(record))
         }
+    }
+
+    #[test]
+    fn only_version_six_gets_desk_and_only_desk_takes_windows() {
+        let (mine, pc) = (Key::new(), Key::new());
+        for (version, sign) in [(0, false), (5, true), (6, true), (7, false)] {
+            let (mut view, first) = View::desk(&mine, &pc.public, 0, sign, version).unwrap();
+            let (_, answer, mut line, _) = line::answer(&first, &pc, &[mine.public]).unwrap();
+            let (first, show) = view.hear(&answer, 1).unwrap();
+            let request = if version >= 6 { Word::Desk } else { Word::Ask(Ask::Here) };
+            assert_eq!(Word::read(&line.open(&first.unwrap()).unwrap()), Ok(request));
+            assert_eq!(matches!(show, Some(Show::Agree(_))), sign);
+            if sign { view.agreed(vec![1], 1).unwrap(); }
+            let mut pair = (view, line);
+            tell(&mut pair, Tell::Ready).unwrap();
+            let window = Tell::Begin { screen: 1, kind: Kind::Front, width: 0, height: 0, layout: "A".into() };
+            assert_eq!(tell(&mut pair, window).is_ok(), version >= 6);
+            if version >= 6 {
+                assert_eq!(tell(&mut pair, part(1, 1, (0, 0, 1, 1), true)), Err(Bad));
+                assert_eq!(pair.0.control(), Control::Gone);
+            }
+        }
+    }
+
+    impl Pair {
+        fn window(&mut self, front: bool) {
+            let served = 3;
+            let front = if front { served } else { 5 };
+            let done = self.hand.window(crate::hand::Window { front, served }, "A\u{202e}B", true, false, self.now);
+            self.back(done);
+        }
+        fn arm(&mut self, record: Vec<u8>) -> Vec<Input> {
+            let mut inputs = vec![];
+            let out = self.hand.receive(1, &record, self.now, |_, _, i| inputs.push(i));
+            assert!(self.back(out).is_empty());
+            inputs
+        }
+        fn drain(&mut self) -> Vec<Input> {
+            let mut inputs = vec![];
+            while let Some(record) = self.view.next_input(self.now).unwrap() {
+                inputs.extend(self.arm(record));
+            }
+            inputs
+        }
+    }
+    fn key(down: bool) -> Input {
+        Input::Physical { key: 9, down, modifiers: 0 }
+    }
+    fn button(down: bool) -> Input {
+        Input::Button { button: 0, down, modifiers: 0 }
+    }
+
+    #[test]
+    fn a_window_waits_for_a_tap_and_a_prompt_waits_for_a_picture() {
+        let mut p = Pair::for_screen(Kind::Front);
+        p.agree();
+        p.window(true);
+        assert_eq!(p.view.control(), Control::Tap);
+        assert!(!p.view.input(Input::Place(1, 1)).unwrap());
+        assert!(p.drain().is_empty() && !p.view.ready(p.now));
+        p.view.tap();
+        assert_eq!(p.view.control(), Control::InControl("AB"));
+        assert!(p.view.input(key(true)).unwrap());
+        p.look(Some((Kind::Prompt, 1)));
+        assert!(p.drain().is_empty());
+        assert_eq!(p.view.ordinary(), [key(false)]);
+        assert_eq!(p.view.control(), Control::Gone);
+        assert!(p.act(Act::Answer(true)).is_empty());
+        let picture = p.paint();
+        let shown = p.view.shown(picture, p.now).unwrap().unwrap();
+        p.pass(shown);
+        p.now += LOOK;
+        assert!(matches!(p.act(Act::Answer(true))[..], [Ask::Answer(_, true)]));
+        p.view.input(key(false)).unwrap();
+        p.window(true);
+        assert_eq!(p.view.control(), Control::InControl("AB"));
+        assert!(p.view.input(button(true)).unwrap());
+        assert_eq!(p.drain(), [button(true)]);
+        p.view.end();
+        assert_eq!(p.view.control(), Control::Gone);
+        assert_eq!(p.view.ordinary(), [button(false)]);
+        assert!(p.drain().is_empty());
+    }
+
+    #[test]
+    fn closing_after_a_timeout_keeps_the_releases() {
+        let mut p = Pair::for_screen(Kind::Front);
+        p.agree();
+        p.window(true);
+        p.view.tap();
+        p.view.input(button(true)).unwrap();
+        p.view.input(key(true)).unwrap();
+        p.drain();
+        assert_eq!(p.view.tick(p.now + SILENT), Err(Bad));
+        p.view.end();
+        assert_eq!(p.view.ordinary(), [button(false), key(false)]);
+        assert!(p.view.ordinary().is_empty());
+    }
+
+    #[test]
+    fn an_ordinary_drag_crosses_a_window_untouched() {
+        let win = |down| Input::Physical { key: 227, down, modifiers: down as u8 };
+        let other = |down| Input::Button { button: 1, down, modifiers: 0 };
+        let wheel = Input::Wheel { x: 0, y: 3, phase: 1, momentum: 0, modifiers: 0 };
+        for tapped in [false, true] {
+            let mut p = Pair::for_screen(Kind::Over);
+            p.agree();
+            if tapped { p.view.tap(); }
+            for input in [button(true), key(true), win(true)] { assert!(!p.view.input(input).unwrap()); }
+            for _ in 0..2 {
+                p.window(false);
+                for input in [Input::Step(1, 2), other(true), wheel.clone(), other(false)] {
+                    assert!(!p.view.input(input).unwrap());
+                }
+                p.look(None);
+            }
+            p.window(false);
+            assert!(!p.view.input(button(false)).unwrap());
+            assert!(p.view.ordinary().is_empty() && p.drain().is_empty());
+            assert_eq!(p.view.input(Input::Button { button: 0, down: true, modifiers: 8 }).unwrap(), tapped);
+            assert_eq!(p.drain(), if tapped { vec![button(true)] } else { vec![] });
+            // Only what went down through the arm is let go of, also when the connection ends.
+            p.view.end();
+            assert_eq!(p.view.ordinary(), if tapped { vec![button(false)] } else { vec![] });
+        }
+    }
+
+    #[test]
+    fn a_tap_in_front_lets_go_of_what_the_ordinary_host_pressed() {
+        let mut p = Pair::for_screen(Kind::Front);
+        p.agree();
+        let ctrl = |down| Input::Physical { key: 224, down, modifiers: if down { 4 } else { 0 } };
+        for input in [button(true), ctrl(true)] { assert!(!p.view.input(input).unwrap()); }
+        p.window(true);
+        assert!(p.drain().is_empty());
+        p.view.tap();
+        assert_eq!(p.drain(), [button(false), ctrl(false), ctrl(true)]);
+    }
+
+    #[test]
+    fn starting_with_a_prompt_needs_a_tap_or_the_callers_word() {
+        for yes in [false, true] {
+            let mut p = Pair::for_screen(Kind::Front);
+            p.agree();
+            p.look(Some((Kind::Prompt, 1)));
+            if yes { p.view.tap(); }
+            p.look(None);
+            p.window(true);
+            if !yes {
+                assert_eq!(p.view.control(), Control::Tap);
+                assert!(!p.view.input(Input::Step(1, 1)).unwrap());
+                p.view.tap();
+            }
+            assert_eq!(p.view.control(), Control::InControl("AB"));
+            p.look(None);
+            assert_eq!(p.view.control(), Control::Gone);
+            p.window(false);
+            assert_eq!(p.view.control(), Control::InControl("AB"));
+            let other = crate::hand::Window { front: 7, served: 7 };
+            let done = p.hand.window(other, "C", true, false, p.now);
+            p.back(done);
+            assert_eq!(p.view.control(), Control::InControl("C"));
+            p.view.end();
+            assert!(!p.view.desk.unwrap().control);
+        }
+    }
+
+    #[test]
+    fn a_change_releases_both_ways_and_only_repeats_modifiers() {
+        let mut p = Pair::for_screen(Kind::Front);
+        p.agree();
+        p.view.tap();
+        p.window(true);
+        let enter = |down| Input::Physical { key: 40, down, modifiers: 0 };
+        let ctrl = |down| Input::Physical { key: 224, down, modifiers: if down { 4 } else { 0 } };
+        for input in [enter(true), ctrl(true), button(true)] { assert!(p.view.input(input).unwrap()); }
+        assert_eq!(p.drain(), [enter(true), ctrl(true), button(true)]);
+        p.window(false);
+        assert!(p.view.ordinary().is_empty() && p.drain().is_empty());
+        p.now += 3_000;
+        p.window(false);
+        assert_eq!(p.view.ordinary(), [button(false), ctrl(false), enter(false), ctrl(true)]);
+        assert_eq!(p.drain(), [button(false)]);
+        assert!(!p.view.input(Input::Step(1, 1)).unwrap());
+        p.window(true);
+        assert_eq!(p.view.ordinary(), [button(false), ctrl(false), enter(false)]);
+        assert_eq!(p.drain(), [button(false), ctrl(false), enter(false), ctrl(true)]);
+        for input in [button(false), enter(false)] { assert!(p.view.input(input).unwrap()); }
+        assert_eq!(p.drain(), [button(false), enter(false)]);
+        p.look(None);
+        assert_eq!(p.view.ordinary(), [ctrl(false), ctrl(true)]);
+        assert!(p.drain().is_empty());
+        assert!(!p.view.input(ctrl(false)).unwrap());
+        p.view.end();
+        assert!(p.view.ordinary().is_empty());
+    }
+
+    #[test]
+    fn over_sends_the_place_with_the_press_or_wheel_even_inside_eight_ms() {
+        let mut p = Pair::for_screen(Kind::Over);
+        p.agree();
+        p.view.tap();
+        let place = |x| Input::Place(x, x);
+        let wheel = Input::Wheel { x: 2, y: 3, phase: 1, momentum: 0, modifiers: 0 };
+        assert!(!p.view.input(place(1)).unwrap());
+        p.window(false);
+        assert!(!p.view.input(key(true)).unwrap());
+        assert!(p.view.input(button(true)).unwrap());
+        assert_eq!(p.drain(), [place(1), button(true)]);
+        assert!(p.view.input(button(false)).unwrap());
+        assert!(!p.view.input(place(2)).unwrap());
+        assert!(p.view.input(wheel.clone()).unwrap());
+        assert!(!p.view.input(place(3)).unwrap());
+        assert!(p.view.input(button(true)).unwrap());
+        assert_eq!(p.drain(), [button(false), place(2), wheel.clone(), place(3), button(true)]);
+        assert!(!p.view.input(key(false)).unwrap());
+        assert!(p.view.input(place(4)).unwrap());
+        assert!(p.drain().is_empty());
+        assert!(p.view.input(wheel.clone()).unwrap());
+        assert_eq!(p.drain(), [place(4), wheel.clone()]);
+        assert!(p.view.input(button(false)).unwrap());
+        assert!(!p.view.input(Input::Step(1, 1)).unwrap());
+        assert!(p.view.input(wheel.clone()).unwrap());
+        assert_eq!(p.drain(), [button(false), wheel]);
+    }
+
+    #[test]
+    fn an_over_drag_moves_through_the_arm_until_the_last_up() {
+        let mut p = Pair::for_screen(Kind::Over);
+        p.agree();
+        p.view.tap();
+        p.window(false);
+        let step = Input::Step(2, 1);
+        let other = |down| Input::Button { button: 2, down, modifiers: 0 };
+        assert!(!p.view.input(step.clone()).unwrap());
+        for input in [button(true), other(true), button(false), step.clone()] {
+            assert!(p.view.input(input).unwrap());
+        }
+        assert_eq!(p.drain(), [button(true), other(true), button(false), step.clone()]);
+        p.window(true);
+        assert!(!p.view.input(key(true)).unwrap());
+        assert!(p.view.input(Input::Place(4, 5)).unwrap());
+        assert!(p.view.input(other(false)).unwrap());
+        assert!(!p.view.input(step).unwrap());
+        p.now += 8;
+        assert_eq!(p.drain(), [Input::Place(4, 5), other(false)]);
+        p.window(true);
+        assert_eq!(p.view.ordinary(), [key(false)]);
+        assert_eq!(p.drain(), [key(false)]);
+    }
+
+    #[test]
+    fn no_move_crosses_a_press() {
+        let mut p = Pair::for_screen(Kind::Front);
+        p.agree();
+        p.window(true);
+        p.view.tap();
+        let place = |x| Input::Place(x, x);
+        for input in [place(0), place(1), button(true), place(2), place(3), key(true),
+                      Input::Step(2, 3), Input::Step(-1, 2), key(false), button(false)] {
+            assert!(p.view.input(input).unwrap());
+        }
+        assert_eq!(p.drain(), [place(1), button(true)]);
+        p.now += 7;
+        assert!(p.drain().is_empty());
+        p.now += 1;
+        assert_eq!(p.drain(), [place(3), key(true)]);
+        p.now += 8;
+        assert_eq!(p.drain(), [Input::Step(1, 5), key(false), button(false)]);
+        let mut count = 0;
+        for x in 0..1000 {
+            p.now += 1;
+            p.view.input(place(x)).unwrap();
+            count += p.drain().len();
+        }
+        assert_eq!(count, 125);
+    }
+
+    #[test]
+    fn what_has_really_gone_down_is_reported_each_second() {
+        let mut p = Pair::for_screen(Kind::Front);
+        p.agree();
+        p.window(true);
+        p.view.tap();
+        p.view.input(key(true)).unwrap();
+        p.drain();
+        p.view.input(button(true)).unwrap();
+        for _ in 0..20 {
+            p.now += 1000;
+            let record = p.view.tick(p.now).unwrap().unwrap();
+            assert_eq!(p.arm(record), [Input::Held(Down { keys: vec![9], buttons: 0 })]);
+            assert!(p.hand.tick(p.now).is_empty());
+        }
+        p.view.input(key(false)).unwrap();
+        p.view.input(button(false)).unwrap();
+        p.drain();
+        p.now += 1000;
+        assert!(p.view.tick(p.now).unwrap().is_none());
     }
 
     #[test]

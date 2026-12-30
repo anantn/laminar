@@ -740,6 +740,46 @@ private final class OffscreenWindow: NSWindow {
     link.pictureReady(10)
     print("The same prompt stays through a redial. Refusal removes both offers.")
 
+    pc.id = "locked-test-desk"
+    link.selected = pc
+    for controls in [false, true] {
+      _ = link.refusedForPrompt(at: Date())
+      page.show(pc, at: "", prompt: true, fromLost: true)
+      page.hears(.prompt)
+      let early = page.connection
+      if controls { page.hears(nil) }
+      link.handshake(11, pairing: false)
+      link.pictureReady(11, controls: controls)
+      precondition(page.connection === early && page.desk == controls && page.open != controls)
+      if controls { page.hears(.prompt) } else { link.stop() }
+      link.handshake(12, pairing: false)
+      precondition(page.open && !page.desk && page.connection === early)
+      page.hears(nil)
+      precondition(!page.open && page.connection == nil)
+    }
+    _ = link.refusedForPrompt(at: Date())
+    page.show(pc, at: "", prompt: true, fromLost: true)
+    page.hears(.prompt)
+    page.hears(nil)
+    link.pictureReady(12, controls: false)
+    precondition(page.connection == nil)
+    link.controlling = true
+    link.reportAdmin(true, at: 0)
+    link.reportAdmin(true, at: 1)
+    link.takeControl()
+    page.refuse()
+    precondition(link.adminWords.action == nil && link.adminWords.text.contains("Allow administrator access"))
+    link.refreshAdmin()
+    precondition(link.adminWords.action == nil)
+    link.handshake(13, pairing: false)
+    precondition(link.adminWords.action == "Take control")
+    link.takeControl()
+    page.hears(.prompt)
+    link.reportLocked(1)
+    precondition(page.open && !page.desk)
+    page.hears(nil)
+    precondition(page.connection == nil)
+    pc.id = "locked-test-prompt"
     pc.windows = false
     link.selected = pc
     _ = link.refusedForPrompt(at: Date(timeIntervalSinceNow: -TimeInterval(REDIAL_FOR_MS) / 1000 - 1))
@@ -771,6 +811,39 @@ private final class OffscreenWindow: NSWindow {
       c.windows = true
       return c
     }
+    let admin = Link(), windows = admin.lockedScreens
+    admin.selected = pc("desk", "a")
+    admin.controlling = true
+    admin.reportAdmin(true, at: 0)
+    admin.reportAdmin(true, at: 1)
+    let title = "A window on desk is running as administrator"
+    precondition(admin.adminWords == (title, "Take control"))
+    admin.takeControl()
+    let shared = windows.connection
+    precondition(shared != nil && windows.desk && !windows.open)
+    windows.letIn()
+    admin.reportAdmin(true, at: CACurrentMediaTime() + 2)
+    precondition(admin.adminWords == (title + "\nLaminar can’t control it. Click another window or the taskbar.", nil))
+    windows.hears(.prompt)
+    precondition(windows.open && windows.connection === shared)
+    windows.told(2)
+    windows.told(0)
+    precondition(windows.open && windows.desk)
+    windows.hears(nil)
+    precondition(!windows.open && windows.connection === shared)
+    windows.hears(.prompt)
+    precondition(windows.open && windows.connection === shared)
+    windows.hears(nil)
+    admin.suspend()
+    precondition(!windows.open && windows.connection == nil)
+    admin.selected = pc("desk-denied", "b")
+    admin.refreshAdmin()
+    admin.reportAdmin(true, at: CACurrentMediaTime() + 3)
+    precondition(admin.adminWords == ("A window on desk-denied is running as administrator\nThis device can’t control it. Click another window or the taskbar.\nOn desk-denied, choose “Allow administrator access” under Paired devices.", nil))
+    admin.selected = pc("older", "c")
+    admin.refreshAdmin()
+    precondition(admin.adminWords == (admin.adminNotice, nil))
+
     let (one, two) = (pc("one", "a"), pc("two", "b"))
     link.selected = one
     locked.show(one, at: "")
@@ -1058,6 +1131,15 @@ private final class OffscreenWindow: NSWindow {
       link.reportAdmin(true, at: 3)
       precondition(link.adminFront)
       try snapshot("stream-admin" + name, over(desktop: true), size: size)
+      for what in ["take", "denied", "controlling"] {
+        link.selected?.id = "locked-test-desk-" + what
+        link.refreshAdmin()
+        link.adminFront = what != "controlling"
+        link.administrator = link.adminFront ? nil : "Task Manager"
+        try snapshot("stream-" + what + name, over(desktop: true), size: size)
+      }
+      link.administrator = nil
+      link.selected = pc
       link.reportAdmin(false, at: 4)
       precondition(!link.adminFront)
       (link.macLocked, link.hostAsks) = (true, true)

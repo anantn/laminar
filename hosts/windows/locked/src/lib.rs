@@ -1,7 +1,7 @@
 //! What the three programs share: where things are, and the pipe's ends.
 //!
 //! - `laminar-keeper`: the service. It starts the other two and itself once more,
-//!   as the hand, which is the only part that sees and touches the screen.
+//!   as the hand on Winlogon and, on request, the arm on Default.
 //! - `laminar-door`: accepts on the keeper’s socket with limited rights. It links nothing of Windows'
 //!   graphics or input.
 //! - `laminar-allow`: an administrator manages remote sign-in and prompt approvals.
@@ -13,7 +13,7 @@ use std::net::IpAddr;
 pub const PORT: u16 = 8795;
 /// Counts up with every change to these programs or to core/locked that PCs should
 /// get: an app brings its own only where an older one is.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 /// How the door ends when another program has its port.
 pub const TAKEN: u32 = 3;
 pub const SERVICE: &str = "LaminarKeeper";
@@ -124,3 +124,4 @@ mod tests {
 
 #[cfg(windows)]
 pub mod paired;
+pub mod desk;

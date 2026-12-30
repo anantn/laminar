@@ -2,7 +2,7 @@
 //! uses the PC changes, prompt approvals change, or one of them ends. It reads nothing
 //! that comes from outside.
 use laminar_keeper::{
-    KEY, PORT, SERVICE,
+    KEY, PORT, SERVICE, VERSION,
     win::{Handle, home, note},
 };
 use laminar_locked::{allow::{PROMPTS, login}, line::Key};
@@ -47,7 +47,7 @@ use windows::{
                 CREATE_NO_WINDOW, CreateEventW, CreateProcessAsUserW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
                 GetCurrentProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-                PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW, SetEvent, UpdateProcThreadAttribute, WaitForMultipleObjects,
+                PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW, SetEvent, UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
             },
         },
         UI::WindowsAndMessaging::{WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_SESSION_LOGOFF, WTS_SESSION_LOGON},
@@ -135,6 +135,9 @@ fn keep() {
     let _offer = publish(&path).unwrap_or_else(|_| broken("Can't publish the PC's public key"));
     let mut pause = Duration::ZERO;
     let mut failed = 0;
+    // Outlive a hand replaced during a prompt. Its pipe closes, but the
+    // arm can still owe releases when Default comes back.
+    let mut arms: Vec<(u32, Handle, Handle)> = vec![];
     while !STOP.load(Ordering::SeqCst) {
         let list = fs::read(home.join(PROMPTS)).unwrap_or_default();
         let pair = match Pair::start(&home, &listener) {
@@ -154,7 +157,7 @@ fn keep() {
         };
         let began = Instant::now();
         let mut waits = vec![changed(), files];
-        waits.extend(pair.iter().flat_map(|p| [p.door.0, p.hand.0]));
+        waits.extend(pair.iter().flat_map(|p| [p.door.0, p.hand.0, p.request.0]));
         // A failed start is tried again.
         let most = match failed {
             _ if pair.is_some() => u32::MAX,
@@ -165,6 +168,23 @@ fn keep() {
         loop {
             // Safety: all of them are open.
             let which = unsafe { WaitForMultipleObjects(&waits, false, most) };
+            if which.0 == 4 && let Some(pair) = &pair {
+                let mut ends = [0; 16];
+                // At most one per session. A disconnected console may
+                // still be waiting to release its keys after a user switch.
+                arms.retain(|(_, p, _)| unsafe { WaitForSingleObject(p.0, 0) } == WAIT_TIMEOUT);
+                if !arms.iter().any(|(s, ..)| *s == pair.session) {
+                    match pair.arm(&mut ends) {
+                        Ok((p, job)) => arms.push((pair.session, p, job)),
+                        Err(e) => {
+                            note(&format!("Could not start the arm: {e}"));
+                            ends.fill(0);
+                        }
+                    }
+                }
+                if (&pair.reply).write_all(&ends).is_err() { break; }
+                continue;
+            }
             if which.0 == 1 {
                 // Safety: the same.
                 if unsafe { FindNextChangeNotification(files) }.is_err() {
@@ -184,11 +204,18 @@ fn keep() {
             };
             break;
         }
-        drop(pair);
+        if let Some(pair) = pair {
+            // Close the door first. Give the hand time to log the end
+            // and close its arm pipes before its own job goes away.
+            let [door, _hand] = pair.jobs;
+            drop(door);
+            unsafe { WaitForSingleObject(pair.hand.0, 250) };
+        }
         // Stopping, or new approvals, doesn't wait for the end of this.
         // Safety: both are open.
         unsafe { WaitForMultipleObjects(&[changed(), files], false, pause.as_millis() as u32) };
     }
+    for (_, p, _job) in arms { unsafe { WaitForSingleObject(p.0, 250) }; }
     // Safety: no longer used.
     unsafe { drop(FindCloseChangeNotification(files)) };
 }
@@ -199,7 +226,7 @@ fn publish(path: &Path) -> std::io::Result<fs::File> {
     let key = Key::load(&fs::read(home().join(KEY))?).map_err(|_| std::io::ErrorKind::InvalidData)?;
     let mut file = fs::OpenOptions::new().create_new(true).write(true)
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0).open(path)?;
-    write!(file, r#"{{"key":"{}","port":{PORT}}}"#, login::encode(&key.public))?;
+    write!(file, r#"{{"key":"{}","port":{PORT},"version":{VERSION}}}"#, login::encode(&key.public))?;
     file.flush()?;
     Ok(file)
 }
@@ -214,23 +241,50 @@ fn broken(why: &str) -> ! {
 struct Pair {
     door: Handle,
     hand: Handle,
-    _jobs: [Handle; 2],
+    jobs: [Handle; 2],
     /// The hand's ends of the pipes. It copies them out of this process.
-    _ends: [Handle; 2],
+    _ends: [Handle; 3],
+    request: Handle,
+    reply: fs::File,
+    session: u32,
 }
 impl Pair {
     fn start(home: &Path, listener: &TcpListener) -> Result<Pair> {
         let ((hand_in, door_out), (door_in, hand_out)) = (pipe()?, pipe()?);
         let jobs = [job()?, job()?];
-        // Windows passes handles on only within one session, and the hand's is
-        // another one. So it gets their numbers and takes them itself, which
-        // needs the rights of LocalSystem.
-        let line = format!("hand {} {} {}", std::process::id(), hand_in.0.0 as usize, hand_out.0.0 as usize);
-        let hand = start_as(&system()?, &home.join("laminar-keeper.exe"), &line, &[], &jobs[1], "winsta0\\winlogon", HAND)?;
+        let session = unsafe { WTSGetActiveConsoleSessionId() };
+        let request = Handle(unsafe { CreateEventW(None, false, false, None)? });
+        let (answer, reply) = pipe()?;
+        // As before the hand copies its ends from us. It can ring for an
+        // arm, but can't specify the session, token, program or handles.
+        let line = format!("hand {} {} {} {} {}", std::process::id(), hand_in.0.0 as usize,
+            hand_out.0.0 as usize, request.0.0 as usize, answer.0.0 as usize);
+        let hand = start_as(&system(session)?, &home.join("laminar-keeper.exe"), &line, &[], &jobs[1], "winsta0\\winlogon", HAND)?;
         let socket = HANDLE(listener.as_raw_socket() as _);
         let line = format!("{} {} {}", door_in.0.0 as usize, door_out.0.0 as usize, socket.0 as usize);
         let door = start_as(&nobody()?, &home.join("laminar-door.exe"), &line, &[door_in.0, door_out.0, socket], &jobs[0], "", DOOR)?;
-        Ok(Pair { door, hand, _jobs: jobs, _ends: [hand_in, hand_out] })
+        use std::os::windows::io::FromRawHandle;
+        let reply = unsafe { fs::File::from_raw_handle(std::mem::ManuallyDrop::new(reply).0.0) };
+        Ok(Pair { door, hand, jobs, _ends: [hand_in, hand_out, answer], request, reply, session })
+    }
+
+    fn arm(&self, ends: &mut [u8; 16]) -> Result<(Handle, Handle)> {
+        use windows::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_NO_TOKEN};
+        let ((from, send), (receive, to)) = (pipe()?, pipe()?);
+        let job = job()?;
+        let token = restricted(self.session)?;
+        if unsafe { WTSGetActiveConsoleSessionId() } != self.session { return Err(ERROR_NO_TOKEN.into()); }
+        // Only these two ends are inherited. In particular the arm cannot
+        // duplicate handles from either of the SYSTEM processes.
+        let line = format!("arm {} {}", from.0.0 as usize, to.0.0 as usize);
+        let process = start_as(&token, &home().join("laminar-keeper.exe"), &line, &[from.0, to.0],
+            &job, r"winsta0\default", HAND | 1 << 36)?;
+        for (end, bytes) in [receive, send].iter().zip(ends.as_chunks_mut::<8>().0) {
+            let mut copy = HANDLE::default();
+            unsafe { DuplicateHandle(GetCurrentProcess(), end.0, self.hand.0, &mut copy, 0, false, DUPLICATE_SAME_ACCESS)? };
+            bytes.copy_from_slice(&(copy.0 as u64).to_le_bytes());
+        }
+        Ok((process, job))
     }
 }
 /// What the door can't do even if it is taken over, beside starting programs.
@@ -262,7 +316,7 @@ fn job() -> Result<Handle> {
     }
 }
 /// The keeper's own rights, but in the session that is on the screen.
-fn system() -> Result<Handle> {
+fn system(session: u32) -> Result<Handle> {
     let (mut mine, mut there) = (HANDLE::default(), HANDLE::default());
     // Safety: plain records of the sizes that are given.
     unsafe {
@@ -270,7 +324,6 @@ fn system() -> Result<Handle> {
         let mine = Handle(mine);
         DuplicateTokenEx(mine.0, TOKEN_ALL_ACCESS, None, SecurityImpersonation, TokenPrimary, &mut there)?;
         let there = Handle(there);
-        let session = WTSGetActiveConsoleSessionId();
         SetTokenInformation(there.0, TokenSessionId, (&raw const session).cast(), 4)?;
         Ok(there)
     }
@@ -347,5 +400,58 @@ fn start_as(token: &Handle, program: &Path, line: &str, ends: &[HANDLE], job: &H
         )?;
         drop(Handle(made.hThread));
         Ok(Handle(made.hProcess))
+    }
+}
+
+/// High, with administrators for denial only. SYSTEM alone must never
+/// suffice to open anything: the second access check needs one of these
+/// SIDs too. The logon SID is what lets this token use Default.
+fn restricted(session: u32) -> Result<Handle> {
+    use laminar_keeper::win::Rights;
+    use windows::Win32::{
+        Foundation::{ERROR_NO_TOKEN, HLOCAL, LocalFree},
+        Security::{Authorization::ConvertStringSidToSidW, GetSecurityDescriptorDacl, GetTokenInformation,
+            PSECURITY_DESCRIPTOR, TOKEN_DEFAULT_DACL, TOKEN_GROUPS, TokenDefaultDacl, TokenLogonSid},
+        System::RemoteDesktop::WTSQueryUserToken,
+    };
+    const OWN: &str = "S-1-5-80-11-22-33-44-55";
+    struct Sid(PSID);
+    impl Drop for Sid {
+        fn drop(&mut self) { unsafe { LocalFree(Some(HLOCAL(self.0.0))); } }
+    }
+    let sid = |s: &str| -> Result<Sid> {
+        let mut id = PSID::default();
+        unsafe { ConvertStringSidToSidW(&HSTRING::from(s), &mut id)? };
+        Ok(Sid(id))
+    };
+    let group = |id| SID_AND_ATTRIBUTES { Sid: id, Attributes: 0 };
+    let admin = sid("S-1-5-32-544")?;
+    let ids = [sid("S-1-1-0")?, sid("S-1-5-32-545")?, sid("S-1-5-12")?, sid(OWN)?];
+    let high = sid("S-1-16-12288")?;
+    let rights = Rights::new(&format!("D:(A;;GA;;;SY)(A;;GA;;;{OWN})"))?;
+    let system = system(session)?;
+    // All SID buffers and the descriptor live until Windows has copied them.
+    unsafe {
+        let mut user = HANDLE::default();
+        WTSQueryUserToken(session, &mut user)?;
+        let user = Handle(user);
+        let (mut buf, mut n) = ([0u64; 32], 0);
+        GetTokenInformation(user.0, TokenLogonSid, Some(buf.as_mut_ptr().cast()), size_of_val(&buf) as u32, &mut n)?;
+        let logon = &*buf.as_ptr().cast::<TOKEN_GROUPS>();
+        if logon.GroupCount != 1 { return Err(ERROR_NO_TOKEN.into()); }
+        let mut only = vec![group(logon.Groups[0].Sid)];
+        only.extend(ids.iter().map(|s| group(s.0)));
+        let mut token = HANDLE::default();
+        CreateRestrictedToken(system.0, DISABLE_MAX_PRIVILEGE, Some(&[group(admin.0)]), None, Some(&only), &mut token)?;
+        let token = Handle(token);
+        let (mut present, mut acl, mut defaulted) = (false.into(), std::ptr::null_mut(), false.into());
+        GetSecurityDescriptorDacl(PSECURITY_DESCRIPTOR(rights.attributes().lpSecurityDescriptor),
+            &mut present, &mut acl, &mut defaulted)?;
+        if !present.as_bool() || acl.is_null() { return Err(ERROR_NO_TOKEN.into()); }
+        let dacl = TOKEN_DEFAULT_DACL { DefaultDacl: acl };
+        SetTokenInformation(token.0, TokenDefaultDacl, (&raw const dacl).cast(), size_of_val(&dacl) as u32 + (*acl).AclSize as u32)?;
+        let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: high.0, Attributes: SE_GROUP_INTEGRITY as u32 } };
+        SetTokenInformation(token.0, TokenIntegrityLevel, (&raw const label).cast(), size_of_val(&label) as u32 + 12)?;
+        Ok(token)
     }
 }

@@ -43,7 +43,7 @@ pub fn active(expected: &str) -> bool {
         let (mut name, mut n) = ([0u16; 64], 0);
         let known = GetUserObjectInformationW(HANDLE(desk.0), UOI_NAME, Some(name.as_mut_ptr().cast()), 128, Some(&mut n));
         let _ = CloseDesktop(desk);
-        known.is_ok() && win::text(&name) == expected
+        known.is_ok() && win::text(&name).eq_ignore_ascii_case(expected)
     }
 }
 

@@ -1,5 +1,5 @@
-//! The second, very small way into a Windows PC: only for its lock screen,
-//! sign-in screen and permission prompts.
+//! The second, very small way into a Windows PC: for its lock screen,
+//! sign-in screen, permission prompts and administrator windows.
 //!
 //! The viewer talks to the hand, a program with system rights. In between is the
 //! door, which has the socket and no rights, and passes on what it can't read.
@@ -12,6 +12,7 @@
 //! - [say]: what is said, and its bytes
 //! - [stage]: which screen and picture an input was meant for
 //! - [hand]: the hand's connections, from a stranger's first byte to an input
+//! - [held]: keys and buttons to let go of on the ordinary desktop
 //! - [door]: what the door and the hand say to each other, and the door's limits
 //! - [jpeg]: how large a part of a picture really is
 //! - [view]: the viewer's side: what to show, and when it may be answered
@@ -19,7 +20,9 @@
 pub mod allow;
 pub mod door;
 pub mod hand;
+pub mod held;
 pub mod jpeg;
+pub mod keys;
 pub mod line;
 pub mod person;
 pub mod say;

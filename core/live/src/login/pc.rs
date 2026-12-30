@@ -60,7 +60,7 @@ pub(super) fn account() -> Result<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(crate) fn offer() -> Option<Value> {
+pub(crate) fn offer() -> Option<(Value, bool)> {
     if !CONTROL.load(Ordering::Acquire) {
         return None;
     }
@@ -72,9 +72,14 @@ pub(crate) fn offer() -> Option<Value> {
     }
     let mut bytes = Vec::new();
     fs::File::open(path).ok()?.take(1025).read_to_end(&mut bytes).ok()?;
-    let value = serde_json::from_slice(&bytes).ok()?;
+    read_pc(&bytes)
+}
+
+fn read_pc(bytes: &[u8]) -> Option<(Value, bool)> {
+    let mut value: Value = serde_json::from_slice(bytes).ok()?;
+    let version = value.as_object_mut()?.remove("version");
     locked::LoginOffer::checked(&value)?;
-    Some(value)
+    Some((value, version.and_then(|v| v.as_u64()).is_some_and(|v| v >= 6)))
 }
 
 // An indication for the UI and the sealed Hello. Only the hand grants access.
@@ -245,6 +250,12 @@ mod update {
 #[test]
 fn version_5_login_files() {
     let pc: Value = serde_json::from_slice(include_bytes!("../../../locked/tests/v5/pc.json")).unwrap();
+    for (version, desk) in [(None, false), (Some(5), false), (Some(6), true), (Some(7), true)] {
+        let mut offer = pc.clone();
+        if let Some(n) = version { offer["version"] = json!(n); }
+        assert_eq!(read_pc(&serde_json::to_vec(&offer).unwrap()), Some((pc.clone(), desk)));
+    }
+    assert!(read_pc(br#"{"version":6,"port":8795}"#).is_none());
     assert!(locked::LoginOffer::checked(&pc).is_some());
     let grants = allow::Grants::read(include_bytes!("../../../locked/tests/v5/prompts.json")).unwrap();
     let old = include_bytes!("../../../locked/tests/v5/paired.json");
@@ -261,4 +272,81 @@ fn version_5_login_files() {
         records.push(pairing(&contact, &contact.name, true).unwrap());
     }
     assert_eq!(paired(&records).unwrap(), old);
+}
+
+// The main Windows host serves one viewer at a time. The authenticated
+// contact stays fixed even when a pairing made meanwhile heads the vault.
+fn controlling(vault: &Vault, id: u64) -> Option<[u8; 32]> {
+    let mut matches = vault.contacts().filter(|d| d.id == id && !d.legacy());
+    let key = locked::public(&matches.next()?.login_key)?;
+    matches.next().is_none().then_some(key)
+}
+
+#[cfg(windows)]
+struct Session {
+    viewer: Option<(u64, [u8; 32], usize)>,
+    open: Option<([u8; 48], fs::File)>,
+    started: bool,
+}
+#[cfg(windows)]
+static SESSION: Mutex<Session> = Mutex::new(Session { viewer: None, open: None, started: false });
+
+#[cfg(windows)]
+impl Session {
+    fn update(&mut self, dir: Option<&Path>, vault: Option<&Vault>) {
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
+        let Some(dir) = dir else { self.open = None; return };
+        let path = dir.join(allow::SESSION);
+        if !std::mem::replace(&mut self.started, true) {
+            let _ = fs::remove_file(&path);
+        }
+        let record = self.viewer.and_then(|(id, key, monitor)| {
+            if controlling(vault?, id)? != key { return None; }
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            unsafe { GetMonitorInfoW(HMONITOR(monitor as _), &mut info) }.ok().ok()?;
+            let r = info.rcMonitor;
+            Some(allow::session(&key, [r.left, r.top, r.right, r.bottom]))
+        });
+        if self.open.as_ref().map(|(b, _)| *b) != record {
+            self.open = None;
+            self.open = record.and_then(|b| seat::publish(&path, &b).ok().map(|file| (b, file)));
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn refresh(dir: Option<&Path>, saved: Option<&[u8]>, control: bool) {
+    let mut session = SESSION.lock().unwrap();
+    if !control { session.viewer = None; }
+    let vault = session.viewer.and_then(|_| serde_json::from_slice(saved?).ok());
+    session.update(dir, vault.as_ref());
+}
+
+/// Main Windows host only. Zero ends control before display teardown.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn live_login_display(live: &crate::Live, monitor: usize) {
+    let mut session = SESSION.lock().unwrap();
+    session.open = None;
+    session.viewer = None;
+    if monitor == 0 || !live.host || !live.timing.controlling || live.timing.viewer_removed { return; }
+    let Some(link) = &live.link else { return };
+    let Ok(vault) = serde_json::from_slice::<Vault>(&link.saved) else { return };
+    let id = vault.viewer_id();
+    let Some(key) = controlling(&vault, id) else { return };
+    session.viewer = Some((id, key, monitor));
+    session.update(account().ok().as_deref(), live.timing.pairings_vault.as_ref());
+}
+
+#[test]
+fn only_one_authenticated_contact() {
+    let key = laminar_locked::line::Key::new().public;
+    let device = json!({"pin":"a","secret":[],"id":2,"login_key":allow::login::encode(&key)});
+    let vault = |others: Value| serde_json::from_value(json!({
+        "cert":[], "key":[], "pin":"b", "secret":[], "id":1, "others":others,
+    })).unwrap();
+    assert_eq!(controlling(&vault(json!([])), 2), None);
+    assert_eq!(controlling(&vault(json!([device, device])), 2), None);
+    assert_eq!(controlling(&vault(json!([device])), 1), None);
+    assert_eq!(controlling(&vault(json!([device])), 2), Some(key));
 }

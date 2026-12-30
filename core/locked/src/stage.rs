@@ -60,9 +60,12 @@ impl Stage {
     pub fn shows(&self) -> bool {
         self.now.is_some()
     }
+    pub fn window(&self) -> Option<Screen> {
+        self.now.filter(|(kind, _)| kind.window()).map(|_| self.screen)
+    }
     /// The screen the next picture is of, once the last one is drawn.
     pub fn wants(&self) -> Option<Screen> {
-        (self.shows() && self.caught_up()).then_some(self.screen)
+        (self.shows() && self.window().is_none() && self.caught_up()).then_some(self.screen)
     }
     /// The viewer has shown everything that went out.
     fn caught_up(&self) -> bool {
@@ -71,7 +74,7 @@ impl Stage {
     /// May this still be done? Also keeps what the viewer has drawn.
     pub fn takes(&mut self, ask: &Ask) -> bool {
         // Nobody can mean a screen of which they have seen no picture.
-        let seen = self.drawn > self.before;
+        let seen = self.window().is_none() && self.drawn > self.before;
         let here = |screen: &Screen| self.now.is_some() && *screen == self.screen && seen;
         match ask {
             Ask::Paired | Ask::Here | Ask::Still | Ask::Agreed(_) => false,

@@ -106,6 +106,8 @@ object LockedCore {
     external fun make(): Long
     external fun finish(run: Long)
     external fun stop(run: Long)
+    external fun tap(run: Long)
+    external fun control(stream: Long, run: Long)
     external fun login(run: Long, dir: ByteArray, address: ByteArray, prompt: Boolean, host: ByteArray?, by: Hears?): Int
     external fun shown(run: Long, picture: Int)
     external fun ready(run: Long): Boolean
@@ -211,6 +213,20 @@ private class Run(private val context: Context, private val reason: String) : He
     /** Held while `core` is used from other threads than its own. */
     private val gate = Any()
     private var freed = false
+    private var attached = 0L
+    // Native takes its own Locked clone before returning. The session worker
+    // keeps that clone through detach, even if the reader has already ended.
+    fun attach(stream: Long) = synchronized(gate) {
+        if (!freed && !stopped && stream != 0L && attached == 0L) {
+            LockedCore.control(stream, core)
+            attached = stream
+        }
+    }
+    fun detach() = synchronized(gate) {
+        if (attached != 0L) LockedCore.control(attached, 0)
+        attached = 0
+    }
+    fun tap() = synchronized(gate) { if (!freed && !stopped) LockedCore.tap(core) }
     @Volatile private var stopped = false
     private val input = Executors.newSingleThreadExecutor()
     private var asking: CancellationSignal? = null
@@ -220,7 +236,7 @@ private class Run(private val context: Context, private val reason: String) : He
 
     private fun start(over: (End) -> Unit, body: () -> Int) = Thread {
         val end = End.entries.getOrElse(runCatching(body).getOrElse { Log.w("Laminar", "locked", it); End.Disagreed.ordinal }) { End.Stopped }
-        synchronized(gate) { freed = true }
+        synchronized(gate) { detach(); freed = true }
         // Nobody is inside any more: `act` holds the gate for as long as it is.
         LockedCore.finish(core)
         input.shutdown()
@@ -247,7 +263,7 @@ private class Run(private val context: Context, private val reason: String) : He
         stopped = true
         // A question for a finger that is up goes away with it.
         asking?.cancel()
-        synchronized(gate) { if (!freed) LockedCore.stop(core) }
+        synchronized(gate) { if (!freed) LockedCore.stop(core); detach() }
     }
     /** Not on the main thread: a PC that stops reading holds it for a moment. */
     fun <T> act(what: (Long) -> T, then: (T) -> Unit = {}) {
@@ -282,7 +298,10 @@ private class Run(private val context: Context, private val reason: String) : He
                     say { picture(number, it, prompt) }
                 }
             }
-            5 -> say { gone() }
+            5 -> {
+                canvas = null
+                say { gone() }
+            }
             6 -> about[0].let { say { nothing(it) } }
         }
         return null
@@ -371,42 +390,99 @@ class LockedLink(private val context: Context) {
     /** It has let us in, and there is nothing to show. */
     val waits get() = open && seated && kind == 0
     private var run: Run? = null
+    private var desk = false
+    private var deskTurn = 0
+    var waited by mutableStateOf(false)
+        private set
+    private var stream = 0L
+    fun stopDesk() {
+        if (!desk) return
+        if (!open) return stop()
+        run?.detach()
+        desk = false
+        stream = 0
+        waited = false
+    }
+
+    /** A prompt can be answered before the first picture. Only that first
+     *  session can take its connection. Never carry one across a redial. */
+    private fun update(state: JSONObject) {
+        if (!desk) return
+        val id = state.optLong("stream")
+        if (deskTurn != state.optInt("desk_turn") || stream != 0L && stream != id) return stopDesk()
+        if (state.optString("phase") != "streaming") {
+            if (state.optString("why") != "asking") stopDesk()
+            return
+        }
+        if (id == 0L || !state.optBoolean("desk") || state.optInt("locked") == 1 || !state.optBoolean("controlling")) return stopDesk()
+        if (stream == 0L) {
+            if (login(context, place, false, true) != Login.Paired) return stopDesk()
+            stream = id
+            if (!open || kind == 1) run?.attach(id)
+        }
+    }
     /** The computer `run` belongs to. Nothing seen or typed for one may reach another. */
     private var place = ""
     private var seen = false
     private var cleared = false
     private var prompting = false
+    val answering get() = open && (prompting || kind == 1)
     var greeterOnly = false
         private set
     /** The desktop is back or someone has signed in. */
     private var done = {}
 
     /** `session` as in `told`. */
-    fun show(computer: String, title: String, hosts: List<String>, greeterOnly: Boolean, session: Int, then: () -> Unit, away: Boolean = false) {
+    fun show(computer: String, title: String, hosts: List<String>, greeterOnly: Boolean, session: Int, then: () -> Unit,
+             away: Boolean = false, hint: Boolean = false, id: Long = 0, take: Boolean = false) {
         if (greeterOnly && session >= 0 || session == 2 && refused) return
-        if (computer != place || greeterOnly != this.greeterOnly || prompting != (session == 2) ||
-            run != null && login(context, computer, greeterOnly, session == 2) != Login.Paired) stop()
-        prompting = session == 2
+        val prompt = take || session == 2
+        val windows = hint && prompt
+        if (take && (!windows || login(context, computer, false, true) != Login.Paired)) return
+        if (computer != place || greeterOnly != this.greeterOnly || prompting != prompt || desk != windows ||
+            run != null && login(context, computer, greeterOnly, prompt) != Login.Paired) stop()
+        prompting = prompt
+        desk = windows
         this.greeterOnly = greeterOnly
         place = computer
         says = ""
         if (!open) asked = kind == 1
-        if (prompting) Native.set(13, 1)
-        open = true
+        open = !take
+        if (open && prompting) Native.set(13, 1)
         name = title
         // With a retry pending, closing the page already resumes it.
         done = if (away) ({}) else then
         this.session = if (away) -1 else session
-        if (run != null) return soon()
-        run = Run(context, if (greeterOnly) T("Sign in") else F("Sign in to {name} or answer permission prompts", title)).also {
+        run?.let {
+            if (take) it.tap()
+            return soon()
+        }
+        val reason = when {
+            take -> F("Control administrator windows on {name}", title)
+            greeterOnly -> T("Sign in")
+            else -> F("Sign in to {name} or answer permission prompts", title)
+        }
+        run = Run(context, reason).also {
+            if (take) it.tap()
+            if (desk && !away) {
+                stream = id
+                // Before Begin, detaching in core would stop the waiting page too.
+                if (take) it.attach(id)
+            }
             it.ready = {
                 seated = true
+                if (desk) Handler(Looper.getMainLooper()).postDelayed({ if (desk && run === it) waited = true }, 1000)
                 // The desktop came back while the phone still asked for a finger.
                 if (!prompting && this.session == 0 && waits) leave()
                 settle()
                 soon()
             }
             it.begin = { kind, size, layout ->
+                if (desk && kind == 1) {
+                    it.attach(stream)
+                    if (!open) Native.set(13, 1)
+                    open = true
+                }
                 this.layout = layout
                 // What was typed for the screen before could go to another one. The
                 // lock screen is the same one after its clock.
@@ -420,6 +496,12 @@ class LockedLink(private val context: Context) {
             }
             it.picture = { number, image, prompt -> this.number = number; this.prompt = prompt; picture = image }
             it.gone = gone@{
+                if (desk) {
+                    shut()
+                    clear()
+                    says = ""
+                    return@gone
+                }
                 // Windows goes back to its clock when nobody types for half a minute.
                 val typed = if (this.kind == 2 && this.session == 1 && open) password else null
                 if (typed == null) return@gone leave()
@@ -427,7 +509,8 @@ class LockedLink(private val context: Context) {
                 password = typed
                 back = true
             }
-            it.nothing = { why ->
+            it.nothing = nothing@{ why ->
+                if (desk && !open) return@nothing
                 reports++
                 if (why == 3) {
                     password = ""
@@ -439,7 +522,7 @@ class LockedLink(private val context: Context) {
                 if (why == 2) says = F("{name} didn’t accept that", name)
                 if (why == 1 && kind == 1) says = T("Nothing was pressed")
             }
-            it.open(computer, greeterOnly, session == 2, hosts.map(::bare).distinct(), ::end)
+            it.open(computer, greeterOnly, prompt, hosts.map(::bare).distinct(), ::end)
         }
     }
     /** Nobody has a session, and there is no screen to sign in on either. */
@@ -458,13 +541,15 @@ class LockedLink(private val context: Context) {
         // A service update can stop the prompt connection before Gone. The
         // stream counts real prompt-to-desktop changes even between UI polls.
         val count = state.optInt("desktops")
-        if (count != desktops && open && (prompting || kind == 1)) leave()
+        if (count != desktops && !desk && answering) leave()
         desktops = count
+        update(state)
+        deskTurn = state.optInt("desk_turn")
         if (refused && !state.optBoolean("refused")) says = ""
         refused = state.optBoolean("refused")
         val locked = when (state.optString("phase")) {
             "streaming" -> state.optInt("locked")
-            "lost" -> -1
+            "lost", "ended" -> -1
             else -> return
         }
         if (session == locked) return
@@ -482,7 +567,7 @@ class LockedLink(private val context: Context) {
     }
     fun stop() {
         run?.stop()
-        run = null
+        releaseRun()
         shut()
         clear()
         seated = false
@@ -491,8 +576,15 @@ class LockedLink(private val context: Context) {
     private fun clear() {
         kind = 0; picture = null; prompt = null; ready = false; again = false; password = ""; seen = false; cleared = false; back = false
     }
-    private fun end(end: End) {
+    private fun releaseRun() {
         run = null
+        desk = false
+        waited = false
+        stream = 0
+    }
+    private fun end(end: End) {
+        if (desk && !open && end == End.Refused) Native.set(14, stream.toInt())
+        releaseRun()
         val (shown, signingIn) = open to (kind == 3 || kind == 4)
         if (shown && prompting && end == End.Refused) refused = true
         shut()
@@ -536,6 +628,7 @@ class LockedLink(private val context: Context) {
         }
     }
     fun answer(yes: Boolean) {
+        if (!ready || kind != 1) return
         says = ""
         run?.act({ LockedCore.answer(it, yes) })
     }
@@ -621,11 +714,22 @@ fun LockedNotice(text: String, action: String?, act: () -> Unit, dismiss: () -> 
         IconButton(dismiss, Modifier.size(40.dp).semantics { contentDescription = T("Dismiss") }) { Icon("xmark", haze, 16f) }
     }
 
+internal fun adminWords(name: String, desk: Boolean, allowed: Boolean): Pair<String, String?> {
+    val title = F("A window on {name} is running as administrator", name)
+    if (!desk) return title + "\n" + T("Laminar can’t control it. Tap another window or the taskbar.") to null
+    if (allowed) return title to T("Take control")
+    val move = T("This device can’t control it. Tap another window or the taskbar.")
+    val allow = F("On {name}, choose “Allow administrator access” under Paired devices.", name)
+    return "$title\n$move\n$allow" to null
+}
+
 /** What the notice says now, if anything, in a window of `window` dp. */
 @Composable
-fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedLink, window: Rect, answer: () -> Unit) {
+fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedLink, window: Rect, take: () -> Unit, answer: () -> Unit) {
     val locked = state.optInt("locked")
-    val admin = locked == 0 && state.optBoolean("admin_front")
+    val waiting = state.optBoolean("admin_waiting")
+    val admin = locked == 0 && state.optString("administrator").isEmpty() && (state.optBoolean("admin_front") || waiting)
+    val desk = state.optBoolean("desk") && (!link.waited || waiting)
     var hidden by remember(locked, admin) { mutableStateOf(false) }
     var showAdmin by remember(admin) { mutableStateOf(false) }
     LaunchedEffect(admin) {
@@ -635,11 +739,12 @@ fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedL
         }
     }
     val context = LocalContext.current
-    var paired by remember(locked, computer, link.refused) { mutableStateOf(false) }
-    val allowed = paired && !(locked == 2 && link.refused)
-    LaunchedEffect(locked, computer, link.refused) {
-        while (locked != 0) {
-            val route = login(context, computer, false, locked == 2)
+    var paired by remember(locked, computer, admin, desk, link.refused) { mutableStateOf(false) }
+    val denied = locked == 2 && link.refused || (admin || locked == 2) && state.optBoolean("desk_refused")
+    val allowed = paired && !denied
+    LaunchedEffect(locked, computer, admin, desk, link.refused) {
+        while (locked != 0 || admin && desk) {
+            val route = login(context, computer, false, locked == 2 || admin)
             paired = route == Login.Paired
             if (paired || locked == 2) break
             delay(1000)
@@ -653,11 +758,10 @@ fun LockedSays(state: JSONObject, computer: String, title: String, link: LockedL
         Alignment.BottomCenter,
     ) {
         if (link.says.isNotEmpty()) LockedNotice(link.says, null, {}) { link.says = "" }
-        else if (showAdmin && !hidden) LockedNotice(
-            F("A window on {name} is running as administrator", title) + "\n" +
-                T("Laminar can’t control it. Tap another window or the taskbar."), null, {},
-        ) { hidden = true }
-        else if (locked != 0 && !hidden) LockedNotice(
+        else if (showAdmin && !hidden) {
+            val (text, action) = adminWords(title, desk, allowed)
+            LockedNotice(text, action, take) { hidden = true }
+        } else if (locked != 0 && !hidden) LockedNotice(
             if (locked == 2) F("{name} is asking for permission", title) +
                 (if (allowed) "" else "\n" + F("End the session to answer the prompt on {name}.", title))
             else F("{name} is locked", title),

@@ -72,6 +72,9 @@ class Foreground {
 public:
   ~Foreground() { if (device) destroy(device); }
 
+  // Unknown also leaves administrator input off.
+  static bool ordinaryHost() { return level(GetCurrentProcess()) <= SECURITY_MANDATORY_MEDIUM_RID; }
+
   bool blocked() {
     if (!create || !inject || !destroy) return false;
     HWND w = GetForegroundWindow();
@@ -95,6 +98,21 @@ public:
       program.clear();
     }
     return !program.empty();
+  }
+
+  // Windows drops a press on an administrator window, also when it lies behind
+  // others. Bring it forward, as its taskbar button does: then it can be controlled.
+  static bool raise(POINT p) {
+    DWORD id = 0;
+    auto root = GetAncestor(WindowFromPoint(p), GA_ROOT);
+    if (!root || root == GetForegroundWindow() || !GetWindowThreadProcessId(root, &id) ||
+        GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_NOACTIVATE || !higher(root, id)) return false; // an overlay stays where it is
+    // Windows lets only the program with the last input change the window in front.
+    INPUT nothing{};
+    nothing.type = INPUT_MOUSE;
+    nothing.mi.dwFlags = MOUSEEVENTF_MOVE;
+    SendInput(1, &nothing, sizeof nothing);
+    return SetForegroundWindow(root);
   }
 
   bool tap(POINT p) {

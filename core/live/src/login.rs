@@ -17,6 +17,8 @@ use std::{fs::OpenOptions, os::unix::fs::{MetadataExt, OpenOptionsExt}};
 #[cfg(any(windows, test))]
 mod pc;
 #[cfg(windows)]
+mod seat;
+#[cfg(windows)]
 use pc::account;
 #[cfg(windows)]
 pub(crate) use pc::{offer, prompts};
@@ -162,7 +164,10 @@ pub unsafe extern "C" fn live_login_sync(settings: &Settings, control: bool, out
     static LAST: Mutex<Published> = Mutex::new(Published { file: None, bytes: vec![] });
     CONTROL.store(control, Ordering::Release);
     crate::ffi::status(|| {
-        let pending = match account() {
+        let dir = account();
+        #[cfg(windows)]
+        pc::refresh(dir.as_deref().ok(), settings.credentials().ok(), control);
+        let pending = match dir {
             Ok(dir) => LAST.lock().unwrap().sync(&dir, settings.credentials()?, control)?,
             Err(_) => Status::default(),
         };

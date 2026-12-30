@@ -120,7 +120,7 @@ enum LockedEnd
 #endif // __cplusplus
  {
   /**
-   * By live_locked_stop.
+   * By live_locked_stop or the end of the prompt’s wait for a window.
    */
   LockedEnd_Stopped = 0,
   /**
@@ -965,6 +965,8 @@ int32_t live_locked_prompt(const uint8_t *saved, size_t length, char *out, size_
 /**
  * Runs until it is over, on a thread of its own. Returns why it ended.
  * Pass kept from live_locked_mac or live_locked_prompt and a host without a port.
+ * For Take control, ask at Sign with “Control administrator windows on {name}”
+ * (lowercase “control” on macOS). Reuse the connection for subsequent prompts.
  */
 LockedEnd live_locked_open(const struct Locked *l,
                            const char *kept,
@@ -1013,6 +1015,32 @@ int32_t live_locked_click(const struct Locked *l,
  * Wheel steps, up is positive.
  */
 int32_t live_locked_turn(const struct Locked *l, uint16_t x, uint16_t y, int8_t steps);
+
+/**
+ * Windows service 6 or later in this saved pairing, even without access.
+ * Take control needs both this hint and a 1 from live_locked_prompt.
+ */
+bool live_locked_desk(const uint8_t *saved, size_t length);
+
+/**
+ * Session thread. Attach the prompt connection for this session, even
+ * before open. Null detaches it: an open prompt can still be answered, and
+ * then it ends. Without one it ends at once. Never attach it again.
+ * 1 on success, -1 on stream error.
+ */
+int32_t live_locked_control(struct Live *live, const struct Locked *link);
+
+/**
+ * The person chose Take control. May precede live_locked_open.
+ */
+void live_locked_tap(const struct Locked *link);
+
+/**
+ * Poll alongside the picture. 0 nothing, 1 offer Take control, 2 in
+ * control with the NUL-terminated UTF-8 program name (121 bytes suffice).
+ * -1 if the name does not fit.
+ */
+int32_t live_locked_window(const struct Locked *link, char *out, size_t room);
 
 int32_t live_audio_route(struct Live *l, int32_t listen);
 
@@ -2070,6 +2098,14 @@ int32_t live_login_sync(const struct Settings *settings,
                         bool control,
                         char *out,
                         size_t room);
+#endif
+
+#if (((defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) || defined(__linux__) || defined(_WIN32)) && defined(_WIN32)) && defined(_WIN32))
+/**
+ * Main Windows host only. Zero ends control before display teardown.
+ */
+void live_login_display(const struct Live *live,
+                        size_t monitor);
 #endif
 
 /**

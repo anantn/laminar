@@ -3,7 +3,7 @@
 //! Everything the viewer says has the same length, so a listener can't tell a
 //! click from a password. What the hand reads is as strict as it can be: any
 //! byte out of place ends the connection.
-use crate::{Bad, Result, person::SIGNATURE, sure};
+use crate::{Bad, Result, allow, person::SIGNATURE, sure};
 use zeroize::{Zeroize, Zeroizing};
 
 /// Bytes in everything the viewer says, before sealing.
@@ -72,6 +72,63 @@ impl std::fmt::Debug for Text {
     }
 }
 
+/// Buttons as bits from the left button on, USB keys in press order.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Down {
+    pub buttons: u8,
+    pub keys: Vec<u8>,
+}
+
+/// On the ordinary desktop. Modifiers from bit zero: Windows, Alt, Ctrl, Shift.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Input {
+    /// Fractions of the shared display, 0 to 65535, or pixels from here.
+    Place(u16, u16),
+    Step(i16, i16),
+    Button { button: u8, down: bool, modifiers: u8 },
+    Wheel { x: i16, y: i16, phase: u8, momentum: u8, modifiers: u8 },
+    Text(Text, u8),
+    /// A virtual key as in the ordinary stream's action 9.
+    Key { key: u8, modifiers: u8 },
+    /// USB page 7. Modifiers go down and up as keys of their own.
+    Physical { key: u8, down: bool, modifiers: u8 },
+    Held(Down),
+}
+
+fn physical(key: u8) -> bool {
+    // Keys with both a physical key and a Windows scan code in live/input.
+    key != 101 && crate::keys::windows_scan(key.into()) != 0
+}
+impl Input {
+    pub(crate) fn valid(&self) -> bool {
+        let near = |x: i16, y: i16| x.unsigned_abs().max(y.unsigned_abs()) <= SIDE;
+        match *self {
+            Self::Place(..) => true,
+            Self::Step(x, y) => near(x, y) && (x, y) != (0, 0),
+            Self::Button { button, modifiers, .. } => button < 5 && modifiers < 16,
+            Self::Wheel { x, y, phase, momentum, modifiers } => near(x, y) && modifiers < 16
+                && matches!((phase, momentum), (1 | 2 | 4, 0) | (0, 1..=3)),
+            Self::Text(Text(ref text), modifiers) => !text.is_empty() && typable(text) && modifiers < 16,
+            Self::Key { key, modifiers } => modifiers < 16
+                && crate::keys::virtual_usage(key.into()).is_some(),
+            Self::Physical { key, modifiers, .. } => physical(key) && modifiers < 16,
+            Self::Held(ref down) => down.buttons < 32 && down.keys.iter().enumerate()
+                .all(|(i, &k)| physical(k) && !down.keys[..i].contains(&k)),
+        }
+    }
+}
+
+/// Only the old requests can ever reach the protected desktop's input code.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Word {
+    Ask(Ask),
+    Desk,
+    Input(Screen, Input),
+}
+impl From<Ask> for Word {
+    fn from(ask: Ask) -> Self { Self::Ask(ask) }
+}
+
 /// The viewer to the hand.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Ask {
@@ -79,7 +136,7 @@ pub enum Ask {
     Here,
     /// A Windows pairing requests only the lock and sign-in screens.
     Paired,
-    /// A Windows prompt with a registered person key requires this after Here.
+    /// A Windows prompt with a registered person key requires this after Here or Desk.
     Agreed(Vec<u8>),
     /// Nothing new, but still there: every [crate::hand::ALIVE] while nothing
     /// else is said.
@@ -108,6 +165,22 @@ pub enum Kind {
     SignIn,
     /// A graphical greeter with keys only.
     Keyboard,
+    /// A served window in front, or only under the pointer.
+    Front,
+    Over,
+}
+impl Kind {
+    pub fn window(self) -> bool {
+        matches!(self, Self::Front | Self::Over)
+    }
+    pub fn takes(self, input: &Input) -> bool {
+        self == Self::Front || self == Self::Over && match input {
+            Input::Place(..) | Input::Step(..) |
+            Input::Button { modifiers: 0, .. } | Input::Wheel { modifiers: 0, .. } => true,
+            Input::Held(down) => down.keys.is_empty(),
+            _ => false,
+        }
+    }
 }
 /// Why nothing happens.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -130,6 +203,7 @@ pub enum Tell {
     /// Another allowed device has it.
     Busy,
     /// A new screen begins. Everything about the one before is over.
+    /// For a window the size is zero and `layout` is the program name.
     Begin { screen: Screen, kind: Kind, width: u16, height: u16, layout: String },
     /// A part of a picture, as JPEG. The picture is whole after its last part.
     Part { screen: Screen, picture: Picture, x: u16, y: u16, last: bool, jpeg: Vec<u8> },
@@ -199,6 +273,65 @@ impl<'a> In<'a> {
         let n = self.u16()? as usize;
         sure(n <= most)?;
         self.take(n)
+    }
+}
+
+impl Word {
+    pub fn write(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let out = |kind| Out(Vec::with_capacity(UP)).u8(kind);
+        let mut all = match self {
+            Word::Ask(ask) => return ask.write(),
+            Word::Desk => out(11),
+            Word::Input(screen, input) => {
+                sure(*screen != 0 && input.valid())?;
+                let word = |kind| out(kind).u32(*screen);
+                match *input {
+                    Input::Place(x, y) => word(12).u16(x).u16(y),
+                    Input::Step(x, y) => word(13).u16(x as u16).u16(y as u16),
+                    Input::Button { button, down, modifiers } => word(14).u8(button).u8(down as u8).u8(modifiers),
+                    Input::Wheel { x, y, phase, momentum, modifiers } =>
+                        word(15).u16(x as u16).u16(y as u16).u8(phase).u8(momentum).u8(modifiers),
+                    Input::Text(Text(ref text), modifiers) => word(16).u8(modifiers).long(text.as_bytes()),
+                    Input::Key { key, modifiers } => word(17).u8(key).u8(modifiers),
+                    Input::Physical { key, down, modifiers } => word(18).u8(key).u8(down as u8).u8(modifiers),
+                    Input::Held(ref down) => word(19).u8(down.buttons).long(&down.keys),
+                }
+            }
+        }.0;
+        all.resize(UP, 0);
+        Ok(Zeroizing::new(all))
+    }
+    pub fn read(bytes: &[u8]) -> Result<Word> {
+        sure(bytes.len() == UP)?;
+        let mut from = In(bytes);
+        let word = match from.u8()? {
+            11 => Word::Desk,
+            kind @ 12..=19 => {
+                let screen = from.u32()?;
+                let input = match kind {
+                    12 => Input::Place(from.u16()?, from.u16()?),
+                    13 => Input::Step(from.u16()? as i16, from.u16()? as i16),
+                    14 => Input::Button { button: from.u8()?, down: from.bool()?, modifiers: from.u8()? },
+                    15 => Input::Wheel {
+                        x: from.u16()? as i16, y: from.u16()? as i16,
+                        phase: from.u8()?, momentum: from.u8()?, modifiers: from.u8()?,
+                    },
+                    16 => {
+                        let modifiers = from.u8()?;
+                        let text = std::str::from_utf8(from.long(TEXT)?).map_err(|_| Bad)?;
+                        Input::Text(Text(text.into()), modifiers)
+                    }
+                    17 => Input::Key { key: from.u8()?, modifiers: from.u8()? },
+                    18 => Input::Physical { key: from.u8()?, down: from.bool()?, modifiers: from.u8()? },
+                    _ => Input::Held(Down { buttons: from.u8()?, keys: from.long(128)?.to_vec() }),
+                };
+                sure(screen != 0 && input.valid())?;
+                Word::Input(screen, input)
+            }
+            _ => return Ask::read(bytes).map(Word::Ask),
+        };
+        sure(from.0.iter().all(|&b| b == 0))?;
+        Ok(word)
     }
 }
 
@@ -278,6 +411,9 @@ pub const JPEG: usize = crate::line::MOST - 16 - 16;
 fn layout_name(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-+".contains(&b))
 }
+pub(crate) fn program(name: &str) -> String {
+    allow::shown(&allow::name(name))
+}
 impl Tell {
     pub fn write(&self) -> Result<Vec<u8>> {
         let out = |kind| Out(Vec::new()).u8(kind);
@@ -285,6 +421,10 @@ impl Tell {
             Tell::Ready => out(1),
             Tell::Busy => out(2),
             Tell::Begin { screen, kind, width, height, layout } => {
+                if kind.window() {
+                    sure(*screen != 0 && (*width, *height) == (0, 0) && program(layout) == *layout)?;
+                    return Ok(out(3).u32(*screen).u8(*kind as u8).long(layout.as_bytes()).0);
+                }
                 sure(sized(*width, *height))?;
                 let begin = out(3).u32(*screen).u8(*kind as u8).u16(*width).u16(*height);
                 if *kind == Kind::Keyboard {
@@ -317,15 +457,24 @@ impl Tell {
                     2 => Kind::Lock,
                     3 => Kind::SignIn,
                     4 => Kind::Keyboard,
+                    5 => Kind::Front,
+                    6 => Kind::Over,
                     _ => return Err(Bad),
                 };
-                let (width, height) = (from.u16()?, from.u16()?);
-                sure(sized(width, height))?;
-                let layout = if kind == Kind::Keyboard {
-                    let name = std::str::from_utf8(from.long(64)?).map_err(|_| Bad)?;
-                    sure(layout_name(name))?;
-                    name.to_owned()
-                } else { String::new() };
+                let (width, height, layout) = if kind.window() {
+                    let name = std::str::from_utf8(from.long(allow::NAME)?).map_err(|_| Bad)?;
+                    sure(screen != 0 && program(name) == name)?;
+                    (0, 0, name.to_owned())
+                } else {
+                    let (width, height) = (from.u16()?, from.u16()?);
+                    sure(sized(width, height))?;
+                    let layout = if kind == Kind::Keyboard {
+                        let name = std::str::from_utf8(from.long(64)?).map_err(|_| Bad)?;
+                        sure(layout_name(name))?;
+                        name.to_owned()
+                    } else { String::new() };
+                    (width, height, layout)
+                };
                 Tell::Begin { screen, kind, width, height, layout }
             }
             4 => Tell::Part {
@@ -354,10 +503,14 @@ impl Tell {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/fuzz/driver.rs"]
+mod driver;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
-    pub fn asks() -> Vec<Ask> {
+    pub fn asks() -> Vec<Word> {
         let at = Spot { picture: 9, x: 640, y: SIDE - 1 };
         let mut all = vec![
             Ask::Here,
@@ -372,12 +525,29 @@ pub(crate) mod tests {
             Ask::Turn { screen: 4, at, steps: -3 },
         ];
         all.extend(KEYS.map(|key| Ask::Press(4, key)));
+        let mut all: Vec<_> = all.into_iter().map(Word::Ask).collect();
+        all.push(Word::Desk);
+        all.extend(inputs().map(|input| Word::Input(4, input)));
         all
+    }
+    pub fn inputs() -> [Input; 8] {
+        [
+            Input::Place(0, 65535),
+            Input::Step(-16384, 16384),
+            Input::Button { button: 4, down: true, modifiers: 15 },
+            Input::Wheel { x: -2, y: 31, phase: 2, momentum: 0, modifiers: 1 },
+            Input::Text(Text("密".repeat(TEXT / 3)), 8),
+            Input::Key { key: 53, modifiers: 4 },
+            Input::Physical { key: 231, down: false, modifiers: 0 },
+            Input::Held(Down { buttons: 31, keys: vec![224, 4, 111] }),
+        ]
     }
     pub fn tells() -> Vec<Tell> {
         vec![
             Tell::Ready,
             Tell::Busy,
+            Tell::Begin { screen: 3, kind: Kind::Front, width: 0, height: 0, layout: "Task Manager".into() },
+            Tell::Begin { screen: 4, kind: Kind::Over, width: 0, height: 0, layout: "书房".into() },
             Tell::Begin { screen: 1, kind: Kind::SignIn, width: 3840, height: 2160, layout: String::new() },
             Tell::Begin { screen: 1, kind: Kind::Keyboard, width: 1280, height: 720, layout: "de+nodeadkeys".into() },
             Tell::Nothing(Why::Layout),
@@ -392,11 +562,69 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn bad_desktop_words() {
+        for (i, at, byte) in [
+            (1, 5, 0x80), (2, 5, 5), (2, 6, 2), (2, 7, 16),
+            (3, 7, 65), (3, 9, 3), (3, 10, 1), (3, 11, 16),
+            (4, 5, 16), (4, 8, 255), (5, 5, 54), (5, 6, 16),
+            (6, 5, 72), (6, 5, 101), (6, 5, 232), (6, 6, 2), (6, 7, 16),
+            (7, 5, 32), (7, 8, 0), (7, 9, 224), (7, 7, 129),
+        ] {
+            let mut bytes = Word::Input(1, inputs()[i].clone()).write().unwrap();
+            bytes[at] = byte;
+            assert_eq!(Word::read(&bytes), Err(Bad), "{i}, {at}");
+        }
+        for input in [Input::Step(0, 0), Input::Text(Text("a\nb".into()), 0),
+                      Input::Text(Text("a".repeat(TEXT + 1)), 0)] {
+            assert!(Word::Input(1, input).write().is_err());
+        }
+        for name in ["", " a", "x\u{202e}", &"é".repeat(61)] {
+            let mut bytes = vec![3, 0, 0, 0, 1, 5, 0, name.len() as u8];
+            bytes.extend(name.as_bytes());
+            assert_eq!(Tell::read(&bytes), Err(Bad));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn fuzz_words() {
+        let seeds: Vec<_> = asks().iter().map(|ask| ask.write().unwrap()).collect();
+        driver::run(&seeds.iter().map(|s| &s[..]).collect::<Vec<_>>(), |p| {
+            if let Ok(word) = Word::read(p) {
+                assert_eq!(&word.write().unwrap()[..], p);
+            }
+        });
+    }
+
+    #[test]
+    fn changing_any_byte_still_has_only_one_reading() {
+        for word in asks().into_iter().filter(|a| matches!(a, Word::Desk | Word::Input(..))) {
+            let mut bytes = word.write().unwrap();
+            assert!(Ask::read(&bytes).is_err());
+            assert!(Word::read(&bytes[1..]).is_err());
+            assert!(Word::read(&[&bytes[..], &[0]].concat()).is_err());
+            for i in 0..UP {
+                bytes[i] ^= 255;
+                if let Ok(read) = Word::read(&bytes) { assert_eq!(read.write().unwrap(), bytes); }
+                bytes[i] ^= 255;
+            }
+        }
+        for word in tells().into_iter().filter(|t| matches!(t, Tell::Begin { kind, .. } if kind.window())) {
+            let mut bytes = word.write().unwrap();
+            for i in 0..bytes.len() {
+                bytes[i] ^= 255;
+                if let Ok(read) = Tell::read(&bytes) { assert_eq!(read.write().unwrap(), bytes); }
+                bytes[i] ^= 255;
+            }
+        }
+    }
+
+    #[test]
     fn what_is_said_arrives() {
         for ask in asks() {
             let bytes = ask.write().unwrap();
             assert_eq!(bytes.len(), UP);
-            assert_eq!(Ask::read(&bytes), Ok(ask));
+            assert_eq!(Word::read(&bytes), Ok(ask));
         }
         for tell in tells() {
             let bytes = tell.write().unwrap();

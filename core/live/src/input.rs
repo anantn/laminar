@@ -1,22 +1,15 @@
 //! USB HID usage page 7 is the portable key space. Only the revision-5
 //! boundary uses Apple virtual keys. Tables start at usage 4 (A).
 use super::Action;
-#[rustfmt::skip]
-const MAC:&[u8]=&[
-  0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,
-  18,19,20,21,23,22,26,28,25,29,36,53,51,48,49,27,24,33,30,42,255,41,39,50,43,47,44,255,
-  122,120,99,118,96,97,98,100,101,109,103,111,255,255,255,255,115,116,117,119,121,124,123,125,126,
-];
-fn mac(usage: u16) -> u16 {
-    if usage == 227 { 55 } else { MAC[usage as usize - 4] as u16 }
-}
-/// The USB usage of an Apple key as kind 9 carries it (Esc, Tab, arrows,
-/// F-keys, Home, End, page keys, forward delete, and 55 for Command).
-pub fn virtual_usage(key: u16) -> Option<u16> {
-    let ok = matches!(key, 48 | 53 | 55 | 96..=101 | 103 | 109 | 111 | 115..=126);
-    let usage = if key == 55 { Some(227) } else { MAC.iter().position(|&k| u16::from(k) == key).map(|i| i as u16 + 4) };
-    usage.filter(|_| ok)
-}
+// The web build doesn't link the locked-screen crate.
+#[cfg(target_family = "wasm")]
+#[path = "../../locked/src/keys.rs"]
+mod keys;
+#[cfg(not(target_family = "wasm"))]
+use laminar_locked::keys;
+use keys::{mac, usage, windows};
+pub use keys::{virtual_usage, windows_scan};
+
 /// The keys a viewer holds down on the host, by USB usage. Every key that a
 /// person can hold goes this way, from a keyboard or a button on a screen: down
 /// when it is pressed and up when it is let go, as games look at what is down.
@@ -140,41 +133,6 @@ pub fn physical_key(usage: u16) -> Option<u16> {
 pub fn special_key(usage: u16) -> Option<u16> {
     matches!(usage, 58..=69 | 74..=82).then(|| mac(usage))
 }
-/// A HID usage as a Windows set 1 scan code (0xE0 in the high byte when
-/// extended), or 0. Where the key is, not what it types.
-pub fn windows_scan(usage: u16) -> u16 {
-    const E: u16 = 0xE000;
-    match usage {
-        4..=29 => [
-            0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31,
-            0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
-        ][usage as usize - 4],
-        30..=39 => usage - 30 + 0x02,
-        40..=57 => [
-            0x1C, 0x01, 0x0E, 0x0F, 0x39, 0x0C, 0x0D, 0x1A, 0x1B, 0x2B, 0x2B, 0x27, 0x28, 0x29,
-            0x33, 0x34, 0x35, 0x3A,
-        ][usage as usize - 40],
-        58..=67 => usage - 58 + 0x3B,
-        68 => 0x57,
-        69 => 0x58,
-        70 => E | 0x37,
-        71 => 0x46,
-        73..=82 => [
-            E | 0x52, E | 0x47, E | 0x49, E | 0x53, E | 0x4F, E | 0x51, E | 0x4D, E | 0x4B,
-            E | 0x50, E | 0x48,
-        ][usage as usize - 73],
-        83..=100 => [
-            0x45, E | 0x35, 0x37, 0x4A, 0x4E, E | 0x1C, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47,
-            0x48, 0x49, 0x52, 0x53, 0x56,
-        ][usage as usize - 83],
-        101 => E | 0x5D,
-        103 => 0x59,
-        104..=111 => usage - 104 + 0x64,
-        224..=231 => [0x1D, 0x2A, 0x38, E | 0x5B, E | 0x1D, 0x36, E | 0x38, E | 0x5C]
-            [usage as usize - 224],
-        _ => 0,
-    }
-}
 /// The HID usage sent for a physical key. With `swap` (a Mac host), the left Ctrl is
 /// Command and the Windows keys are Control.
 pub fn mapped_key(key: u16, swap: bool) -> u16 {
@@ -244,48 +202,6 @@ fn linux_keys_match_the_kernel() {
         assert_eq!(linux_key(code), Some(104 + i as u16));
     }
 }
-fn windows(usage: u16) -> u16 {
-    match usage {
-        4..=29 => usage + 61,
-        30..=38 => usage + 19,
-        39 => 48,
-        40..=56 => [13, 27, 8, 9, 32, 189, 187, 219, 221, 220, 0, 186, 222, 192, 188, 190, 191]
-            [usage as usize - 40],
-        58..=69 => usage + 54,
-        74..=82 => [36, 33, 46, 35, 34, 39, 37, 40, 38][usage as usize - 74],
-        227 => 91,
-        _ => 0,
-    }
-}
-fn usage(key: u16, mods: &mut u16) -> Option<u16> {
-    match key {
-        8 => return Some(42),
-        9 => return Some(43),
-        13 => return Some(40),
-        27 => return Some(41),
-        _ => {}
-    }
-    if *mods == 0 {
-        return None;
-    }
-    let c = u8::try_from(key).ok()?;
-    // One byte for every HID usage. NULs denote gaps and control keys.
-    const PLAIN: &[u8] = b"abcdefghijklmnopqrstuvwxyz1234567890\0\0\0\0 -=[]\\\0;'\x60,./";
-    const SHIFT: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\0\0\0\0\0_+{}|\0:\x22~<>?";
-    if c == 0 {
-        return None;
-    }
-    PLAIN
-        .iter()
-        .position(|&v| v == c)
-        .or_else(|| {
-            let i = SHIFT.iter().position(|&v| v == c)?;
-            *mods |= 8;
-            Some(i)
-        })
-        .map(|i| i as u16 + 4)
-}
-
 /// Left, right, middle, and the two at a mouse's side: back and forward.
 pub const MOUSE_BUTTONS: u16 = 5;
 #[repr(C)]
@@ -345,11 +261,7 @@ pub(super) extern "C" fn live_translate(
         }
         9 => {
             p.high = 0;
-            hid = if a.key == 55 {
-                Some(227)
-            } else {
-                MAC.iter().position(|&k| k as u16 == a.key).map(|i| i as u16 + 4)
-            };
+            hid = virtual_usage(a.key);
             if hid.is_none() {
                 return false;
             }

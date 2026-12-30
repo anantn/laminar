@@ -90,9 +90,12 @@ static void *proc(const char *name) {
 }
 #define GetProcAddress(m, name) ((void)(m), proc(name))
 #define GetForegroundWindow() HWND(uintptr_t(foreground.load()))
+static LONG_PTR style = 0;
+#define GetWindowLongPtrW(w, which) ((void)(w), style)
+#define SetForegroundWindow(w) (foreground = DWORD(uintptr_t(w)), TRUE)
 #define GetWindowThreadProcessId owner
-#define WindowFromPoint(p) HWND(1)
-#define GetAncestor(w, which) HWND(uintptr_t(rootAt))
+#define WindowFromPoint(p) ((void)(p), HWND(1))
+#define GetAncestor(w, which) ((void)(w), HWND(uintptr_t(rootAt)))
 #define OpenProcess(access, inherit, id) HANDLE(uintptr_t(id))
 #define OpenProcessToken(h, access, t) (*(t) = (h), TRUE)
 #define GetTokenInformation(h, kind, data, size, bytes) ((void)(bytes), ::token(h, data))
@@ -262,7 +265,22 @@ int main() {
     assert(!send(2) && touches == taps);
     rootAt = 1;
     assert(send(2) && touches == taps + 2 && !DesktopInput::adminFront());
+    // A press on an administrator window behind the one in front brings it forward.
     foreground = 1;
+    for (int kind : {6, 2, 5}) for (DWORD behind : {2, 4}) {
+      rootAt = behind;
+      assert(!send(kind) && foreground == behind && events.size() == 1 && events[0].mi.dwFlags == MOUSEEVENTF_MOVE);
+      assert(!send(7) && events.empty() && !d.dragging());
+      foreground = rootAt = 1;
+      assert(send(1, 1));
+    }
+    assert(send(6) && d.dragging() && events.size() >= 1);
+    rootAt = 2; // a drag that began in front goes on over it
+    assert(send(7) && foreground == 1);
+    style = WS_EX_NOACTIVATE; // an overlay
+    assert(send(2) && foreground == 1);
+    style = 0;
+    rootAt = 1;
     now = 0;
     fprintf(stderr, "Passed elevated foreground, prompt priority, held releases, local pointer and taps\n");
   }
@@ -301,6 +319,9 @@ int main() {
     sum = 0, turn(1, 2400);
     assert(sum == 19200);
     assert(send(2) && events.size() == 2 && events[0].mi.dwFlags == MOUSEEVENTF_LEFTDOWN); // a shot, no move
+    rootAt = 2; // an administrator window where the pointer was before the game
+    assert(send(2) && events.size() == 2 && events[0].mi.dwFlags == MOUSEEVENTF_LEFTDOWN && foreground == 1);
+    rootAt = 1;
     assert(send(6, 0, 0, 1) && send(1, 7, 7) && (events[0].mi.dwFlags & MOUSEEVENTF_ABSOLUTE) == 0 && send(7, 0, 0, 1));
     assert(send(8, 65535, 65535)); // a finger still points
     position(-1, -1);

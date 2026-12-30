@@ -368,6 +368,8 @@ public:
       ready();
       return true;
     }
+    // While a game holds the mouse, `point` is an old place and a click is a shot.
+    if ((a.kind == 2 || a.kind == 5 || a.kind == 6) && mouseIs != Held::Holds && !held && front.raise(point)) return false;
     if ((a.kind == 4 || a.kind == 9) && !untap()) return false;
     POINT p = point;
     InputPolicy next = policy;

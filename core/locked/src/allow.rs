@@ -294,3 +294,13 @@ pub mod login {
         Ok(key)
     }
 }
+
+/// The current controlling pairing, with the edges of the shared monitor
+/// in physical pixels. One fixed-size write, no paths or names.
+pub const SESSION: &str = "session";
+pub fn session(key: &Public, edges: [i32; 4]) -> [u8; 48] {
+    let mut bytes = [0; 48];
+    bytes[..32].copy_from_slice(key);
+    for (to, n) in bytes[32..].as_chunks_mut::<4>().0.iter_mut().zip(edges) { to.copy_from_slice(&n.to_le_bytes()); }
+    bytes
+}

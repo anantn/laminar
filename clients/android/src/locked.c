@@ -68,6 +68,15 @@ static void stop(JNIEnv *e, jobject o, jlong l) {
     (void)e, (void)o;
     live_locked_stop((struct Locked *)l);
 }
+extern void android_control(size_t, const struct Locked *);
+static void control(JNIEnv *e, jobject o, jlong stream, jlong l) {
+    (void)e, (void)o;
+    android_control((size_t)stream, (struct Locked *)l);
+}
+static void tap(JNIEnv *e, jobject o, jlong l) {
+    (void)e, (void)o;
+    live_locked_tap((struct Locked *)l);
+}
 extern int32_t android_login(const char *, const char *, bool, char *, size_t);
 
 // With no host this just asks which entry to use.
@@ -119,6 +128,8 @@ bool locked_load(JNIEnv *e) {
         {"make", "()J", (void *)make},
         {"finish", "(J)V", (void *)finish},
         {"stop", "(J)V", (void *)stop},
+        {"control", "(JJ)V", (void *)control},
+        {"tap", "(J)V", (void *)tap},
         {"login", "(J[B[BZ[BLin/kix/laminar/Hears;)I", (void *)login},
         {"shown", "(JI)V", (void *)shown},
         {"ready", "(J)Z", (void *)ready},

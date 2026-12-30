@@ -141,6 +141,12 @@ class Main : ComponentActivity() {
         setContent { MaterialTheme(colors) { Surface(Modifier.fillMaxSize()) { App() } } }
     }
 
+    private val locked = LockedLink(this)
+    override fun onStop() {
+        locked.stopDesk()
+        super.onStop()
+    }
+
     // Never types unseen.
     override fun onTopResumedActivityChanged(top: Boolean) {
         super.onTopResumedActivityChanged(top)
@@ -191,17 +197,18 @@ class Main : ComponentActivity() {
         var failure by remember { mutableStateOf("") }
         var target by remember { mutableStateOf(Target("", listOf())) }
         val pages = remember { mutableStateListOf<Page>() }  // a session ends on the page it began on
-        val locked = remember { LockedLink(this) }
         // Without a page here, the PC would keep this phone's place from others.
         DisposableEffect(Unit) { onDispose { locked.stop() } }
-        val close = { Native.stop(); locked.stop(); open = false }
+        val close = { locked.stop(); Native.stop(); open = false }
         val answer = { then: () -> Unit ->
             val greeter = state.optBoolean("greeter", state.optBoolean("mac"))
             val phase = state.optString("phase")
             if (phase == "lost" || phase == "streaming" && state.optBoolean("windows")) {
                 val prompt = state.optString("why") == "asking"
                 val session = if (phase == "lost") { if (prompt) 2 else -1 } else state.optInt("locked")
-                locked.show(target.address, state.getString("text"), target.routes, greeter, session, then, phase == "lost" && prompt)
+                locked.show(target.address, state.getString("text"), target.routes, greeter, session, then,
+                    away = phase == "lost" && prompt, hint = state.optBoolean("desk") && !state.optBoolean("desk_refused") &&
+                        (phase == "lost" || state.optBoolean("controlling")), id = state.optLong("stream"))
             }
         }
         DisposableEffect(open) {
@@ -227,7 +234,7 @@ class Main : ComponentActivity() {
                 }
                 was = now
                 state.optString("notice").let { if (it.isNotEmpty()) Toast.makeText(this@Main, it, Toast.LENGTH_SHORT).show() }
-                if (state.getString("phase") == "ended") {
+                if (state.getString("phase") == "ended" && !locked.answering) {
                     failure = state.getString("text")
                     close()
                 }
@@ -319,9 +326,12 @@ class Main : ComponentActivity() {
         when (state.getString("phase")) {
             "streaming" -> {
                 Rings({ screen?.keyboard(covered == 0) }) { slot, strength, ms -> screen?.pads?.rumble(slot, strength, ms) }
-                if (!state.optBoolean("mac")) LockedSays(state, target.address, state.getString("text"), locked, window) { answer {} }
+                if (!state.optBoolean("mac")) LockedSays(state, target.address, state.getString("text"), locked, window, take = {
+                    locked.show(target.address, state.getString("text"), target.routes, false, 0, {},
+                        hint = state.optBoolean("desk"), id = state.optLong("stream"), take = true)
+                }) { answer {} }
                 Controls(state, quick, window, Size(maxWidth.value, maxHeight.value), covered > 0, { screen?.keyboard(it) }, end)
-                Copies(state, window)
+                Copies(state, if (state.optString("administrator").isEmpty()) window else window.copy(top = window.top + 54))
             }
             "lost" -> Lost(state, target, locked, answer, end, pair)
             else -> {

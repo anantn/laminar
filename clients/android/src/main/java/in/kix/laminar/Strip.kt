@@ -53,6 +53,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -297,6 +300,24 @@ fun Controls(state: JSONObject, quick: QuickMenu, window: Rect, full: Size, typi
     }
     if (lesson.step in 1..3 && !lesson.out && !hints && !quick.more && !editing) PullSigns(full, window.center.y)
     if (lesson.step > 0 && !hints && !quick.more && !editing) Box(Modifier.absoluteOffset(window.left.dp, window.top.dp).size(window.width.dp, window.height.dp).padding(12.dp), Alignment.TopCenter) { LessonCard(lesson, Modifier) }
+    val app = state.optString("administrator")
+    if (app.isNotEmpty()) Box(
+        Modifier.absoluteOffset(window.left.dp, window.top.dp).width(window.width.dp).padding(horizontal = 24.dp, vertical = 12.dp),
+        Alignment.TopCenter,
+    ) {
+        // Only the app name can be shortened. TalkBack gets the full line.
+        val words = F("Administrator control: {app}", "\uFFFC").split('\uFFFC')
+        Row(Modifier.glass(CircleShape, fill = 0.88f).padding(16.dp, 9.dp).clearAndSetSemantics {
+            contentDescription = words.joinToString(app)
+            liveRegion = LiveRegionMode.Polite
+        }, verticalAlignment = Alignment.CenterVertically) {
+            ProvideTextStyle(LocalTextStyle.current.copy(color = mist, fontSize = 14.sp, fontWeight = FontWeight.Medium)) {
+                Text(words.first())
+                Text(app, Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (words.size > 1) Text(words.last())
+            }
+        }
+    }
     if (editing) Dialog({ editing = false }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         EditMenu(menu, mac, Menu.first(of, without), { menu = it; Menu.save(context, of, it) }, { editing = false; lesson.again() }) { editing = false }
     }

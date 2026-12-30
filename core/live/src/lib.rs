@@ -368,6 +368,8 @@ const ECHO: &[u8] = b"LM-echo-1";
 
 #[derive(Default)]
 struct Timing {
+    #[cfg(not(target_family = "wasm"))]
+    desktop_input: Vec<Action>,
     /// Dials that reach the host during a session, checked off this thread.
     dials: session::Dials,
     /// The paired viewers from live_pairings, and whether that removed the
@@ -503,6 +505,8 @@ struct Timing {
 }
 #[derive(Default)]
 pub struct Live {
+    #[cfg(not(target_family = "wasm"))]
+    locked: Option<locked::Locked>,
     host: bool,
     /// Host: the paired viewers as last given by live_pairings.
     pairings: Option<Vec<u8>>,

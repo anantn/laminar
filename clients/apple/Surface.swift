@@ -509,6 +509,9 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
       heartbeat = now + 0.5
     }
     #endif
+    #if !os(tvOS)
+    if s.locked == 1 || (link.controlling && s.controlling == 0) { link.lockedScreens.stopDesk() }
+    #endif
     link.reportAdmin(s.admin_front != 0 && s.controlling != 0 && s.locked == 0, at: now)
     link.reportLocked(s.locked)
     if link.takesCopies != (s.takes_copies != 0) { link.takesCopies = s.takes_copies != 0 }

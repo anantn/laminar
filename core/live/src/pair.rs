@@ -425,6 +425,9 @@ pub struct Hello {
     pub person_key: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompts: Option<serde_json::Value>,
+    // A hint only. Keep it outside the strictly checked PC key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "crate::is_zero")]
     pub viewer_id: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1586,6 +1589,7 @@ impl Pair {
                 if remote.windows {
                     let ip = (!internet).then(|| tcp.peer_addr().ok().map(|a| a.ip())).flatten();
                     proof = mine.windows(remote.login.as_ref(), ip);
+                    mine.desk = remote.desk.as_ref().and_then(|v| v.as_bool()) == Some(true) && !cfg!(target_os = "tvos");
                     mine.prompts = remote.prompts.clone().and_then(|v| serde_json::from_value(v).ok());
                 } else {
                     mine.pin(remote.login.as_ref());
@@ -1845,15 +1849,29 @@ mod tests {
         let saved = pinned.unwrap();
         assert!(mac_login(&saved)?.is_some());
         assert!(crate::locked::prompts(&saved)?.is_none());
+        // An old pairing, a new service, then an older host again. Only
+        // the current Hello can enable Desk, including on an unapproved device.
+        let hinted = |status: &str| Hello { prompts: Some(status.into()), desk: Some(true.into()), ..hello(&pc) };
+        assert!(!crate::locked::desk(&saved));
+        let (_, denied) = attempt_with(&a.saved, &saved, "", hinted("Off"));
+        let denied = denied?;
+        assert!(crate::locked::desk(&denied) && crate::locked::prompts(&denied)?.unwrap().is_none());
+        let (_, viewer) = attempt_with(&a.saved, &denied, "", hinted("Bare"));
+        let saved = viewer?;
+        let key = crate::locked::prompts(&saved)?.flatten().unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&key)?["desk"], true);
+        assert!(!mac_login(&saved)?.unwrap().contains("desk"));
         for (status, available) in [("Off", false), ("Bare", true), ("Sign", true)] {
             let (_, viewer) = attempt_with(&a.saved, &saved, "", Hello { prompts: Some(status.into()), ..hello(&pc) });
             let viewer = viewer?;
+            assert!(!crate::locked::desk(&viewer));
             let credential = crate::locked::prompts(&viewer)?.unwrap();
             assert_eq!(credential.is_some(), available);
             if let Some(key) = credential {
                 let fields: serde_json::Value = serde_json::from_str(&key)?;
                 assert_eq!(fields["sign"], status == "Sign");
                 assert!(fields["prompt_key"].is_string());
+                assert!(fields.get("desk").is_none());
             }
             assert!(mac_login(&viewer)?.is_some());
         }

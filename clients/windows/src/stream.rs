@@ -96,7 +96,9 @@ impl App {
         let settings = super::shell::settings();
         let address = super::shell::CURRENT.lock().unwrap().clone();
         let menu_of = super::shell::bar_of(&settings, &address);
-        let mut waiting = last == laminar_live::ASKING;
+        let asking = last == laminar_live::ASKING;
+        // A page from the session before stays in sight until this one has a picture.
+        let mut waiting = asking || locked.answering();
         hud.sound = !settings.quiet.contains(&address);
         // A fixed picture size doesn't follow the window.
         #[cfg(windows)]
@@ -271,7 +273,7 @@ impl App {
             let now = start.elapsed().as_secs_f64();
             if waiting && now >= draw_prompt {
                 draw_prompt = now + 0.016;
-                if self.v1_prompt(locked, &mut painter, true)? == Some(super::LostPress::Back) || self.quit { return Ok(false) }
+                if self.v1_prompt(locked, &mut painter, asking)? == Some(super::LostPress::Back) || self.quit { return Ok(false) }
             }
             let (x, y) = self.canvas.window().size();
             #[cfg(windows)]
@@ -416,10 +418,11 @@ impl App {
                 if event.as_ref().is_some_and(|e| locked.keeps(e)) {
                     continue;
                 }
-                if let Some(e) = event.as_ref().filter(|_| locked.open || !input.relative)
+                if let Some(e) = event.as_ref().filter(|e| locked.open || !input.relative || super::locked::Locked::background(e))
                     && {
                         let was = locked.open;
                         let taken = locked.event(e, painter.k / self.canvas.window().pixel_density().max(0.1));
+                        if taken { locked.attach(viewer.live())?; }
                         if locked.open && !was {
                             for event in input.release() {
                                 viewer.input(event)?;
@@ -844,6 +847,7 @@ impl App {
             let listening = Self::listening(viewer, input.focused);
             let changed = std::mem::take(&mut self.parent.changed);
             if listening != used || changed {
+                if changed && !self.parent.front { locked.leave_windows(); }
                 if changed && self.voice {
                     viewer.speak(&[])?; // discard any samples from before the handover
                 }
@@ -891,17 +895,6 @@ impl App {
             }
             if stepped {
                 self.pads.poll(viewer, self.parent.front && input.focused, now, &mut next_poll);
-                if !waiting && self.v1_system.in_session() {
-                    let was = locked.open;
-                    input.dirty |= locked.poll(Some(s.locked));
-                    input.dirty |= locked.admin_front(s.admin_front != 0 && s.controlling != 0 && s.locked == 0, now);
-                    if locked.clock() {
-                        viewer.combo(&[super::locked::NO_KEY]);
-                    }
-                    if deck && was && !locked.open {
-                        self.sdl.mouse().show_cursor(false);
-                    }
-                }
                 let state = (s.locked, s.controlling);
                 if let Some(pixels) = base.pixels()
                     && viewer.layers(pixels, &mut movie, &mut s)?
@@ -965,9 +958,26 @@ impl App {
                     }
                     shape = Some((meta, pixels));
                 }
+                if state.1 != 0 && s.controlling == 0 { locked.leave_windows(); }
                 input.dirty |= state != (s.locked, s.controlling);
                 input.dirty |= deck && pointer != (s.pointer_x, s.pointer_y);
                 pointer = (s.pointer_x, s.pointer_y);
+            }
+            if !waiting && self.v1_system.in_session() {
+                let was = locked.open;
+                input.dirty |= locked.poll(Some(s.locked));
+                locked.attach(viewer.live())?;
+                if locked.open && !was {
+                    for event in input.release() { viewer.input(event)?; }
+                    hud.close();
+                }
+                let on = s.admin_front != 0 && s.controlling != 0 && s.locked == 0;
+                if locked.admin_front(on, now, &mut hud.administrator) {
+                    self.title(&hud);
+                    input.dirty = true;
+                }
+                if locked.clock() { viewer.combo(&[super::locked::NO_KEY]); }
+                if deck && was != locked.open { self.sdl.mouse().show_cursor(locked.open); }
             }
             // Alt+Tab, the Windows key and the like go to the host. The Deck's Game Mode has none.
             if cfg!(windows) || !super::deck() {
@@ -1172,7 +1182,8 @@ impl App {
             let paced_wait = false;
             if input.dirty && frames > 0 && !paced_wait {
                 if waiting {
-                    locked.handover(&self.v1_host, self.v1_system);
+                    locked.first_picture(&self.v1_host, self.v1_system, s.controlling != 0);
+                    locked.attach(viewer.live())?;
                     locked.poll(Some(s.locked));
                     if locked.open {
                         for event in input.release() { viewer.input(event)?; }
@@ -1239,7 +1250,8 @@ impl App {
                 if let Some((at, text)) = &toast {
                     if now - at < 3. {
                         let lw = sw as f32 / painter.k;
-                        super::hud::note(c, &mut painter, lw, 24., text, super::ui::FLOW, true)?;
+                        let y = if hud.administrator.is_some() { 60. } else { 24. };
+                        super::hud::note(c, &mut painter, lw, y, text, super::ui::FLOW, true)?;
                         input.dirty = true;
                     } else {
                         toast = None;
@@ -1301,7 +1313,7 @@ impl App {
                 if waiting {
                     waiting = false;
                     self.v1_reconnect();
-                    super::report_connected(computer);
+                    if asking { super::report_connected(computer); }
                 }
                 *streamed = true;
                 #[cfg(windows)]
@@ -1364,13 +1376,21 @@ impl App {
     /// The bar's microphone: live, waiting for an app there, or off.
     fn show_mic(&mut self, hud: &mut super::hud::Hud, there: bool, used: Option<bool>) {
         let live = there && self.voice && self.parent.front && used != Some(false);
-        if live != (hud.mic == Some(true)) {
-            // For the taskbar, when other windows hide the badge.
-            let title = if live { tr!("Microphone on: {name}", name = self.v1_host) } else { self.v1_host.clone() };
-            let _ = self.canvas.window_mut().set_title(&title);
-        }
+        let changed = live != (hud.mic == Some(true));
         hud.mic = there.then_some(live);
+        if changed { self.title(hud); }
         hud.mic_waits = there && self.voice && !live;
+    }
+    // For the taskbar, when other windows hide the badge.
+    fn title(&self, hud: &super::hud::Hud) {
+        let mic = hud.mic == Some(true);
+        let title = if mic { tr!("Microphone on: {name}", name = self.v1_host) } else { self.v1_host.clone() };
+        let title = match &hud.administrator {
+            Some(app) if mic => format!("{} · {title}", super::hud::administrator(app)),
+            Some(app) => super::hud::administrator(app),
+            None => title,
+        };
+        let _ = self.canvas.window().set_title(&title);
     }
     /// Open the microphone, or close it.
     fn listen(&mut self, on: bool) -> Result<()> {

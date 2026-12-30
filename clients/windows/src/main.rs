@@ -273,7 +273,11 @@ fn bar_shot(app: &mut App, out: &str) -> Result<()> {
     if std::env::args().any(|a| a == "--ui-admin") {
         locked.example("admin", None)?;
     } else if let Some(what) = std::env::args().find_map(|a| a.strip_prefix("--ui-locked=").map(str::to_owned)) {
-        locked.example(&what, std::env::args().find_map(|a| a.strip_prefix("--ui-locked-picture=").map(str::to_owned)))?;
+        if what == "controlling" {
+            hud.administrator = Some("Task Manager".into()); // English
+        } else {
+            locked.example(&what, std::env::args().find_map(|a| a.strip_prefix("--ui-locked-picture=").map(str::to_owned)))?;
+        }
     }
     for pass in 0..3 {
         let now = 1.0 + 1.5 * pass as f64;
@@ -717,6 +721,7 @@ fn dial(
         locked::Locked::new(&creator, &app.v1_address, &app.v1_host, app.v1_system)
     };
     'dial: loop {
+        page.desk = laminar_live::locked::desk(&host.saved);
         let prompt = last == laminar_live::ASKING;
         // A dropped stream can also end for a reason other than ASKING.
         // Finish the page before following that reason. A session that is there already goes on under it.
@@ -769,7 +774,7 @@ fn dial(
             emit(serde_json::json!({"event": dial_event(retry), "cause": last}));
         }
         // After a wait, take events for its last frame before drawing the next.
-        if !wait || ui.borrow().v1_since.is_none() {
+        if !page.open && (!wait || ui.borrow().v1_since.is_none()) {
             ui.borrow_mut().v1_connecting(streamed, &last)?;
         }
         // A fixed picture size chosen for this computer, or the window's.
@@ -864,7 +869,7 @@ fn dial(
                 app.v1_prompt(&mut page, &mut painter, true)?
             } else if received.is_err() || app.v1_sheet.is_some() {
                 let k = ui_scale(app.canvas.window());
-                app.v1_lost_events(k, None)
+                app.v1_lost_events(k, None, None)
             } else {
                 None
             };
@@ -907,7 +912,7 @@ fn dial(
                 }
                 Ok(_) => app.v1_code = None,
                 Err(_) if app.v1_code.is_some() => app.v1_show_code()?,
-                Err(_) if prompt => {}
+                Err(_) if prompt || page.open => {}
                 Err(_) => app.v1_connecting(streamed, &last)?,
             }
         };
@@ -916,6 +921,8 @@ fn dial(
         let attempt = attempt.map(|(dialed, saved): (laminar_live::viewer::Dialed, Vec<u8>)| {
             if host.saved != saved { page.verified(); }
             host.saved = saved;
+            // This very dial can be the one that heard of the PC's new service.
+            page.desk = laminar_live::locked::desk(&host.saved);
             dialed.viewer(
                 #[cfg(not(target_vendor = "apple"))]
                 decoder,
@@ -1036,6 +1043,7 @@ fn dial(
                 emit(serde_json::json!({"event":"login", "address":host.address}));
             },
         );
+        if system.in_session() { let _ = app.canvas.window().set_title(&app.v1_host); }
         page.handover(&app.v1_host, app.v1_system);
         streamed |= picture;
         if picture { lost = None; }
@@ -1657,23 +1665,22 @@ impl App {
     }
 
     /// Without a page here, Sign in leaves the dial and opens one in v1_wait.
-    fn v1_lost_events(&mut self, k: f32, mut wait: Option<(&mut locked::Locked, LostPress)>) -> Option<LostPress> {
+    fn v1_lost_events(&mut self, k: f32, mut wait: Option<&mut locked::Locked>, shortcut: Option<LostPress>) -> Option<LostPress> {
         while let Some(e) = self.event() {
             if self.v1_code.is_some() {
                 self.v1_code_event(&e);
                 continue;
             }
             let ek = k / self.canvas.window().pixel_density().max(0.1);
-            if let Some((page, _)) = &mut wait && page.event(&e, ek) {
+            if let Some(page) = &mut wait && page.event(&e, ek) {
                 continue;
             }
-            let shortcut = wait.as_ref().map(|(_, main)| *main);
             let Some(press) = lost_press(&e, ek, self.v1_sheet, shortcut) else { continue };
             match press {
                 LostPress::Back | LostPress::Reconnect => {}
                 LostPress::Pair => self.v1_pair_again = true,
                 LostPress::SignIn => {
-                    if let Some((page, _)) = &mut wait {
+                    if let Some(page) = &mut wait {
                         page.show();
                         continue;
                     }
@@ -1687,8 +1694,10 @@ impl App {
     /// Keep the same locked connection while the outstanding dial answers.
     fn v1_prompt(&mut self, page: &mut locked::Locked, p: &mut ui::Painter, asking: bool) -> Result<Option<LostPress>> {
         page.poll_prompt();
-        let shortcut = (page.open || self.v1_sheet.is_some()).then_some((&mut *page, LostPress::Reconnect));
-        let press = self.v1_lost_events(p.k, shortcut);
+        // Even with the page closed, the connection waiting after Yes
+        // needs to hear that the app went into the background.
+        let shortcut = (page.open || self.v1_sheet.is_some()).then_some(LostPress::Reconnect);
+        let press = self.v1_lost_events(p.k, Some(page), shortcut);
         if page.open {
             let (w, h) = self.canvas.output_size()?;
             self.v1_sheet = None;
@@ -1754,7 +1763,7 @@ impl App {
                 }
                 return Ok(true);
             }
-            if let Some(press) = self.v1_lost_events(k, Some((&mut page, main))) {
+            if let Some(press) = self.v1_lost_events(k, Some(&mut page), Some(main)) {
                 if press == LostPress::Reconnect { self.v1_reconnect(); }
                 return Ok(press == LostPress::Reconnect);
             }

@@ -5,19 +5,20 @@ use crate::{
     screen::{self, Asker, Cards, Screen},
 };
 use laminar_keeper::{
-    KEY, grants, pipes, win,
+    KEY, grants, pipes, win, desk::{self, Display, Order, Process},
     win::{Handle, Person, home, note, person},
 };
 use laminar_locked::{
     door::Pass,
     hand::{Do, Hand},
     line::Key,
-    say::Kind,
+    say::{Input, Kind},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
-    os::windows::io::FromRawHandle,
+    io::{Read, Write},
+    os::windows::io::{AsRawHandle, FromRawHandle},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -38,7 +39,8 @@ use windows::{
 /// Between two looks at the screen while a viewer watches.
 const LOOK: Duration = Duration::from_millis(15);
 
-pub fn run(keeper: &str, from: &str, to: &str) -> i32 {
+pub fn run(keeper: &str, from: &str, to: &str, request: &str, reply: &str) -> i32 {
+    let (Some(request), Some(reply)) = (take(keeper, request), take(keeper, reply)) else { return 2 };
     let (Some(from), Some(to)) = (take(keeper, from), take(keeper, to)) else { return 2 };
     let mut session = 0;
     // Safety: plain calls. The thread has no windows yet, so it can change desktops.
@@ -79,34 +81,44 @@ pub fn run(keeper: &str, from: &str, to: &str) -> i32 {
     let names = list.entries().map(|(id, name)| (id, name.to_owned())).collect();
 
     let (out, told) = pipes::connect(from, to);
-    let mut arm = Arm { hand, out, names, desk, session, person, screen: None, cards: Cards::default(), blind: None, which: None, viewer: String::new(), seated: false, start: Instant::now() };
+    let mut watch = Watch {
+        hand, out, names, desk, session, person, screen: None, cards: Cards::default(),
+        blind: None, which: None, viewer: String::new(), seated: false, start: Instant::now(),
+        request, reply, arm: None, retry: 0, serving: None, noted: HashSet::new(),
+    };
     let mut ticked = Instant::now();
     loop {
-        match told.recv_timeout(if arm.seated { LOOK } else { Duration::from_millis(500) }) {
+        match told.recv_timeout(if watch.seated { LOOK } else { Duration::from_millis(500) }) {
             Ok(pass) => {
-                arm.same();
-                arm.look();
-                if arm.seated && let Some(screen) = &arm.screen {
-                    arm.hand.unsent(screen.waiting());
+                if !watch.hand.desk() { watch.same(); }
+                watch.look();
+                if watch.seated && let Some(screen) = &watch.screen {
+                    watch.hand.unsent(screen.waiting());
                 }
-                let now = arm.now();
-                let out = pipes::hear(&mut arm.hand, pass, now);
-                arm.carry(out);
+                let now = watch.now();
+                let mut order = None;
+                let out = match pass {
+                    Pass::Record(conn, record) => watch.hand.receive(conn, &record, now,
+                        |s, t, i| order = Some((s, t, i))),
+                    other => pipes::hear(&mut watch.hand, other, now),
+                };
+                watch.carry(out);
+                if let Some((s, t, i)) = order { watch.send(s, t, i); }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             // The door has gone, or said something no door of ours says.
-            Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
+            Err(mpsc::RecvTimeoutError::Disconnected) => watch.over(),
         }
         if ticked.elapsed() > Duration::from_secs(1) {
             ticked = Instant::now();
-            arm.same();
-            let paired = laminar_keeper::paired::devices(&arm.person).unwrap_or_default();
-            let out = arm.hand.windows(&list, sid.as_deref(), paired);
-            arm.carry(out);
-            let out = arm.hand.tick(arm.now());
-            arm.carry(out);
+            watch.same();
+            let paired = laminar_keeper::paired::devices(&watch.person).unwrap_or_default();
+            let out = watch.hand.windows(&list, sid.as_deref(), paired);
+            watch.carry(out);
+            let out = watch.hand.tick(watch.now());
+            watch.carry(out);
         }
-        arm.paint();
+        watch.paint();
     }
 }
 
@@ -133,7 +145,7 @@ fn take(keeper: &str, end: &str) -> Option<File> {
     }
 }
 
-struct Arm {
+struct Watch {
     hand: Hand,
     out: mpsc::SyncSender<Pass>,
     names: HashMap<u32, String>,
@@ -148,8 +160,15 @@ struct Arm {
     viewer: String,
     seated: bool,
     start: Instant,
+    request: File,
+    reply: File,
+    retry: u64,
+    arm: Option<Arm>,
+    serving: Option<(u32, String)>,
+    /// The programs that the event log already names for this connection.
+    noted: HashSet<String>,
 }
-impl Arm {
+impl Watch {
     fn over(&self) -> ! {
         if self.seated { note(&format!("{} left", self.viewer)); }
         std::process::exit(0)
@@ -162,16 +181,19 @@ impl Arm {
             self.over();
         }
     }
+    fn approved(&self, grant: &laminar_locked::allow::Prompt) {
+        self.same();
+        // The keeper also watches prompts.json, but its notification can be late.
+        let folder = home();
+        if !grants(&folder).is_ok_and(|list| list.prompts().contains(grant))
+            || !laminar_keeper::paired::snapshot(&folder, &grant.owner)
+                .is_ok_and(|list| list.iter().any(|p| p.key == grant.key)) {
+            self.over();
+        }
+    }
     fn safe(&self) -> bool {
         if let Some(grant) = self.hand.prompt() {
-            self.same();
-            // The keeper also watches prompts.json, but its notification can be late.
-            let folder = home();
-            if !grants(&folder).is_ok_and(|list| list.prompts().contains(grant))
-                || !laminar_keeper::paired::snapshot(&folder, &grant.owner)
-                    .is_ok_and(|list| list.iter().any(|p| p.key == grant.key)) {
-                self.over();
-            }
+            self.approved(grant);
             return self.same_prompt();
         }
         if !self.hand.paired() { return false; }
@@ -198,6 +220,13 @@ impl Arm {
         if !self.seated {
             self.screen = None;
         }
+        if self.hand.desk() && screen::active("Default") {
+            self.screen = None;
+            self.which = None;
+            self.blind = None;
+            self.ordinary();
+            return None;
+        }
         // Discard the duplication before sampling if a prompt has begun.
         if self.screen.is_some() && !self.safe() { self.screen = None; }
         let mut switched = false;
@@ -218,6 +247,9 @@ impl Arm {
         if self.hand.paired() && !screen::login(self.session, self.person != Person::Nobody, asker.map(|a| (a.window.0 as usize, a.process))) {
             asker = None;
         }
+        // Keep the actual protected kind for seat arbitration, but never
+        // open a lock picture for a prompt or Desk seat.
+        let protected = asker;
         if self.hand.prompt().is_some() {
             asker = asker.filter(|a| a.kind == Kind::Prompt);
         }
@@ -254,10 +286,12 @@ impl Arm {
             }
         }
         self.which = which;
-        let there = asker.map(|a| (a.kind, a.process as u64));
+        let there = asker.or(protected.filter(|a| self.hand.desk() && a.kind != Kind::Prompt))
+            .map(|a| (a.kind, a.process as u64));
         let size = self.screen.as_ref().map_or((1, 1), |s| s.size());
         let now = self.now();
         let out = self.hand.look(there, size, switched, now);
+        self.change("");
         // A new screen begins with its whole picture.
         if let (false, Some(screen)) = (out.is_empty(), &mut self.screen) {
             screen.anew();
@@ -304,9 +338,14 @@ impl Arm {
         self.same();
         self.look();
         if self.screen.is_some() && self.hand.wants() == Some(number) {
+            // Checked after the picture was taken and before it is sealed:
+            // a sealed record can't be dropped without a gap. A prompt that
+            // closes just now ends its picture, not the connection.
+            if !self.safe() {
+                self.screen = None;
+                return;
+            }
             let out = self.hand.paint(number, parts);
-            // Dropping sealed records would leave a gap in the connection.
-            if !self.safe() { self.over(); }
             self.carry(out);
         }
     }
@@ -319,9 +358,15 @@ impl Arm {
                     // Its name is in a file that the person's own programs can write.
                     self.viewer = if self.hand.paired() { "A paired device".into() } else { format!("\"{}\" (device {id})", self.name(id)) };
                     self.seated = true;
-                    note(&format!("{} watches the protected desktop", self.viewer));
+                    self.noted.clear();
+                    if self.hand.desk() {
+                        self.retry = 0;
+                        note(&format!("{} connected for administrator access", self.viewer));
+                    } else { note(&format!("{} watches the protected desktop", self.viewer)); }
                 }
                 Do::Left(_) => {
+                    self.change("");
+                    self.arm = None;
                     (self.seated, self.screen, self.cards) = (false, None, Cards::default());
                     note(&format!("{} left", self.viewer));
                 }
@@ -357,5 +402,155 @@ impl Arm {
             note("The door takes nothing any more");
             std::process::exit(7);
         }
+    }
+}
+
+struct Arm {
+    from: File,
+    to: File,
+    processes: [u32; 2],
+    display: Option<Display>,
+    checked: Option<u64>,
+}
+
+impl Arm {
+    fn report(&mut self) -> laminar_keeper::Done<Option<u32>> {
+        let mut b = [0; 8];
+        self.from.read_exact(&mut b)?;
+        let (front, over) = b.split_at(4);
+        let pair = [u32::from_le_bytes(front.try_into()?), u32::from_le_bytes(over.try_into()?)];
+        if pair[0] == u32::MAX { return Ok(Some(pair[1])); }
+        self.processes = pair;
+        Ok(None)
+    }
+    fn reports(&mut self) -> laminar_keeper::Done {
+        use windows::Win32::System::Pipes::PeekNamedPipe;
+        let mut n = 0;
+        unsafe { PeekNamedPipe(HANDLE(self.from.as_raw_handle()), None, 0, None, Some(&mut n), None)? };
+        for _ in 0..n / 8 { self.report()?; }
+        Ok(())
+    }
+    // Only one checked order in flight. Never build up a queue of presses
+    // that might still run after the host has withdrawn control.
+    fn send(&mut self, order: Order) -> laminar_keeper::Done<bool> {
+        let number = order.0;
+        self.to.write_all(&order.write())?;
+        loop {
+            if let Some(sent) = self.report()? { return Ok(sent == number); }
+        }
+    }
+}
+
+impl Watch {
+    fn start_arm(&mut self) -> Option<Arm> {
+        use windows::Win32::System::Threading::SetEvent;
+        let mut b = [0; 16];
+        // The keeper, not the arm, put these handles in this process.
+        unsafe { SetEvent(HANDLE(self.request.as_raw_handle())) }.ok()?;
+        self.reply.read_exact(&mut b).ok()?;
+        let end = |bytes: &[u8]| {
+            let raw = u64::from_le_bytes(bytes.try_into().ok()?);
+            (raw != 0).then(|| unsafe { File::from_raw_handle(raw as _) })
+        };
+        Some(Arm { from: end(&b[..8])?, to: end(&b[8..])?, processes: [0; 2], display: None, checked: None })
+    }
+
+    fn ordinary(&mut self) {
+        let now = self.now();
+        let Some(grant) = self.hand.prompt() else { return };
+        let check = self.arm.as_ref().and_then(|a| a.checked).is_none_or(|at| now >= at + 250);
+        let mut display = self.arm.as_ref().and_then(|a| a.display);
+        if check {
+            self.approved(grant);
+            display = laminar_keeper::paired::session(&home(), grant).ok();
+        }
+        if display.is_none() { self.arm = None; }
+        if self.arm.is_none() && display.is_some() && now >= self.retry {
+            self.retry = now + 1000;
+            self.arm = self.start_arm();
+            // Creation can take time. No cached check from before it.
+            if self.arm.is_some() { return; }
+        }
+        if let Some(arm) = &mut self.arm && arm.reports().is_err() { self.arm = None; }
+        let mut switched = false;
+        let mut found = None;
+        if let Some(arm) = &mut self.arm {
+            switched = arm.display != display;
+            arm.display = display;
+            if check { arm.checked = Some(now); }
+            if display.is_some() { found = desk::window(self.session, arm.processes, process); }
+        }
+        let name = found.as_ref().map_or("", |(_, n)| n.as_str());
+        let control = display.is_some() && self.arm.is_some();
+        let out = self.hand.window(found.as_ref().map(|p| p.0), name, control, switched, self.now());
+        self.change(name);
+        self.carry(out);
+    }
+
+    fn change(&mut self, name: &str) {
+        let next = self.hand.serving().map(|(n, _)| n);
+        if next == self.serving.as_ref().map(|s| s.0) { return; }
+        if self.serving.take().is_some() {
+            if let Some(arm) = &mut self.arm {
+                let _ = arm.to.write_all(&[0; desk::SIZE]);
+                arm.checked = None;
+            }
+        }
+        self.serving = next.map(|n| (n, laminar_locked::allow::shown(&laminar_locked::allow::name(name))));
+    }
+
+    fn send(&mut self, number: u32, target: laminar_locked::hand::Target, input: Input) {
+        // Hand has already counted this word. In particular it has counted
+        // the last up. Don't change windows until that up has gone out.
+        let Some(grant) = self.hand.prompt() else { return };
+        let display = self.arm.as_ref().and_then(|a| a.display);
+        let acts = !matches!(input, Input::Place(..) | Input::Step(..) | Input::Held(_)) && !desk::release(&input);
+        if !matches!(input, Input::Place(..) | Input::Step(..)) {
+            self.approved(grant);
+            if laminar_keeper::paired::session(&home(), grant).ok() != display {
+                let out = self.hand.window(None, "", false, true, self.now());
+                self.change("");
+                self.carry(out);
+                return;
+            }
+        }
+        if let (Some(arm), Some(display)) = (&mut self.arm, display)
+            && self.hand.serving().is_some_and(|(s, _)| s == number)
+            && (desk::release(&input) || screen::active("Default"))
+            && arm.send(Order(number, target, input, display)).unwrap_or(false) {
+            if acts && let Some((_, name)) = &self.serving && !self.noted.contains(name) {
+                note(&format!("{} controls {name}", self.viewer));
+                self.noted.insert(name.clone());
+            }
+            return;
+        }
+        let out = self.hand.refused();
+        self.carry(out);
+    }
+}
+
+fn process(pid: u32) -> Option<Process> {
+    use windows::{core::PWSTR, Win32::{
+        Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
+            TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenSessionId},
+        System::Threading::{OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+    }};
+    // Read the image path and both token properties from this process
+    // handle. Never open the image or load its resources as SYSTEM.
+    unsafe {
+        let p = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        let mut token = HANDLE::default();
+        OpenProcessToken(p.0, TOKEN_QUERY, &mut token).ok()?;
+        let token = Handle(token);
+        let (mut session, mut n) = (0u32, 0);
+        GetTokenInformation(token.0, TokenSessionId, Some((&raw mut session).cast()), 4, &mut n).ok()?;
+        let mut buf = [0u64; 32];
+        GetTokenInformation(token.0, TokenIntegrityLevel, Some(buf.as_mut_ptr().cast()), size_of_val(&buf) as u32, &mut n).ok()?;
+        let sid = (*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let level = *GetSidSubAuthority(sid, (*GetSidSubAuthorityCount(sid)).checked_sub(1)?.into());
+        let mut path = [0u16; 1024];
+        n = path.len() as u32;
+        QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n).ok()?;
+        Some(Process { session, level, path: String::from_utf16(&path[..n as usize]).ok()? })
     }
 }

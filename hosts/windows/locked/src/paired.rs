@@ -62,6 +62,10 @@ fn check(file: &File, directory: bool, sid: &str) -> Done<u64> {
 }
 
 fn child(parent: &File, name: &str, directory: bool) -> Done<File> {
+    open(parent, name, directory, FILE_SHARE_READ | FILE_SHARE_DELETE)
+}
+
+fn open(parent: &File, name: &str, directory: bool, sharing: FILE_SHARE_MODE) -> Done<File> {
     if name.is_empty() || name.contains(['/', '\\', ':', '\0']) || name == "." || name == ".." {
         return Err("bad component".into());
     }
@@ -77,14 +81,14 @@ fn child(parent: &File, name: &str, directory: bool) -> Done<File> {
     };
     let flags = if directory { FILE_DIRECTORY_FILE } else { FILE_NON_DIRECTORY_FILE };
     let mut raw = HANDLE::default();
-    // One component per call. Deny writers while checking and reading the same object.
+    // One component per call. Only the session file has a live writer.
     unsafe {
         NtOpenFile(
             &mut raw,
             FILE_GENERIC_READ.0,
             &attributes,
             &mut IO_STATUS_BLOCK::default(),
-            (FILE_SHARE_READ | FILE_SHARE_DELETE).0,
+            sharing.0,
             (flags | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT).0,
         )
         .ok()?;
@@ -174,4 +178,53 @@ pub fn devices(person: &Person) -> Done<Vec<PairedDevice>> {
         }
     }
     Ok(keys.into_iter().map(|key| PairedDevice { key }).collect())
+}
+
+/// The writer locks a byte beyond the end. Only a conflict on this same
+/// handle counts. A file left by a power cut has no lock.
+fn held(file: &File) -> bool {
+    use windows::Win32::{Foundation::ERROR_LOCK_VIOLATION, System::IO::OVERLAPPED};
+    let mut at = OVERLAPPED::default();
+    at.Anonymous.Anonymous.Offset = 48;
+    unsafe { LockFileEx(handle(file), LOCKFILE_FAIL_IMMEDIATELY, None, 1, 0, &mut at) }
+        .is_err_and(|e| e.code() == ERROR_LOCK_VIOLATION.to_hresult())
+}
+
+pub fn session(folder: &std::path::Path, grant: &laminar_locked::allow::Prompt) -> Done<[i32; 4]> {
+    use windows::Win32::{Foundation::RECT, Graphics::Gdi::*};
+    let dir = child(&root(folder)?, &grant.owner, true)?;
+    check(&dir, true, &grant.owner)?;
+    let mut file = open(&dir, laminar_locked::allow::SESSION, false, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)?;
+    let mut bytes = [0; 48];
+    if check(&file, false, &grant.owner)? != bytes.len() as u64 { return Err("bad session size".into()); }
+    file.read_exact(&mut bytes)?;
+    let edges = crate::desk::display(&bytes, &grant.key).ok_or("wrong session")?;
+    let [left, top, right, bottom] = edges;
+    let rect = RECT { left, top, right, bottom };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(MonitorFromRect(&rect, MONITOR_DEFAULTTONULL), &mut info) }.ok()?;
+    if info.rcMonitor != rect || !held(&file) { return Err("no such display or no writer".into()); }
+    Ok(edges)
+}
+
+#[cfg(test)]
+#[path = "../../../../core/live/src/login/seat.rs"]
+mod seat;
+
+#[test]
+fn no_writer_after_close_or_a_power_cut() -> Done {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("laminar-seat-{}", std::process::id()));
+    let bytes = [1; 48];
+    File::create_new(&path)?.write_all(&bytes)?;
+    assert!(!held(&File::open(&path)?));
+    std::fs::remove_file(&path)?;
+    let writer = seat::publish(&path, &bytes)?;
+    let reader = File::open(&path)?;
+    assert!(held(&reader));
+    drop(writer);
+    assert!(!held(&reader));
+    drop(reader);
+    assert!(!path.try_exists()?);
+    Ok(())
 }

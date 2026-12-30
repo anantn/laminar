@@ -1042,6 +1042,28 @@ struct ViewerControls: View {
           .position(x: screen.midX, y: (sayRoom.top + sayRoom.bottom) / 2)
       }
       #endif
+      if let app = link.administrator {
+        // Keep the entire warning, even if a translation puts the name first.
+        let marker = "\u{fffc}"
+        let words = T("Administrator control: \(marker)").components(separatedBy: marker)
+        let line = words.joined(separator: app)
+        HStack(spacing: 0) {
+          Text(words[0]).layoutPriority(1)
+          Text(app).lineLimit(1).truncationMode(.tail)
+          if words.count > 1 { Text(words[1]).layoutPriority(1) }
+        }.font(.callout.weight(.medium))
+          .padding(.horizontal, 16).padding(.vertical, 9)
+          #if os(macOS)
+          .modifier(BarGlass(shape: Capsule()))
+          #else
+          .glassEffect(.regular.tint(.black.opacity(0.6)), in: Capsule())
+          #endif
+          .environment(\.colorScheme, .dark)
+          .accessibilityElement(children: .ignore).accessibilityLabel(line)
+          .onChange(of: line, initial: true) { AccessibilityNotification.Announcement(line).post() }
+          .frame(maxWidth: max(1, screen.width - (link.audio.live ? 88 : 32)))
+          .position(x: screen.midX, y: top + 32).allowsHitTesting(false)
+      }
       if let toast {
         Text(toast).font(.callout.weight(.medium)).multilineTextAlignment(.center)
           .padding(.horizontal, 18).padding(.vertical, 10)
