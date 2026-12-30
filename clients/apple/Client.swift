@@ -424,7 +424,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   @MainActor var inputBase: UInt64 = 0
   @MainActor var prediction: SIMD2<Float>?
   var shapeVersion = 0
-  var shape: (Sprite, [UInt8])?
+  var shape: (Sprite, [UInt8], UInt32)?
   var currentPath = ""
   private var base = [UInt8](), movie = [UInt8]()
   private var cursor = [UInt8](repeating: 0, count: Int(SPRITE_SIDE * SPRITE_SIDE * 4))
@@ -2221,7 +2221,10 @@ final class Link: ObservableObject, @unchecked Sendable {
       lock.withLock {
         state = sample
         currentPath = session.settings.relay == 1 ? "test relay" : path
-        if sprite { shape = (meta, Array(cursor.prefix(Int(meta.width * meta.height * 4)))); shapeVersion += 1 }
+        if sprite {
+          shape = (meta, Array(cursor.prefix(Int(meta.width * meta.height * 4))), live_touch_scale(session.handle))
+          shapeVersion += 1
+        }
         if let picture { newest = picture }
         #if FIXTURE
         if changed, let start = gapStart {

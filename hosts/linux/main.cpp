@@ -354,6 +354,7 @@ struct Host : Session<Host> {
     const bool fixed = beside || Monitors::mode().shown > 1;
     s.phone_session = !fixed && step < 2;
     live_desktop_scale(live, fixed || step ? 1 : 2);
+    live_pixel_steps(live);
     if (DefaultDepth(d, 0) != 24) return 1;
     // Session reports (rate cuts, frames) go next to the pairing vault, as on the other hosts.
     if (live_reports(live, (std::string(getenv("HOME")) + "/.laminar").c_str()) < 1) return 1;

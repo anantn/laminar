@@ -837,10 +837,14 @@ typedef struct TouchIO {
    */
   struct XY window;
   /**
-   * The remote desktop in pixels.
+   * The desktop in the host pointer's units.
    */
   uint32_t desktop_w;
   uint32_t desktop_h;
+  /**
+   * From live_touch_scale, with the latest sprite.
+   */
+  uint32_t touch_scale;
   bool controlling;
 } TouchIO;
 
@@ -1103,6 +1107,11 @@ bool live_unpack(const uint8_t *data, size_t n, uint8_t *dst);
 void live_adapter(struct Live *l, struct Adapter adapter);
 
 void live_poll_controllers(struct Live *l, void *ctx);
+
+/**
+ * The host counts relative pointer steps in picture pixels.
+ */
+void live_pixel_steps(struct Live *l);
 
 /**
  * A zero bit consumes the one-shot keys, or clears everything on reset.
@@ -2348,6 +2357,11 @@ int32_t live_share_send(struct ShareClient *c, const char *command);
 int32_t live_share_type_code(const char *code, uint32_t id);
 
 void live_share_hangup(struct ShareClient *c);
+
+/**
+ * Finger steps are in points. Only scale them when the pointer counts pixels.
+ */
+uint32_t live_touch_scale(const struct Live *l);
 
 struct Touch *live_touch_new(void);
 

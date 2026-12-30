@@ -39,6 +39,9 @@
 //!                                    click X Y (0 to 65535), keys 4,5,40 (USB numbers of
 //!                                    keys, as a keyboard has them), letters TEXT (as a phone)
 //!                                    move X Y (0 to 65535), step DX DY (relative),
+//!                                    slide DX DY (a finger in the phones' Pointer mode, in points,
+//!                                    from the middle; prints the way there that the viewer
+//!                                    expects and that the host tells, as parts of the desktop)
 //!                                    wheel X Y (points, as a mouse's wheel on a Mac: no begin)
 //!                                    keep FILE (the desktop's picture, as PPM)
 //!                                    together 224,25 (keys at once, let go backwards),
@@ -52,7 +55,9 @@ use base64ct::{Base64, Encoding};
 use laminar_live::{
     Action, NEW_CODE, Sample,
     clip::Copied,
+    gestures::TouchPoint,
     locked::{self, Locked, LockedEnd, LockedShow, LockedWhat, mac_login},
+    touch::Touch,
     viewer::{Controllers, Dialed, Feel, Pad, Viewer, call_me, clipboard, granted},
     vouch::{DONE, Invite, OVER},
 };
@@ -435,6 +440,7 @@ fn see(viewer: Dialed, seconds: u64, steps: &[&str]) -> Result<()> {
                     "resize" => viewer.resizing(),
                     "wait" => next = Instant::now() + Duration::from_secs_f32(word().parse()?),
                     "move" | "step" => acts.push_back(act(if *step == "move" { 8 } else { 1 }, 0, word().parse()?, word().parse()?)),
+                    "slide" => slide(&mut viewer, TouchPoint { x: word().parse()?, y: word().parse()? })?,
                     "click" => acts.extend([act(8, 0, word().parse()?, word().parse()?), act(6, 0, 0, 0), act(7, 0, 0, 0)]),
                     "wheel" => acts.push_back(Action { phase: 2, ..act(3, 0, word().parse()?, word().parse()?) }),
                     "keys" => {
@@ -484,6 +490,36 @@ fn see(viewer: Dialed, seconds: u64, steps: &[&str]) -> Result<()> {
             pictures = 0;
         }
         sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+fn slide(viewer: &mut Viewer, by: TouchPoint) -> Result<()> {
+    let run = |viewer: &mut Viewer, ms| -> Result<()> {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            viewer.step()?;
+            sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    };
+    let (start, mut touch) = (Instant::now(), Touch::default());
+    let now = || start.elapsed().as_secs_f64();
+    viewer.input(Action { kind: 8, x: 32768, y: 32768, ..Default::default() })?;
+    run(viewer, 1000)?;
+    touch.follow(viewer.live());
+    let from = touch.pointer.context("the host tells no pointer")?;
+    for i in 0..=50 {
+        let part = f64::from(i) / 50.;
+        touch.feed(viewer.live(), i32::from(i > 0), &[TouchPoint { x: by.x * part, y: by.y * part }], now())?;
+        run(viewer, 8)?;
+    }
+    touch.feed(viewer.live(), 2, &[], now())?;
+    let expected = touch.pointer.context("no pointer")?;
+    run(viewer, 1000)?;
+    touch.follow(viewer.live());
+    let told = touch.pointer.context("the host tells no pointer")?;
+    for (who, to) in [("expected", expected), ("host", told)] {
+        println!("{who}: {:.4} {:.4} of the desktop", to.x - from.x, to.y - from.y);
     }
     Ok(())
 }

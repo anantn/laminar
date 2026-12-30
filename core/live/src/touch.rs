@@ -38,16 +38,32 @@ pub struct Pulse {
 /// Where a gesture's input goes: a session, or a list the caller sends on.
 pub trait Sink {
     fn controlling(&self) -> bool;
-    /// The remote desktop's size in pixels, for relative moves.
+    /// The desktop in the host pointer's units.
     fn size(&self) -> (u32, u32);
+    fn touch_scale(&self) -> u32;
     fn input(&mut self, a: &mut Action) -> i32;
+}
+/// Finger steps are in points. Only scale them when the pointer counts pixels.
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn live_touch_scale(l: &Live) -> u32 {
+    if (l.remote_windows || l.negotiated.has(super::PixelSteps))
+        && !l.timing.game_holds_mouse
+        && l.timing.desktop_size.is_some_and(|(w, _)| w == l.w)
+    {
+        l.display_scale.max(1)
+    } else {
+        1
+    }
 }
 impl Sink for Live {
     fn controlling(&self) -> bool {
         self.timing.controlling
     }
     fn size(&self) -> (u32, u32) {
-        (self.w, self.h)
+        self.timing.desktop_size.unwrap_or((self.w, self.h))
+    }
+    fn touch_scale(&self) -> u32 {
+        live_touch_scale(self)
     }
     fn input(&mut self, a: &mut Action) -> i32 {
         live_input(self, a)
@@ -60,6 +76,7 @@ impl Sink for Live {
 pub struct Queue {
     pub width: u32,
     pub height: u32,
+    pub touch_scale: u32,
     pub controlling: bool,
     pub actions: Vec<Action>,
 }
@@ -69,6 +86,9 @@ impl Sink for Queue {
     }
     fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+    fn touch_scale(&self) -> u32 {
+        self.touch_scale.max(1)
     }
     fn input(&mut self, a: &mut Action) -> i32 {
         self.actions.push(*a);
@@ -272,10 +292,13 @@ impl Touch {
         if !l.controlling() {
             return Ok(());
         }
-        let (x, y) = (p.x.round() as i32, p.y.round() as i32);
+        let (mut x, mut y) = (p.x.round() as i32, p.y.round() as i32);
         let to = match kind {
             8 => Some(XY { x: p.x as f32 / 65535., y: p.y as f32 / 65535. }),
             1 => {
+                let scale = l.touch_scale() as i32;
+                x = x.saturating_mul(scale);
+                y = y.saturating_mul(scale);
                 let old = self.pointer.unwrap_or(XY { x: 0.5, y: 0.5 });
                 let (w, h) = l.size();
                 let (w, h) = (w as f32 - 1., h as f32 - 1.);
@@ -457,9 +480,11 @@ pub struct TouchIO {
     pub last_zoom: f32,
     /// The panel touches come in, in its points.
     pub window: XY,
-    /// The remote desktop in pixels.
+    /// The desktop in the host pointer's units.
     pub desktop_w: u32,
     pub desktop_h: u32,
+    /// From live_touch_scale, with the latest sprite.
+    pub touch_scale: u32,
     pub controlling: bool,
 }
 /// One thing to feel or see: `feel` 0 tap, 1 hold, 2 release, 3 ready, 4 snap,
@@ -507,7 +532,13 @@ unsafe extern "C" fn live_touch_feed(
     t.set_modifiers(io.modifiers);
     t.set_window(io.window);
     t.zoom = io.last_zoom;
-    let mut q = Queue { width: io.desktop_w, height: io.desktop_h, controlling: io.controlling, ..Default::default() };
+    let mut q = Queue {
+        width: io.desktop_w,
+        height: io.desktop_h,
+        touch_scale: io.touch_scale,
+        controlling: io.controlling,
+        ..Default::default()
+    };
     let made = t.feed(&mut q, kind, points, time).unwrap_or_default();
     io.view = t.view;
     io.has_pointer = t.pointer.is_some();
@@ -705,6 +736,133 @@ fn nothing_stays_down() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+impl TouchIO {
+    fn phone(l: &Live, t: &Touch) -> Self {
+        let (desktop_w, desktop_h) = l.timing.desktop_size.unwrap_or((l.w, l.h));
+        Self {
+            view: t.view,
+            pointer: XY::default(),
+            has_pointer: false,
+            direct: t.direct,
+            held: false,
+            modifiers: Modifiers::default(),
+            last_zoom: 2.,
+            window: t.window,
+            desktop_w,
+            desktop_h,
+            touch_scale: live_touch_scale(l),
+            controlling: true,
+        }
+    }
+
+    fn feed(&mut self, t: &mut Touch, kind: i32, points: &[TouchPoint], time: f64) -> Vec<Action> {
+        let mut out = [Action::default(); 64];
+        let mut felt = [TouchPulse::default(); 16];
+        let (mut sent, mut n) = (0, 0);
+        unsafe {
+            live_touch_feed(t, self, kind, points.as_ptr(), points.len(), time,
+                out.as_mut_ptr(), 64, &mut sent, felt.as_mut_ptr(), 16, &mut n);
+        }
+        out[..sent].to_vec()
+    }
+}
+
+#[test]
+fn pointer_steps_and_prediction_use_the_same_units() -> Result<()> {
+    super::SIM_TIME.set(1);
+    let points = (1280, 800);
+    let pixels = (2560, 1600);
+    for (name, windows, pixel_steps, dense, mirror, desktop, held, step) in [
+        ("Mac 2x", false, false, true, None, Some(points), false, 20),
+        ("Mac 1x", false, false, false, None, Some(points), false, 20),
+        ("Windows 2x", true, false, true, None, Some(pixels), false, 40),
+        ("X11 2x", false, true, true, None, Some(pixels), false, 40),
+        ("older X11 or Wayland 2x", false, false, true, None, Some(pixels), false, 20),
+        ("own monitor", true, false, true, Some([2560, 1600]), Some(pixels), false, 20),
+        ("Retina monitor", false, false, true, Some([2560, 1600]), Some(points), false, 20),
+        ("held", true, false, true, None, Some(pixels), true, 20),
+        ("before the sprite", true, false, true, None, None, false, 20),
+    ] {
+        let mut l = Live { desktop_scale: 2, ..Default::default() };
+        let mut host = Live::new(true);
+        if dense {
+            host.desktop_scale = 2;
+        }
+        if pixel_steps {
+            super::caps::live_pixel_steps(&mut host);
+        }
+        let caps = host.capabilities(false, false);
+        let hello = super::Hello { caps, windows, mirror, ..Default::default() };
+        l.configure(&mut super::tests::settings(1280, 800), 0, l.capabilities(false, false), &hello)?;
+        l.timing.controlling = true;
+        let (w, h) = desktop.unwrap_or(pixels);
+        let sprite = |l: &mut Live, held| -> Result<()> {
+            let side = if held { 1 } else { 2 };
+            let s = super::Sprite {
+                width: side, height: side, hot_x: 0, hot_y: 0, desktop_w: w, desktop_h: h,
+            };
+            l.handle(s.message(&vec![0; (side * side * 4) as usize], l.sprite_limit())?)?;
+            l.timing.sprite.take();
+            Ok(())
+        };
+        if desktop.is_some() {
+            sprite(&mut l, held)?;
+        }
+        let (mut live, mut phone) = (Touch::default(), Touch::default());
+        live.resize(XY { x: 800., y: 400. }, 0.);
+        let mut io = TouchIO::phone(&l, &live);
+        let start = [TouchPoint { x: 100., y: 100. }];
+        live.feed(&mut l, 0, &start, 0.)?;
+        io.feed(&mut phone, 0, &start, 0.);
+        let mut at = XY { x: 0.5, y: 0.5 };
+        // A game takes and releases the mouse during the same swipe.
+        for (i, dx) in [step, 20, step].into_iter().enumerate() {
+            if i > 0 && desktop.is_some() {
+                sprite(&mut l, held || i == 1)?;
+                io.touch_scale = live_touch_scale(&l);
+            }
+            let n = (i + 1) as f64;
+            let p = [TouchPoint { x: 100. + 10. * n, y: 100. - 5. * n }];
+            SENT.take();
+            live.feed(&mut l, 1, &p, n * 0.02)?;
+            let sent = SENT.take();
+            let queued = io.feed(&mut phone, 1, &p, n * 0.02);
+            for actions in [sent, queued] {
+                assert_eq!(actions.len(), 1, "{name}");
+                let a = actions[0];
+                assert_eq!((a.kind, a.x, a.y), (1, dx, -dx / 2), "{name}");
+            }
+            at.x += dx as f32 / (w - 1) as f32;
+            at.y -= (dx / 2) as f32 / (h - 1) as f32;
+            assert_eq!(live.pointer, Some(at), "{name}");
+            assert_eq!(io.has_pointer.then_some(io.pointer), Some(at), "{name}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dense_drag_keeps_small_steps_and_a_still_heartbeat() -> Result<()> {
+    let mut q = Queue {
+        width: 2560, height: 1600, touch_scale: 2, controlling: true, ..Default::default()
+    };
+    let mut t = Touch::default();
+    t.feed(&mut q, 0, &[TouchPoint::default()], 0.)?;
+    for i in 0..=100 {
+        let x = 10. + f64::from(i) / 10.;
+        t.feed(&mut q, 1, &[TouchPoint { x, y: 0. }], 0.4 + f64::from(i) / 1000.)?;
+    }
+    assert_eq!(q.actions[0].kind, 6);
+    assert_eq!(q.actions.iter().map(|a| a.x).sum::<i32>(), 80);
+    let at = t.pointer;
+    t.feed(&mut q, 4, &[], 1.)?;
+    let a = q.actions.last().unwrap();
+    assert_eq!((a.kind, a.x, a.y), (1, 0, 0));
+    assert_eq!(t.pointer, at);
+    Ok(())
+}
+
 #[test]
 fn the_phone_queue_sends_what_a_session_would() -> Result<()> {
     // The iPhone app feeds through live_touch_feed and sends the queue on its
@@ -730,40 +888,17 @@ fn the_phone_queue_sends_what_a_session_would() -> Result<()> {
         l.timing.controlling = true;
         let mut a = Touch { direct, ..Default::default() };
         a.resize(XY { x: 800., y: 400. }, 0.);
+        let mut io = TouchIO::phone(&l, &a);
         SENT.with_borrow_mut(Vec::clear);
         for (kind, points, time) in &script {
             a.feed(&mut l, *kind, points, *time)?;
         }
         let live: Vec<_> = SENT.with_borrow(|s| s.iter().map(|a| (a.kind, a.x, a.y, a.key)).collect());
         let mut b = Touch::default();
-        let mut io = TouchIO {
-            view: live_view(),
-            pointer: XY::default(),
-            has_pointer: false,
-            direct,
-            held: false,
-            modifiers: Modifiers::default(),
-            last_zoom: 2.,
-            window: XY { x: 800., y: 400. },
-            desktop_w: 1001,
-            desktop_h: 501,
-            controlling: true,
-        };
         let mut queued = vec![];
-        io.view = {
-            let mut fresh = Touch::default();
-            fresh.resize(XY { x: 800., y: 400. }, 0.);
-            fresh.view
-        };
         for (kind, points, time) in &script {
-            let mut out = [Action::default(); 64];
-            let mut felt = [TouchPulse::default(); 16];
-            let (mut sent, mut n) = (0, 0);
-            unsafe {
-                live_touch_feed(&mut b, &mut io, *kind, points.as_ptr(), points.len(), *time,
-                    out.as_mut_ptr(), 64, &mut sent, felt.as_mut_ptr(), 16, &mut n);
-            }
-            queued.extend(out[..sent].iter().map(|a| (a.kind, a.x, a.y, a.key)));
+            let out = io.feed(&mut b, *kind, points, *time);
+            queued.extend(out.iter().map(|a| (a.kind, a.x, a.y, a.key)));
         }
         assert!(!live.is_empty());
         assert_eq!(live, queued, "direct {direct}");

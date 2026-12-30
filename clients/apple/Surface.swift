@@ -314,6 +314,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   var pumped: UInt64 = 0, renderStart: UInt64 = 0
   var sprite = Sprite()
   var spritePixels = [UInt8]()
+  var touchScale: UInt32 = 1
   let revision: Int
   var shapeVersion = 0
   var predicted: SIMD2<Float>? {
@@ -488,7 +489,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
       guard link.pumping, revision == link.run else { return nil }
       if now - last > 1 { path = link.currentPath }
       if shapeVersion != link.shapeVersion, let shape = link.shape {
-        (sprite, spritePixels) = shape
+        (sprite, spritePixels, touchScale) = shape
         shapeVersion = link.shapeVersion
         newSprite = true
       }

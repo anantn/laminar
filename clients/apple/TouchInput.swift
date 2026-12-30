@@ -164,7 +164,8 @@ final class TouchInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
       has_pointer: s.predicted != nil, direct: direct, held: !s.ring.isHidden,
       modifiers: s.link.latchState, last_zoom: s.link.lastZoom,
       window: XY(x: Float(panelSize.width), y: Float(panelSize.height)),
-      desktop_w: UInt32(max(1, w)), desktop_h: UInt32(max(1, h)), controlling: s.link.controlling)
+      desktop_w: UInt32(max(1, w)), desktop_h: UInt32(max(1, h)), touch_scale: s.touchScale,
+      controlling: s.link.controlling)
     let input = points.map { TouchPoint(x: $0.x, y: $0.y) }
     var actions = [Action](repeating: Action(), count: 64)
     var pulses = [TouchPulse](repeating: TouchPulse(), count: 16)

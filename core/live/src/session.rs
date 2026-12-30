@@ -1067,6 +1067,7 @@ impl Live {
                 let raw = zstd::bulk::decompress(&bytes, len)?;
                 ensure!(raw.len() == len);
                 self.timing.desktop_size = Some((s.desktop_w, s.desktop_h));
+                self.timing.game_holds_mouse = s.width == 1 && s.height == 1 && raw == [0; 4];
                 self.timing.sprite = Some((s, raw));
             }
             Message::Correction(a, b, c, n, p) if !self.host => {
@@ -2248,6 +2249,7 @@ impl Live {
             let (width, height, scale) = asked.scaled(both);
             let mut display = Hello { width, height, scale, ..Default::default() };
             display.select_display(remote.mirror)?;
+            self.display_scale = display.scale;
             settings.width = display.width;
             settings.height = display.height;
             settings.mirror = u32::from(remote.mirror.is_some());

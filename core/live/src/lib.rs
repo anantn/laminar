@@ -394,6 +394,7 @@ struct Timing {
     pad_idle: bool,
     deskpad: deskpad::DeskPad,
     desktop_size: Option<(u32, u32)>,
+    game_holds_mouse: bool,
     /// Host: when the mouse last moved by a distance, not to a place.
     mouse_taken_at: u64,
     /// An app on the host listens to the viewer's microphone, as the host last said.
@@ -608,6 +609,9 @@ pub struct Live {
     /// Viewer: the scale this screen would like its desktop drawn at. Host: 2
     /// when it draws a virtual desktop at the offered scale. See live_desktop_scale.
     desktop_scale: u32,
+    /// Viewer: pixels per point on the display we got.
+    display_scale: u32,
+    pixel_steps: bool,
     max_bps: u32,
     /// The limit of this session's viewer, 0 for none, and what this stream has of it.
     asked: u32,

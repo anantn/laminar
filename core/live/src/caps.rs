@@ -26,7 +26,8 @@ capabilities! {
     MouseButtons=>"mouse_buttons", MicOnUse=>"mic_on_use",
     H264=>"h264", FreshDial=>"fresh_dial", MovedText=>"moving_text",
     SparePackets=>"spare_packets", Asking=>"asking", DragOut=>"drag_out", PostQuantum=>"post_quantum",
-    MicSwitch=>"mic_switch", BigCursor=>"big_cursor", AdminFront=>"admin_front"
+    MicSwitch=>"mic_switch", BigCursor=>"big_cursor", AdminFront=>"admin_front",
+    PixelSteps=>"pixel_steps"
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +131,12 @@ thread_local! {
     pub(super) static NO_PQ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The host counts relative pointer steps in picture pixels.
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn live_pixel_steps(l: &mut Live) {
+    l.pixel_steps = true;
+}
+
 impl Live {
     pub(super) fn offers(&self, reports: bool, av1: bool, hevc: bool) -> Caps {
         let mut caps = self.capabilities(reports, av1);
@@ -212,6 +219,9 @@ impl Live {
             register!(Receipts, upload::Reports::receipt);
         }
         if self.host {
+            if self.pixel_steps {
+                register!(PixelSteps, live_pixel_steps);
+            }
             if a.inject.is_some() {
                 caps.insert(ExtendedInput);
                 register!(MouseButtons, input::live_translate)
@@ -260,6 +270,7 @@ impl Live {
             register!(LockStatus, Live::layers);
             register!(Asking, Live::layers);
             register!(AdminFront, Live::layers);
+            register!(PixelSteps, touch::live_touch_scale);
             #[cfg(not(target_family = "wasm"))]
             register!(Playing, viewer::Viewer::pad_idle);
             register!(Microphone, sound::live_microphone);
@@ -380,6 +391,7 @@ fn parity() {
     }
     live_desktop_scale(&mut mac, 2); // on a screen made for the viewer
     live_desktop_scale(&mut pc, 2); // its virtual display at 200%
+    live_pixel_steps(&mut linux); // X11 only
     let mut desktop = viewer::desktop();
     desktop.reports.desktop = true;
     for l in [&mut mac, &mut pc, &mut linux, &mut viewer] {
