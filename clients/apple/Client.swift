@@ -815,7 +815,9 @@ final class Link: ObservableObject, @unchecked Sendable {
   var remoteMac = false
   #if os(iOS)
   weak var pad: UIView?
-  /// The black around the picture: in pointer mode it is trackpad too.
+  /// A retained frame from the last connection keeps its old treatment.
+  @Published var pictureRevision: Int?
+  /// The area around the picture is trackpad too in pointer mode.
   weak var backdrop: UIView?
   var modifierLabels: [String] { remoteWindows ? [T("Win"), T("Alt"), T("Ctrl"), "⇧"] : ["⌘", "⌥", "⌃", "⇧"] }
   var modifierNames: [String] { remoteWindows ? [T("Windows"), T("Alt"), T("Control"), T("Shift")] : [T("Command"), T("Option"), T("Control"), T("Shift")] }
@@ -866,15 +868,9 @@ final class Link: ObservableObject, @unchecked Sendable {
     if changingKind { return }
     #endif
     #if os(iOS)
-    let safe = Fit.clear(safe)
-    let full = Panels(size, halfOpen, division).display.intersection(CGRect(
-      x: safe.leading, y: safe.top, width: max(1, size.width - safe.leading - safe.trailing),
-      height: max(1, size.height - safe.top - safe.bottom)))
-    let shown = Fit.shown(full, in: size)
-    // The desktop people had while a bar lay below the picture (1280x800 on the
-    // open Duo): without those points it would be asked for as 1024x768.
-    let panel = Panels(size, halfOpen, division).display
-    let display = Fit.asked(shown, floor: Fit.floor(panel: panel, window: size, home: safe.bottom), strip: 63)
+    let fit = Fit(size, safe, phone: UIDevice.current.userInterfaceIdiom == .phone,
+                  panel: Panels(size, halfOpen, division).display)
+    let display = fit.asked
     #else
     let display = Panels(size, halfOpen, division).display
     #endif
@@ -893,6 +889,9 @@ final class Link: ObservableObject, @unchecked Sendable {
       let ds1 = max(1, Int(ds))
       w = Int(dw) / ds1 / 8 * 8
       h = Int(dh) / ds1 / 8 * 8
+      #if os(iOS)
+      w = fit.desktopWidth(w, height: h)
+      #endif
       asked = 1
     }
     #else
@@ -2245,6 +2244,9 @@ final class Link: ObservableObject, @unchecked Sendable {
           if self.retryAsking && self.lock.withLock({ self.pumping && self.run == token }) {
             self.pictureReady(token, controls: controls)
           }
+          #if os(iOS)
+          if self.revision == token && self.pictureRevision != token { self.pictureRevision = token }
+          #endif
           self.surface?.drawReadyFrame()
         }
       }
@@ -3085,7 +3087,7 @@ extension View {
 final class PadView: UIView {
   override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 }
-/// The black behind the picture and the bar. In pointer mode a finger on it
+/// The space behind the picture and the bar. In pointer mode a finger on it
 /// moves the pointer, taps and drags as on the picture.
 private struct Backdrop: UIViewRepresentable {
   let link: Link
@@ -3337,6 +3339,7 @@ struct ViewerContent: View {
   @StateObject var link = Link()
   @State var keyboard = false
   @State var covered: CGFloat = 0
+  @State var keyboardDuration = 0.25
   @State var scale = 1
   @State var size = 0
   @Environment(\.displayScale) var density
@@ -3351,52 +3354,54 @@ struct ViewerContent: View {
           Group {
             #if os(iOS)
               ZStack(alignment: .top) {
-                Backdrop(link: link)
                 let panels = Panels(geo.size, link.halfOpen, link.division)
-                // Keep negotiation and the hinge in full-window coordinates.
-                // Intersect each panel independently so the home inset never
-                // comes off the top half of a laptop, or the hinge moves.
-                let insets = Fit.clear(insets)
-                let usable = CGRect(
-                  x: insets.leading, y: insets.top,
-                  width: max(1, geo.size.width - insets.leading - insets.trailing),
-                  height: max(1, geo.size.height - insets.top - max(insets.bottom, link.halfOpen ? 0 : covered)))
-                let shown = Fit.shown(panels.display.intersection(usable), in: geo.size)
-                // Down to the strip's floor, below the home inset, unless the keyboard is up.
-                let screen = link.halfOpen || covered <= insets.bottom
-                  ? CGRect(x: shown.minX, y: shown.minY, width: shown.width,
-                           height: max(1, Fit.floor(panel: panels.display, window: geo.size, home: insets.bottom) - shown.minY))
-                  : shown
+                let fit = Fit(geo.size, insets, phone: UIDevice.current.userInterfaceIdiom == .phone,
+                              panel: panels.display, covered: link.halfOpen ? 0 : covered)
+                let screen = fit.screen
                 #if FIXTURE && targetEnvironment(simulator)
                 let _ = Geometry.note(geo.size, insets, link.halfOpen)
                 #endif
-                let controls = link.halfOpen ? panels.input.intersection(usable) : screen
-                // The picture at its largest fit, at the top: the strip lies in
-                // the black below it, or over its bottom right when none is left.
                 let area = CGRect(x: screen.minX, y: screen.minY, width: screen.width,
                                   height: max(1, screen.height - (!link.halfOpen && keyboard ? 56 : 0)))
                 let stream = CGSize(width: link.streamWidth, height: link.streamHeight)
                 // With the keyboard up the picture keeps its width, as it was
                 // without the keyboard, and shows the part around the last
                 // touch (Surface.foot), instead of shrinking to fit what's left.
-                // The screen as it is without the keyboard.
-                let bare = Fit.shown(panels.display.intersection(CGRect(
-                  x: usable.minX, y: usable.minY, width: usable.width,
-                  height: max(1, geo.size.height - insets.top - insets.bottom))), in: geo.size)
-                let fitted = Fit.rect(in: bare, stream: stream)
+                let fitted = Fit.rect(in: fit.bare, stream: stream)
                 let whole = CGRect(x: screen.midX - fitted.width / 2, y: screen.minY,
                                    width: fitted.width, height: fitted.height)
-                let scroll = !link.halfOpen && keyboard && stream.height > 0
+                let live = phase == .active && !link.suspended && !link.lost && link.reconnecting == nil
+                // The keyboard can still cover the screen just after dismissal.
+                let typing = keyboard || covered > 0
+                let strips = fit.strips(fitted: fitted, keyboard: typing, live: live)
+                let scroll = !link.halfOpen && (keyboard || (strips != nil && typing)) && stream.height > 0
                   && whole.height > area.height + 0.5
+                let foot = scroll ? 1 - area.height / whole.height : 0
                 let picture = scroll
                   ? CGRect(x: whole.minX, y: area.minY, width: whole.width, height: area.height)
                   : Fit.rect(in: area, stream: stream)
+                Backdrop(link: link)
+                let continued = link.pictureRevision == link.revision ? strips : nil
+                // The drawable always reaches both ends. Clip it above the keys.
+                let extra = continued.map {
+                  Strips(top: $0.top, bottom: geo.size.height - $0.top - fitted.height)
+                }
+                let above = continued == nil ? 0 : screen.minY
+                let below = continued == nil || typing ? 0 : geo.size.height - screen.maxY
+                let top = fit.sideways || continued != nil ? 0 : Fit.corner
+                let bottom = fit.sideways || (continued?.bottom ?? 0) > 0 ? 0 : Fit.corner
                 VStack(spacing: 4) {
-                  Display(link: link, foot: scroll ? 1 - area.height / whole.height : 0).id(link.revision)
+                  Display(link: link, foot: foot, strips: extra).id(link.revision)
+                    .animation(extra == nil ? nil : .easeOut(duration: keyboardDuration), value: foot)
+                    .padding(.top, -(extra?.top ?? 0))
+                    .padding(.bottom, -(extra?.bottom ?? 0))
                     .frame(width: scroll ? whole.width : nil, height: scroll ? whole.height : picture.height)
                     .frame(width: scroll ? screen.width : nil, height: scroll ? area.height : nil, alignment: .top)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: scroll ? .top : .center)
-                    .clipShape(RoundedRectangle(cornerRadius: Fit.corner))
+                    .padding(.top, above).padding(.bottom, below)
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
+                                                      bottomTrailingRadius: bottom, topTrailingRadius: top, style: .circular))
+                    .padding(.top, -above).padding(.bottom, -below)
                   // As wide as the keyboard under it, so the columns line up.
                   if !link.halfOpen && keyboard {
                     ModifierRow(link: link) { keyboard = false }
@@ -3410,6 +3415,8 @@ struct ViewerContent: View {
                 .position(x: screen.midX, y: screen.midY)
                 Keyboard(link: link, visible: keyboard && !link.halfOpen).frame(width: 0, height: 0)
                 if link.halfOpen {
+                  let controls = panels.input.intersection(CGRect(x: 0, y: 0, width: geo.size.width,
+                    height: max(1, geo.size.height - insets.bottom)))
                   InputPanel(link: link, keyboard: $keyboard)
                     .frame(width: controls.width, height: controls.height)
                     .position(x: controls.midX, y: controls.midY)
@@ -3739,13 +3746,15 @@ struct ViewerContent: View {
       .onReceive(
         NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)
       ) { note in
+        keyboardDuration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
         link.keyboardFrame =
           (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .null
         covered = link.keyboardFrame.height
       }
       .onReceive(
         NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)
-      ) { _ in
+      ) { note in
+        keyboardDuration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
         link.keyboardFrame = .null
         covered = 0
       }

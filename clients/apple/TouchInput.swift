@@ -57,7 +57,7 @@ final class TouchInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
       // picture is the menu's too, not a click on the computer.
       if touches.count == 1, let t = touches.first, let menu = surface?.link.menu, menu.waiting || menu.down(t.location(in: nil)) {
         active.formUnion(touches)
-        pull = (t, t.location(in: panel), event.timestamp)
+        pull = (t, location(t, in: panel), event.timestamp)
         // Held still it is no pull: the picture gets it, for a hold there.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
           guard let self, let pull = self.pull, pull.touch === t, !menu.shown else { return }
@@ -73,15 +73,20 @@ final class TouchInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
     }
     active.formUnion(touches)
     guard !pullOnly else { return }
-    feed(.begin(active.map { $0.location(in: panel) }), at: event.timestamp)
+    feed(.begin(active.map { location($0, in: panel) }), at: event.timestamp)
   }
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
     guard let panel, !ended else { return }
     if let pull {
-      if touches.contains(pull.touch), surface?.link.menu.moved(pull.touch.location(in: nil)) == false { giveBack() } else { return }
+      guard touches.contains(pull.touch), let menu = surface?.link.menu else { return }
+      // Once open, a vertical turn chooses a spot.
+      if menu.shown || Gestures.mayPull(from: pull.at, to: location(pull.touch, in: panel), in: panelSize) {
+        if menu.moved(pull.touch.location(in: nil)) { return }
+      }
+      giveBack()
     }
     guard !pullOnly else { return }
-    feed(.move(active.map { $0.location(in: panel) }), at: event.timestamp)
+    feed(.move(active.map { location($0, in: panel) }), at: event.timestamp)
   }
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
     if let pull, !ended, touches.contains(pull.touch) {
@@ -98,7 +103,7 @@ final class TouchInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
       // UIKit can deliver the last displacement only on lift. Flush it
       // before the reliable button-up, including a one-sample flick.
       if active.count == 1, let touch = active.first, let panel {
-        feed(.move([touch.location(in: panel)]), at: event.timestamp)
+        feed(.move([location(touch, in: panel)]), at: event.timestamp)
       }
       ended = true
       feed(.end, at: event.timestamp)
@@ -136,12 +141,17 @@ final class TouchInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
       state = .cancelled
     }
   }
+  private func location(_ touch: UITouch, in panel: UIView) -> CGPoint {
+    var p = touch.location(in: panel)
+    if let surface, panel === surface { p.y -= surface.pictureBounds.minY }
+    return p
+  }
   func select(_ target: UIView) {
     let mode = target === surface && surface?.link.direct == true
     if mode != direct || lastPanel !== target { cancel() }
     lastPanel = target
     direct = mode
-    panelSize = target.bounds.size
+    panelSize = (target as? Surface)?.pictureBounds.size ?? target.bounds.size
   }
   func feed(_ sample: Gestures.Sample, at time: Double) {
     let kind: Int32

@@ -32,6 +32,18 @@ import Foundation
 
   typealias Trace = [(Double, Gestures.Sample)]
   static func main() {
+    for left in [true, false] {
+      func pull(_ inset: CGFloat, _ dx: CGFloat, _ dy: CGFloat) -> Bool {
+        let start = CGPoint(x: left ? inset : 402 - inset, y: 300)
+        let at = CGPoint(x: start.x + (left ? dx : -dx), y: start.y + dy)
+        return Gestures.mayPull(from: start, to: at, in: CGSize(width: 402, height: 768))
+      }
+      precondition(pull(0, 8, 0) && pull(10, 30, 10) && pull(4, 1, -3))
+      precondition(!pull(11, 80, 0) && !pull(20, 40, 1))
+      precondition(!pull(0, 0, 12) && !pull(4, 8, -10) && !pull(9, 20, 27))
+      precondition(pull(-17, 10, 0)) // On the black beside the picture.
+    }
+    print("PASS quick menu from either edge")
     let p = CGPoint(x: 100, y: 100)
     let q = CGPoint(x: 120, y: 100)
     let one = [p]

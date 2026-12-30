@@ -9,13 +9,9 @@ private let shader = """
       float2 p = float2((i << 1) & 2, i & 2);
       return {float4(p * float2(2,-2)+float2(-1,1),0,1),p};
   }
-  fragment float4 composite(V v [[stage_in]], texture2d<float> canvas [[texture(0)]],
-                            texture2d<float> movie [[texture(1)]],
-                            texture2d<float> chroma [[texture(2)]],
-                            constant uint &matrix [[buffer(1)]], constant float4 &view [[buffer(0)]],
-                            constant float2 &shift [[buffer(2)]], constant bool &over [[buffer(3)]]) {
+  float4 picture(float2 p, texture2d<float> canvas, texture2d<float> movie,
+                 texture2d<float> chroma, uint matrix, float2 shift, bool over) {
       constexpr sampler s(filter::linear,address::clamp_to_edge);
-      float2 p = (v.uv-0.5)/view.zw+view.xy;
       if (any(p < 0) || any(p > 1)) return float4(0,0,0,1);
       if (matrix != 0) {
           float luma = movie.sample(s,p).r;
@@ -73,6 +69,50 @@ private let shader = """
                    / (2*float2(movie.get_width(),movie.get_height()));
       float4 a = movie.sample(s,q);
       return float4(a.rgb+b.rgb*(1-a.a),1);
+  }
+  fragment float4 composite(V v [[stage_in]], texture2d<float> canvas [[texture(0)]],
+                            texture2d<float> movie [[texture(1)]],
+                            texture2d<float> chroma [[texture(2)]],
+                            constant uint &matrix [[buffer(1)]], constant float4 &view [[buffer(0)]],
+                            constant float2 &shift [[buffer(2)]], constant bool &over [[buffer(3)]]) {
+      return picture((v.uv-0.5)/view.zw+view.xy, canvas, movie, chroma, matrix, shift, over);
+  }
+
+  struct Edge { float4 position [[position]]; float3 colour; float3 seam; };
+  vertex Edge edge(uint i [[vertex_id]], uint bottom [[instance_id]],
+                   texture2d<float> canvas [[texture(0)]], texture2d<float> movie [[texture(1)]],
+                   texture2d<float> chroma [[texture(2)]], constant float4 &view [[buffer(0)]],
+                   constant uint &matrix [[buffer(1)]], constant float2 &shift [[buffer(2)]],
+                   constant bool &over [[buffer(3)]], constant float3 &rows [[buffer(4)]]) {
+      // First and last visible pixel centres, through the picture's own filter.
+      float y = 0.5 / (rows.y - rows.x);
+      float v = ((bottom ? 1 - y : y) - 0.5) / view.w + view.y;
+      float4 sum = 0;
+      const int taps = 32;
+      for (int k = 0; k < taps; ++k) {
+          float u = ((k + 0.5) / taps - 0.5) / view.z + view.x;
+          float3 c = picture(float2(u,v), canvas, movie, chroma, matrix, shift, over).rgb;
+          // Average in linear light. Limit the influence of isolated highlights.
+          float3 light = select(c / 12.92, pow((c + 0.055) / 1.055, 2.4), c > 0.04045);
+          float weight = 1 / (0.05 + dot(light, float3(0.2126, 0.7152, 0.0722)));
+          sum += weight * float4(light, 1);
+      }
+      float3 mean = sum.rgb / sum.a;
+      float3 rgb = select(12.92 * mean, 1.055 * pow(mean, 1.0 / 2.4) - 0.055, mean > 0.0031308);
+      float row = bottom ? (i < 2 ? rows.y : rows.z) : (i < 2 ? 0 : rows.x);
+      float x = (i & 1) ? 1 : -1;
+      float distance = abs(row - (bottom ? rows.y : rows.x));
+      return {float4(x, 1 - 2 * row / rows.z, 0, 1), rgb, float3(view.x + x * 0.5 / view.z, v, distance)};
+  }
+  fragment float4 strip(Edge e [[stage_in]], texture2d<float> canvas [[texture(0)]],
+                        texture2d<float> movie [[texture(1)]], texture2d<float> chroma [[texture(2)]],
+                        constant uint &matrix [[buffer(1)]], constant float2 &shift [[buffer(2)]],
+                        constant bool &over [[buffer(3)]]) {
+      // Soften just the join. Never stretch a bright speck into a streak.
+      if (e.seam.z >= 9) return float4(e.colour, 1);
+      float3 c = picture(e.seam.xy, canvas, movie, chroma, matrix, shift, over).rgb;
+      float3 delta = clamp(c - e.colour, -0.12, 0.12);
+      return float4(e.colour + delta * (1 - smoothstep(0.0, 9.0, e.seam.z)), 1);
   }
   """
 /// Trial of how many pictures may be on their way to the glass, alternating
@@ -237,10 +277,24 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   private let computer: String?
   var view = live_view()
   var scale: SIMD2<Float> { view.scale }
+  var pictureBounds: CGRect {
+    #if os(iOS)
+    if let strips { return strips.picture(in: bounds) }
+    #endif
+    return bounds
+  }
   #if !os(macOS)
   let ring = UIView()
   #endif
   #if os(iOS)
+  private let edgePipeline: MTLRenderPipelineState
+  var strips: Strips? {
+    didSet { if strips != oldValue { redraw = true } }
+  }
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    if strips != nil { return pictureBounds.contains(point) }
+    return super.point(inside: point, with: event)
+  }
   lazy var touchInput = TouchInput(self)
   override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
   func cancelInput() { touchInput.cancel() }
@@ -355,6 +409,11 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
     desc.fragmentFunction = library.makeFunction(name: "composite")
     desc.colorAttachments[0].pixelFormat = .bgra8Unorm
     pipeline = try! gpu.makeRenderPipelineState(descriptor: desc)
+    #if os(iOS)
+    desc.vertexFunction = library.makeFunction(name: "edge")
+    desc.fragmentFunction = library.makeFunction(name: "strip")
+    edgePipeline = try! gpu.makeRenderPipelineState(descriptor: desc)
+    #endif
     super.init(frame: .zero, device: gpu)
     isPaused = true
     delegate = self
@@ -382,6 +441,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
     installRemote()
     #endif
     #if os(iOS)
+    isOpaque = true
     isMultipleTouchEnabled = true
     #endif
     #if !os(macOS)
@@ -400,9 +460,10 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   }
   var hotspot: CGPoint {
     let p = predicted ?? view.center
+    let picture = pictureBounds
     return CGPoint(
       x: bounds.width * CGFloat((p.x - view.x) * scale.x + 0.5),
-      y: bounds.height * CGFloat((p.y - view.y) * scale.y + 0.5))
+      y: picture.minY + picture.height * CGFloat((p.y - view.y) * scale.y + 0.5))
   }
   required init(coder: NSCoder) { fatalError() }
   var desktopWidth: Int { sprite.desktop_w > 1 ? Int(sprite.desktop_w) : width }
@@ -689,7 +750,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
   /// The last picture of another size keeps its own shape.
   private func fit(_ size: SIMD2<Float>?) {
     let size = size ?? SIMD2(Float(width), Float(height))
-    if view.resize(ratio: Float(bounds.width / bounds.height) * size.y / size.x) { redraw = true }
+    if view.resize(ratio: Float(bounds.width / pictureBounds.height) * size.y / size.x) { redraw = true }
   }
   private func paint(_ update: CAMetalDisplayLink.Update?) {
     guard redraw, CACurrentMediaTime() >= spacing.due, let visible else { return }
@@ -712,13 +773,26 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
     noteSizes(drawable.texture, y)
     #endif
     guard let overlay = y ?? visible.movie, let buffer = commands.makeCommandBuffer() else { return }
-    func composite(_ pass: MTLRenderPassDescriptor, _ transform: SIMD4<Float>) {
+    var transform = SIMD4(view.x, view.y, scale.x, scale.y)
+    var rows = 0..<drawable.texture.height
+    #if os(iOS)
+    if let strips {
+      (rows, transform) = strips.viewport(height: drawable.texture.height, points: bounds.height, view: transform)
+      // The keyboard clips the foot. Leave the hidden rows opaque black.
+      if foot > 0 {
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
+      }
+    }
+    #endif
+    func composite(_ pass: MTLRenderPassDescriptor, _ transform: SIMD4<Float>, viewport: Range<Int>? = nil) {
       let encoder = buffer.makeRenderCommandEncoder(descriptor: pass)!
       var transform = transform
-      encoder.setRenderPipelineState(pipeline)
-      encoder.setFragmentTexture(visible.opaque ? overlay : visible.base, index: 0)
+      let canvas = visible.opaque ? overlay : visible.base
+      let chroma = visible.planes.last.flatMap(CVMetalTextureGetTexture) ?? overlay
+      encoder.setFragmentTexture(canvas, index: 0)
       encoder.setFragmentTexture(overlay, index: 1)
-      encoder.setFragmentTexture(visible.planes.last.flatMap(CVMetalTextureGetTexture) ?? overlay, index: 2)
+      encoder.setFragmentTexture(chroma, index: 2)
       var matrix = visible.matrix
       encoder.setFragmentBytes(&matrix, length: 4, index: 1)
       encoder.setFragmentBytes(&transform, length: 16, index: 0)
@@ -726,6 +800,26 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
       encoder.setFragmentBytes(&shift, length: 8, index: 2)
       var over = !visible.opaque
       encoder.setFragmentBytes(&over, length: 1, index: 3)
+      #if os(iOS)
+      if let viewport, viewport.lowerBound > 0 || (foot == 0 && viewport.upperBound < drawable.texture.height) {
+        var limits = SIMD3<Float>(Float(viewport.lowerBound), Float(viewport.upperBound), Float(drawable.texture.height))
+        encoder.setRenderPipelineState(edgePipeline)
+        encoder.setVertexTexture(canvas, index: 0)
+        encoder.setVertexTexture(overlay, index: 1)
+        encoder.setVertexTexture(chroma, index: 2)
+        encoder.setVertexBytes(&transform, length: 16, index: 0)
+        encoder.setVertexBytes(&matrix, length: 4, index: 1)
+        encoder.setVertexBytes(&shift, length: 8, index: 2)
+        encoder.setVertexBytes(&over, length: 1, index: 3)
+        encoder.setVertexBytes(&limits, length: 16, index: 4)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: foot > 0 ? 1 : 2)
+      }
+      if let viewport, viewport.count != drawable.texture.height {
+        encoder.setViewport(MTLViewport(originX: 0, originY: Double(viewport.lowerBound), width: Double(drawable.texture.width),
+                                        height: Double(viewport.count), znear: 0, zfar: 1))
+      }
+      #endif
+      encoder.setRenderPipelineState(pipeline)
       encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
       encoder.endEncoding()
     }
@@ -737,9 +831,9 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
         withExtendedLifetime((image, planes)) {}
       }
     }
-    composite(pass, SIMD4(view.x, view.y, scale.x, scale.y))
+    composite(pass, transform, viewport: rows)
     if let s = pending, s.generation != shown && s.id > 0 {
-      let projection = Float(drawable.texture.height) / Float(height) * scale.y
+      let projection = Float(rows.count) / Float(height) * transform.w
       #if !os(macOS)
       let reference = Float(
         UIFont.systemFont(ofSize: 17).xHeight * (window?.screen.scale ?? contentScaleFactor))
@@ -823,6 +917,20 @@ struct Display: UIViewRepresentable {
   func makeUIView(context: Context) -> Surface { Surface(link) }
   /// How much of the picture's foot the keyboard covers, as a share of its height.
   var foot: CGFloat = 0
-  func updateUIView(_ v: Surface, context: Context) { v.foot = Float(foot) }
+  var strips: Strips?
+  func updateUIView(_ v: Surface, context: Context) {
+    #if os(iOS)
+    v.strips = strips
+    #endif
+    v.foot = Float(foot)
+  }
 }
+#if os(iOS)
+extension Display: Animatable {
+  var animatableData: CGFloat {
+    get { foot }
+    set { foot = newValue }
+  }
+}
+#endif
 #endif
