@@ -1290,7 +1290,10 @@ private final class OffscreenWindow: NSWindow {
     var ready = try JSONDecoder().decode(ShareStatus.self,
       from: Data(contentsOf: URL(fileURLWithPath: "core/live/include/share-status.json")))
     (ready.state, ready.viewer, ready.devices[0].live, ready.dictation) = ("ready", nil, false, ShareDictation())
-    precondition(ready.login_possible)
+    precondition(ready.login_possible == true)
+    // Version 0.15's sharing part doesn't say whether signing in is possible. Not said isn't "can only watch".
+    let before = try JSONDecoder().decode(ShareStatus.self, from: Data(#"{"state":"ready"}"#.utf8))
+    precondition(before.login_possible == nil)
     for flag in switches {
       let off = flag == "--ui-off-login"
       var status = ready

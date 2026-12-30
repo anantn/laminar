@@ -838,10 +838,48 @@ int main(int argc, char **argv) try {
     std::lock_guard l(share::state().m);
     share::state().waiting = now;
   };
+  // What a capture or encoder threw ends the session. The viewer dials again at
+  // once, or later if a permission prompt is up. A locked PC asks for nothing: Windows
+  // refuses display changes only while it shows its password page, which goes by itself.
+  ULONGLONG failedAt = beside ? GetTickCount64() : 0; // a further monitor has a new host for each dial
+  bool failedAgain = false;
+  std::string failedFor; // the viewer whose session failed
+  // Whoever was disconnected or removed on This PC in that moment is told so: it doesn't
+  // dial again, and its further monitors end too. Says whether that was it.
+  auto failed = [&] {
+    const ULONGLONG now = GetTickCount64();
+    failedAgain = failedAt && now - failedAt < 10000;
+    failedAt = now;
+    failedFor = current;
+    // Its next dial goes to another host, so the pause comes before this one says that it ended.
+    for (int i = 0; beside && failedAgain && !interrupted && i < 20; ++i) Sleep(100);
+    const bool removed = shared && removedNow(current), prompt = askingNow();
+    const bool asked = share::state().disconnect.exchange(false); // last: the others can take a moment
+    live_end(live.get(), removed ? 3 : asked ? 2 : prompt ? 5 : 4);
+    return asked || removed;
+  };
+  // After a second failure in a row: 2 s before the next dial is taken, so a start
+  // that always fails doesn't go round without a pause.
+  auto pause = [&] {
+    if (!std::exchange(failedAgain, false)) return;
+    note("Failed twice within 10 s: waiting 2 s\n");
+    idleWait = !session; // with a kept display the watcher would leave it behind
+    for (int i = 0; i < 20; ++i) {
+      if (interrupted || (session && DeleteFileW(stopRequest().c_str()))) {
+        fprintf(stderr, "Stop requested during a pause\n");
+        phone.disconnect();
+        if (ccd::Stay<>::last.joinable()) ccd::Stay<>::last.join(); // ExitProcess would end it early
+        ExitProcess(0);
+      }
+      Sleep(100);
+    }
+    idleWait = false;
+  };
   for (;;) {
     waits(true);
     // Those asked for as the last session ended.
     if (shared) share::state().removeNow();
+    pause(); // a device removed meanwhile goes at once, as while waiting for a dial
     if (!beside) pairings.reload(s, nullptr);
     const Settings before = s;
     const char *address = listen.c_str();
@@ -952,7 +990,15 @@ int main(int argc, char **argv) try {
         sh.list(s, "");
         continue;
       }
-      sh.disconnect = false;
+      // Disconnect, pressed while the link of a failed session was still closing: meant for
+      // this viewer, which has only dialled again by itself.
+      if (sh.disconnect.exchange(false) && id == failedFor && GetTickCount64() - failedAt < 30000) {
+        live_end(live.get(), 2);
+        live_close(live.get());
+        phone.disconnect();
+        sh.list(s, "");
+        continue;
+      }
       {
         std::lock_guard l(sh.m);
         sh.state = "streaming";
@@ -1000,6 +1046,10 @@ int main(int argc, char **argv) try {
       refuseForPrompt("waiting for administrator permission");
       continue;
     }
+    // A locked PC's password page refuses a new display too. Without this the viewer
+    // had no picture for 6 s at each try. A kept display needs none.
+    if (virtualScreen && !physical && !session && sessionLocked() && !inputDesktopOurs())
+      throw std::runtime_error("the locked PC shows its password page");
     const bool prompt = (session || (virtualScreen && !physical)) && askingNow();
     if (prompt) {
       // Decide before switching to a real monitor or changing isolation:
@@ -1160,7 +1210,7 @@ int main(int argc, char **argv) try {
       if (play || !(virtualScreen || !listen.empty()))
         throw;
       logged("Session ended: the capture didn't start: %s\n", e.what());
-      live_end(live.get(), 5);
+      failed();
       live_close(live.get());
       source.reset();
       display.encoder.reset();
@@ -1377,7 +1427,8 @@ int main(int argc, char **argv) try {
       if (play)
         throw;
       logged("Session ended: %s\n", e.what());
-      live_end(live.get(), 5);
+      input.reset(); // held keys go up now, also when failed() waits
+      if (failed()) endedHere = true;
     }
     if (seated) live_login_display(live.get(), 0);
     mute.reset();

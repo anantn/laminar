@@ -148,7 +148,10 @@ impl Look {
     /// Once per redial. A look still going takes no new turn and never holds up a dial.
     pub fn turn(look: &mut Option<Self>, host: &super::Computer, system: System, cause: &str, signed: bool) {
         // The login window can still answer while the desktop starts.
-        if hud::ended(cause) || hud::busy(cause) || signed {
+        // A PC's host that is back in a moment runs in someone's session, and its door answers
+        // all the time: that doesn't mean nobody is signed in.
+        let back = system == System::Windows && cause == laminar_live::RESTARTING;
+        if hud::ended(cause) || hud::busy(cause) || back || signed {
             *look = None;
         } else if let Some(l) = look {
             if l.poll().is_none() {
@@ -1359,6 +1362,11 @@ fn a_login_answer_counts_on_the_next_redial_only_for_that_try() {
         tell.send(Offer::SignIn).unwrap();
         Look::turn(&mut look, &host, System::Greeter, cause, cause == "signed");
         assert!(look.is_none());
+    }
+    for (system, gone) in [(System::Windows, true), (System::Greeter, false)] {
+        let (mut look, _tell, _turns) = pending();
+        Look::turn(&mut look, &host, system, laminar_live::RESTARTING, false);
+        assert!(look.is_none() == gone);
     }
 }
 

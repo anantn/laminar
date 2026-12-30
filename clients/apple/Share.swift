@@ -52,7 +52,7 @@ struct ShareStatus: Codable, Equatable {
   var state = "off", name = ""
   var viewer: String?
   var controlling = false
-  var login_possible = false
+  var login_possible: Bool?  // nil: the sharing part is still the one from before an app update
   var stats = ""
   var allow_pairing = true, audio = true
   var devices: [ShareDevice] = []
@@ -72,7 +72,7 @@ struct ShareStatus: Codable, Equatable {
     func v<T: Decodable>(_ k: CodingKeys, _ d: T) -> T { (try? c.decodeIfPresent(T.self, forKey: k)) ?? d }
     state = v(.state, ""); name = v(.name, ""); viewer = v(.viewer, nil)
     controlling = v(.controlling, false); stats = v(.stats, "")
-    login_possible = v(.login_possible, false)
+    login_possible = v(.login_possible, nil)
     allow_pairing = v(.allow_pairing, true); audio = v(.audio, true)
     devices = v(.devices, []); steps = v(.steps, [])
     addresses = v(.addresses, []); waiting = v(.waiting, "")
@@ -932,12 +932,12 @@ struct SharePage: View {
     Toggle(isOn: Binding(get: { login.shown }, set: { login.run(.set($0)) })) {
       Text(T("Sign in remotely"))
       if let status {
-        Text(status.login_possible ? loginNote : T("Other devices can only watch. Let them control this Mac first."))
+        Text(status.login_possible == false ? T("Other devices can only watch. Let them control this Mac first.") : loginNote)
           .fixedSize(horizontal: false, vertical: true)
       } else {
         Text(T("Still on while sharing is off."))
       }
-    }.disabled(login.busy || (!login.on && (status?.login_possible == false || !login.available)))  // off always works
+    }.disabled(login.busy || (!login.on && ((status != nil && status?.login_possible != true) || !login.available)))  // off always works
     if login.shown && login.old {
       LabeledContent(T("An update is ready")) {
         Button(T("Update")) { login.run(.set(true)) }
