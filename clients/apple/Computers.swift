@@ -684,9 +684,6 @@ struct ConnectionOptions: View {
   var resolution = true
   @State private var micTick = false
   @Environment(\.scenePhase) private var phase  // back from Settings, the microphone's line is read anew
-  #if !os(macOS)
-  @AppStorage("desktop.largerText") private var largerText = false
-  #endif
 
   var body: some View {
     Toggle(T("Mute speakers on \(computer.title)"), isOn: $choice.mute)
@@ -732,10 +729,6 @@ struct ConnectionOptions: View {
       Text(T("Full screen style"))
       Text(choice.fullScreenStyle.line)
     }
-    #else
-    // The desktop is this screen's shape, big enough to work in; larger
-    // text asks for a smaller desktop so everything on it is bigger.
-    Toggle(T("Larger text"), isOn: $largerText)
     #endif
     ChoicePicker(title: T("Bandwidth"), selection: $choice.limit,
                  groups: [(nil, [(Bandwidth.label(0), 0)]), (nil, Bandwidth.limits.map { (Bandwidth.label($0), $0) })])

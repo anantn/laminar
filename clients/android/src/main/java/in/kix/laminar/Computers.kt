@@ -351,7 +351,6 @@ private fun Computer(
     }
     val speakers = c.optBoolean("speakers")
     val limit = c.optInt("limit")
-    var larger by flag("larger", false)
     var asking by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf<String?>(null) }
     Column {
@@ -394,7 +393,6 @@ private fun Computer(
         Choice(
             T("Bandwidth"), listOf(0 to T("Automatic")) + listOf(50, 30, 20, 10, 5, 2).map { it to F("Up to {mbps} Mb/s", it) }, limit,
         ) { set("limit", it) }
-        Switch(T("Larger text"), null, larger) { larger = it }
         val mac = c.optBoolean("mac")
         if (mac && LocalConfiguration.current.keyboard == Configuration.KEYBOARD_QWERTY)
             Switch(T("Ctrl as Command"), null, !c.optBoolean("control")) { set("control", !it) }

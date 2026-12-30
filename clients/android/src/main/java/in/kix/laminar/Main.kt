@@ -157,8 +157,8 @@ class Main : ComponentActivity() {
      * Whether this phone's decoders take the desktop at 2x, both ways up, at the rate it asks for.
      * Some stop near 1080p, and a picture that is too large for them would never show.
      */
-    private fun sharp(width: Int, height: Int, density: Float, larger: Boolean, av1: Boolean): Boolean {
-        val request = mapOf("op" to "desktop", "width" to width, "height" to height, "density" to density, "larger" to larger)
+    private fun sharp(width: Int, height: Int, density: Float, av1: Boolean): Boolean {
+        val request = mapOf("op" to "desktop", "width" to width, "height" to height, "density" to density)
         val sizes = JSONObject(Native.ask(JSONObject(request).toString())).getJSONArray("sizes")
         val chosen = settings.getInt("rate", 0)
         val rate = if (chosen > 0) chosen.toDouble() else 60.0  // what hosts send for Automatic
@@ -180,10 +180,9 @@ class Main : ComponentActivity() {
             !it.isEncoder && it.isHardwareAccelerated && "video/av01" in it.supportedTypes
         }
         val density = resources.displayMetrics.density
-        val larger = settings.getBoolean("larger", false)
         val request = mapOf(
             "dir" to filesDir.path, "address" to to.address, "routes" to JSONArray(to.routes), "name" to to.name, "code" to code, "width" to screen.width(), "height" to screen.height(),
-            "density" to density, "larger" to larger, "sharp" to sharp(screen.width(), screen.height(), density, larger, av1),
+            "density" to density, "sharp" to sharp(screen.width(), screen.height(), density, av1),
             "device" to device, "person_key" to if (to.windows != false || code.isNotEmpty()) Access.offer(this, to.address) else null,
             "rate" to settings.getInt("rate", 0), "logs" to settings.getBoolean("logs", true), "av1" to av1,
         )

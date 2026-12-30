@@ -2074,10 +2074,10 @@ fn an_end_names_its_reason_but_never_an_address() {
 /// width and height in pixels and its pixels per point out.
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_touch_desktop(
-    width: f64, height: f64, device_scale: f64, larger_text: i32,
+    width: f64, height: f64, device_scale: f64,
     out_width: &mut u32, out_height: &mut u32, out_scale: &mut u32,
 ) {
-    let d = crate::fit::desktop(width, height, device_scale, larger_text != 0);
+    let d = crate::fit::desktop(width, height, device_scale);
     (*out_width, *out_height, *out_scale) = (d.width, d.height, d.scale);
 }
 

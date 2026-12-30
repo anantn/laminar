@@ -363,7 +363,6 @@ struct Request {
     width: f32,
     height: f32,
     density: f32,
-    larger: bool,
     /// Its decoders take the desktop at 2x too, both ways up (`sharp` in Main.kt).
     sharp: bool,
     /// Pictures a second, 0 for automatic.
@@ -406,7 +405,6 @@ struct Held {
     gone: f64,
     /// When the computer was last heard, and what it had sent.
     heard: (f64, u64),
-    larger: bool,
     sharp: bool,
     quiet: bool,
     /// Whose menu it is: started in Steam, a computer has another.
@@ -448,15 +446,15 @@ impl Held {
     }
     /// The desktop to ask for, by the rule every viewer without a mouse shares.
     fn desktop(&self, window: XY) -> [u32; 3] {
-        let [w, h, scale] = asked(window, self.density, self.larger);
+        let [w, h, scale] = asked(window, self.density);
         [w, h, if self.sharp { scale } else { 1 }]
     }
 }
 /// That desktop in points, with the scale to ask for beside them: a host that
 /// draws at 2x doubles them, any other gives text that can be read at 1x.
-fn asked(window: XY, density: f32, larger: bool) -> [u32; 3] {
+fn asked(window: XY, density: f32) -> [u32; 3] {
     let [w, h, d] = [window.x, window.y, density].map(f64::from);
-    let d = laminar_live::fit::desktop(w / d, h / d, d, larger);
+    let d = laminar_live::fit::desktop(w / d, h / d, d);
     let [w, h] = [d.width, d.height].map(|v| v / d.scale / 8 * 8);
     // 2x adds nothing on a screen that has no more pixels than that.
     [w, h, if window.x > w as f32 { d.scale } else { 1 }]
@@ -494,17 +492,15 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
     ensure!(!handle.is_null(), "{}", tr!("This phone can’t draw the picture."));
     let plane = Rc::new(Plane(handle, Cell::new(false)));
     let touch = Touch::default();
-    let (density, larger, sharp) = (r.density, r.larger, r.sharp);
     let mut held = Held {
         plane,
         touch,
-        density,
+        density: r.density,
         top: 0.,
         covered: 0.,
         gone: 0.,
         heard: (0., 0),
-        larger,
-        sharp,
+        sharp: r.sharp,
         quiet: false,
         menu: String::new(),
         dictating: false,
@@ -1576,7 +1572,7 @@ extern "C" fn android_ask(request: *const c_char) -> *mut c_char {
             // The pictures a session would have, for this screen both ways up.
             Some("desktop") => {
                 let [w, h, density] = ["width", "height", "density"].map(|k| r[k].as_f64().unwrap_or(1.) as f32);
-                let size = |x, y| asked(XY { x, y }, density, r["larger"].as_bool() == Some(true));
+                let size = |x, y| asked(XY { x, y }, density);
                 let sizes = [size(w, h), size(h, w)].map(|[w, h, scale]| [w * scale, h * scale]);
                 return Ok(json!({"sizes": sizes}));
             }

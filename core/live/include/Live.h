@@ -2075,7 +2075,6 @@ void live_max_bps(struct Live *l, uint32_t bps);
 void live_touch_desktop(double width,
                         double height,
                         double device_scale,
-                        int32_t larger_text,
                         uint32_t *out_width,
                         uint32_t *out_height,
                         uint32_t *out_scale);

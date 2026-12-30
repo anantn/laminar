@@ -357,7 +357,6 @@
  {"text": "Laminar {next} will install when no device is connected and no session is open.", "apps": ["windows-app"]},
  {"text": "Laminar {next} will install when no session is open.", "apps": ["apple"]},
  {"text": "Laminar’s files changed. Install Laminar again.", "apps": ["apple"]},
- {"text": "Larger text", "apps": ["android", "apple"]},
  {"text": "Last connected today", "apps": ["android", "apple"]},
  {"text": "Last connected today at {time}", "apps": ["apple", "windows-app"]},
  {"text": "Last connected yesterday", "apps": ["android", "apple"]},

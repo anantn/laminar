@@ -4,9 +4,9 @@
 //!
 //! Keep the viewer's own shape, so the picture fills it with no black bars,
 //! and grow it until the short side has at least 768 points and the long side
-//! at least 1,024, enough for a real desktop. Never grow past 2× the viewer's
-//! own points (1.5× with "Larger text"), or text gets too small to read. The
-//! host draws it at 2× pixels when the viewer's screen is that sharp.
+//! at least 1,024, enough for a real desktop. Limit growth to 2× the viewer's
+//! own points to keep text readable. The host draws it at 2× pixels when the
+//! viewer's screen is that sharp.
 //!
 //! When the screen's shape is within 6% of a common desktop size (16:10,
 //! 16:9, 4:3 or 5:4, either way up), ask for that size instead: every host
@@ -28,6 +28,7 @@ pub struct Desktop {
 
 const SHORT: f64 = 768.0;
 const LONG: f64 = 1024.0;
+const MAX_GROWTH: f64 = 2.0;
 /// Area the offer allows (3840×2160).
 const AREA: f64 = 3840.0 * 2160.0;
 const SIDE: f64 = 3840.0;
@@ -45,14 +46,14 @@ const LOSS: f64 = 0.06;
 /// same way: its shape within LOSS of the screen's, not smaller than the rule
 /// asks (768 and 1,024, or the screen's own size when that is less), and at
 /// most 5% past the growth ceiling. None when no common size fits.
-fn common(w: f64, h: f64, own_w: f64, own_h: f64, ceiling: f64) -> Option<(f64, f64)> {
+fn common(w: f64, h: f64, own_w: f64, own_h: f64) -> Option<(f64, f64)> {
     let (r, short, long) = (w / h, w.min(h), w.max(h));
     let mut best: Option<(f64, f64, (f64, f64))> = None;
     for (a, b) in COMMON {
         let (cw, ch) = if w >= h { (a, b) } else { (b, a) };
         let loss = 1.0 - (cw / ch / r).min(r * ch / cw);
         let fits = cw.min(ch) >= SHORT.min(short) - 0.5 && cw.max(ch) >= LONG.min(long) - 0.5;
-        let near = cw <= own_w * ceiling * 1.05 + 0.5 && ch <= own_h * ceiling * 1.05 + 0.5;
+        let near = cw <= own_w * MAX_GROWTH * 1.05 + 0.5 && ch <= own_h * MAX_GROWTH * 1.05 + 0.5;
         if loss > LOSS || !fits || !near {
             continue;
         }
@@ -68,15 +69,14 @@ fn common(w: f64, h: f64, own_w: f64, own_h: f64, ceiling: f64) -> Option<(f64, 
 
 /// `width` and `height` are the viewer's picture area in its own points,
 /// `device_scale` its pixels per point (3 on an iPhone, 1 on the Deck).
-pub fn desktop(width: f64, height: f64, device_scale: f64, larger_text: bool) -> Desktop {
+pub fn desktop(width: f64, height: f64, device_scale: f64) -> Desktop {
     let (w, h) = (width.max(1.0), height.max(1.0));
     let (short, long) = (w.min(h), w.max(h));
-    let ceiling = if larger_text { 1.5 } else { 2.0 };
-    let grow = (SHORT / short).max(LONG / long).clamp(1.0, ceiling);
+    let grow = (SHORT / short).max(LONG / long).clamp(1.0, MAX_GROWTH);
     let mut scale: u32 = if device_scale >= 2.0 { 2 } else { 1 };
     // Only a desktop that has to grow anyway: a screen large enough by
     // itself (an iPad Pro) keeps its own size, pixel for pixel.
-    let snapped = if grow > 1.0 { common(w * grow, h * grow, w, h, ceiling) } else { None };
+    let snapped = if grow > 1.0 { common(w * grow, h * grow, w, h) } else { None };
     let (w, h, grow) = match snapped {
         Some((cw, ch)) => (cw, ch, 1.0),
         None => (w, h, grow),
@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn table() {
         for (name, w, h, s, pw, ph) in CASES {
-            let d = desktop(w, h, s, false);
+            let d = desktop(w, h, s);
             assert_eq!(points(d), (pw, ph), "{name}: {d:?}");
             assert_eq!(d.scale, if s >= 2.0 { 2 } else { 1 }, "{name}");
             assert!(d.width % 8 == 0 && d.height % 8 == 0, "{name}: {d:?}");
@@ -135,29 +135,19 @@ mod tests {
     #[test]
     fn folding_keeps_the_size() {
         // The Duo asks for the same desktop folded and open, each way up.
-        assert_eq!(desktop(644.0, 382.0, 3.0, false), desktop(917.0, 585.0, 3.0, false));
-        assert_eq!(desktop(432.0, 594.0, 3.0, false), desktop(635.0, 867.0, 3.0, false));
+        assert_eq!(desktop(644.0, 382.0, 3.0), desktop(917.0, 585.0, 3.0));
+        assert_eq!(desktop(432.0, 594.0, 3.0), desktop(635.0, 867.0, 3.0));
     }
     #[test]
     fn a_large_enough_screen_keeps_its_own_size() {
         // An iPad Pro, sideways, after the margin and the strip: near 4:3, but
         // it needs no growing, so no common size stretches it.
-        assert_eq!(points(desktop(1342.0, 948.0, 2.0, false)), (1344, 948));
-    }
-    #[test]
-    fn larger_text_grows_less() {
-        for (name, w, h, s, _, _) in CASES {
-            let (big, normal) = (desktop(w, h, s, true), desktop(w, h, s, false));
-            assert!(points(big).0 <= points(normal).0, "{name}");
-            assert!(points(big).0 as f64 <= (w * 1.5).max(w) + 8.0, "{name}: {big:?}");
-        }
-        assert_eq!(points(desktop(951.0, 635.0, 3.0, true)), (1152, 768));
-        assert_eq!(points(desktop(594.0, 432.0, 3.0, true)), (892, 648));
+        assert_eq!(points(desktop(1342.0, 948.0, 2.0)), (1344, 948));
     }
     #[test]
     fn within_the_offer() {
         for (w, h) in [(2000.0, 1200.0), (100.0, 3000.0), (3840.0, 2160.0)] {
-            let d = desktop(w, h, 3.0, false);
+            let d = desktop(w, h, 3.0);
             assert!(d.width as u64 * d.height as u64 <= 3840 * 2160 && d.width.max(d.height) <= 3840, "{d:?}");
         }
     }

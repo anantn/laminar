@@ -886,8 +886,7 @@ final class Link: ObservableObject, @unchecked Sendable {
     var asked = Int(scale)
     if native {
       var dw: UInt32 = 0, dh: UInt32 = 0, ds: UInt32 = 0
-      live_touch_desktop(display.width, display.height, scale,
-                         UserDefaults.standard.bool(forKey: "desktop.largerText") ? 1 : 0, &dw, &dh, &ds)
+      live_touch_desktop(display.width, display.height, scale, &dw, &dh, &ds)
       // Ask in points at 1x, with the preferred scale beside it (see
       // live_desktop_scale): a host that draws at 2x doubles it, any other
       // gives readable 1x text rather than a 2x desktop at 100%.
