@@ -427,14 +427,18 @@ pub fn present(ip: Ipv4Addr) -> bool {
     all.iter().any(|i| i.is_oper_up() && i.ip() == IpAddr::V4(ip))
 }
 
+pub(crate) fn lan_interface(i: &if_addrs::Interface) -> bool {
+    i.is_oper_up() && !i.is_loopback() && !i.is_p2p && physical(&i.name, i.index)
+}
+
 /// Private IPv4 addresses on this computer's own Ethernet and Wi-Fi.
 pub fn lan_addresses(allow: Option<Allow>) -> Vec<Ipv4Addr> {
     let mut ips: Vec<_> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| i.is_oper_up() && !i.is_loopback() && !i.is_p2p)
+        .filter(lan_interface)
         .filter_map(|i| match i.ip() {
-            IpAddr::V4(ip) if lan_ip(ip) && physical(&i.name, i.index) => {
+            IpAddr::V4(ip) if lan_ip(ip) => {
                 let allowed = match (allow, i.index) {
                     (Some(f), Some(index)) => f(index) != 0,
                     (Some(_), None) => false,

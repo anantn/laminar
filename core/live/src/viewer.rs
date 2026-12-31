@@ -9,6 +9,16 @@ pub use super::{
 pub use laminar_laminar::{Movie, Patch, VideoDecoder};
 use std::ffi::c_void;
 
+/// An unverified address hint, never a pairing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nearby {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+}
+#[cfg(target_os = "linux")]
+pub use crate::announce::nearby::Search;
+
 /// A connect that got no answer, in plain words. `unreachable` in
 /// clients/apple/Computers.swift says the same.
 pub fn unreachable(cause: &str, address: &str) -> Option<String> {

@@ -18,6 +18,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "nearby.rs"]
+pub mod nearby;
+
+const SERVICE: &[&str] = &["_laminar", "_tcp", "local"];
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const PORT: u16 = 5353;
 const LIFE: u32 = 120;
@@ -37,7 +41,7 @@ type Name = Vec<Vec<u8>>;
 fn name(labels: &[&str]) -> Name {
     labels.iter().map(|l| l.as_bytes().to_vec()).collect()
 }
-fn same(a: &Name, b: &Name) -> bool {
+fn same(a: &[Vec<u8>], b: &[Vec<u8>]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
@@ -53,7 +57,7 @@ impl Entry {
         // A label has at most 63 bytes.
         let end = (0..=computer.len().min(63)).rev().find(|&i| computer.is_char_boundary(i)).unwrap_or(0);
         Self {
-            service: name(&["_laminar", "_tcp", "local"]),
+            service: name(SERVICE),
             instance: name(&[&computer[..end], "_laminar", "_tcp", "local"]),
             // Not the computer's own name: another responder may answer for that.
             target: name(&[&format!("laminar-{}", id.get(..16).unwrap_or(&id)), "local"]),
@@ -116,25 +120,28 @@ struct Question {
     name: Name,
     kind: u16,
 }
+fn word(packet: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(packet.get(at..at + 2)?.try_into().ok()?))
+}
 /// The questions in a packet, or none if it isn't a well-formed query.
 fn questions(packet: &[u8]) -> Option<Vec<Question>> {
-    let word = |at: usize| Some(u16::from_be_bytes(packet.get(at..at + 2)?.try_into().ok()?));
     // Neither an answer nor any other operation.
-    if word(2)? & 0xf800 != 0 {
+    if word(packet, 2)? & 0xf800 != 0 {
         return None;
     }
     let mut at = 12;
-    (0..word(4)?)
+    (0..word(packet, 4)?)
         .map(|_| {
             let name = read(packet, &mut at)?;
-            let kind = word(at)?;
-            word(at + 2)?;
+            let kind = word(packet, at)?;
+            word(packet, at + 2)?;
             at += 4;
             Some(Question { name, kind })
         })
         .collect()
 }
 fn read(packet: &[u8], at: &mut usize) -> Option<Name> {
+    let mut jumps = 0;
     let (mut name, mut pos, mut jumped, mut total) = (vec![], *at, false, 0);
     loop {
         let n = *packet.get(pos)? as usize;
@@ -161,7 +168,8 @@ fn read(packet: &[u8], at: &mut usize) -> Option<Name> {
                 if !jumped {
                     *at = pos + 2;
                 }
-                if to >= pos {
+                jumps += 1;
+                if to >= pos || jumps > 32 {
                     return None;
                 }
                 (pos, jumped) = (to, true);

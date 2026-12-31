@@ -1,6 +1,7 @@
 //! The desktop list. Only the reader waits for a stream, including its last line.
 use super::{App, Computer, deck, session};
 use anyhow::Result;
+use laminar_live::viewer::{Nearby, discovery};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
@@ -153,6 +154,8 @@ pub enum Change {
 pub struct List {
     live: HashMap<String, Live>,
     probes: HashMap<String, State>,
+    found: Vec<Nearby>,
+    moved: HashMap<String, Nearby>,
     pending: HashMap<String, Receiver<State>>,
     order: Order,
     releasing: Option<String>,
@@ -165,6 +168,7 @@ impl Default for List {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            found: vec![], moved: HashMap::new(),
             live: HashMap::new(), probes: HashMap::new(), pending: HashMap::new(),
             order: Order::default(), releasing: None, tx, rx, errors: HashMap::new(),
         }
@@ -175,6 +179,8 @@ impl App {
     // A closed list still passes focus between its streams. Keep pumping SDL
     // while hidden so the desktop can tell us about changes and ping the window.
     pub fn closed_list(&mut self) -> Option<Launch> {
+        self.streams.found.clear();
+        self.streams.moved.clear();
         #[cfg(target_os = "linux")]
         if self.owner.is_some() && !self.streams.live.is_empty() {
             self.canvas.window_mut().hide();
@@ -210,12 +216,14 @@ impl App {
 
     pub fn launch(&mut self, hosts: &mut Vec<Computer>, selected: &mut usize, launch: Launch) {
         for name in &launch.connect {
-            if let Some(i) = hosts.iter().position(|h| &h.address == name) {
+            if let Some(i) = hosts.iter().position(|h| &h.address == name && !self.streams.discovered(h)) {
                 *selected = i;
                 self.open(hosts, name, None, launch.game_hz.as_deref());
             }
         }
         if let Some(address) = launch.address(hosts) {
+            // A bare --computer must never start pairing with a stranger.
+            if launch.named.as_deref() == Some("") && hosts.first().is_some_and(|h| self.streams.discovered(h)) { return; }
             self.open(hosts, &address, launch.code.as_deref(), launch.game_hz.as_deref());
             *selected = hosts.iter().position(|h| h.address == address).unwrap_or(0);
         }
@@ -239,8 +247,65 @@ impl App {
 }
 
 impl List {
+    pub fn discovered(&self, h: &Computer) -> bool {
+        h.saved.is_empty() && !self.live.contains_key(&h.address) && self.found.iter().any(|n| n.address == h.address)
+    }
+
+    /// The row to start with: none, when all of them were only found on this network.
+    pub fn first(&self, hosts: &[Computer]) -> usize {
+        if hosts.iter().all(|h| self.discovered(h)) { hosts.len() } else { 0 }
+    }
+
+    // What a computer found on this network calls itself, until it is paired.
+    pub fn called(&self, address: &str) -> Option<&str> {
+        self.found.iter().find(|n| n.address == address).map(|n| &*n.name)
+    }
+
+    // Only the list has these extra rows. A session loads its pairing from
+    // disk by the original address, even if it dials a different one.
+    pub fn nearby(&mut self, hosts: &mut Vec<Computer>, selected: &mut usize, found: Vec<Nearby>) {
+        if self.found == found { return; }
+        let at = hosts.get(*selected).map(|h| (h.address.clone(), h.saved.is_empty()));
+        hosts.retain(|h| !self.discovered(h));
+        self.found = found;
+        self.append(hosts);
+        *selected = hosts.iter().position(|h| at.as_ref().is_some_and(|(a, new)| h.address == *a && h.saved.is_empty() == *new)).unwrap_or(self.first(hosts));
+    }
+
+    // Also rebuild after a pairing, an invitation or Remove.
+    pub fn append(&mut self, hosts: &mut Vec<Computer>) {
+        self.moved.clear();
+        let mut seen = std::collections::HashSet::new();
+        for h in hosts.iter() {
+            if self.found.is_empty() { break; }
+            let id = discovery(&h.saved).ok();
+            for n in &self.found {
+                if id.as_ref().map_or(h.address == n.address, |i| *i == n.id) {
+                    seen.insert(&n.id);
+                    if n.address != h.address { self.moved.insert(h.address.clone(), n.clone()); }
+                }
+            }
+        }
+        for n in &self.found {
+            // One row for an address, as everything here is kept by it. The saved one offers Pair again.
+            if !seen.insert(&n.id) || self.live.contains_key(&n.address) || hosts.iter().any(|h| h.address == n.address) { continue; }
+            hosts.push(Computer { address: n.address.clone(), name: n.name.clone(), ..Default::default() });
+        }
+        self.probes.retain(|a, _| hosts.iter().any(|h| h.address == *a) || self.moved.values().any(|n| n.address == *a));
+    }
+
+    fn alternate(&self, address: &str) -> Option<&Nearby> {
+        let n = self.moved.get(address)?;
+        (self.probes.get(address) == Some(&State::Unreachable)
+            && matches!(self.probes.get(&n.address), Some(State::Ready(_)))).then_some(n)
+    }
+
+    pub fn destination<'a>(&'a self, address: &'a str) -> &'a str {
+        self.alternate(address).map_or(address, |n| &n.address)
+    }
+
     pub fn state(&self, address: &str) -> &State {
-        self.live.get(address).map(|l| &l.state).or_else(|| self.probes.get(address)).unwrap_or(&State::Checking)
+        self.live.get(address).map(|l| &l.state).or_else(|| self.probes.get(self.destination(address))).unwrap_or(&State::Checking)
     }
 
     pub fn probe(&mut self, hosts: &[Computer], due: bool) {
@@ -251,13 +316,16 @@ impl List {
             }
             Err(e) => e == mpsc::TryRecvError::Empty,
         });
-        if !due { return; }
-        for h in hosts {
-            if self.live.contains_key(&h.address) || self.pending.contains_key(&h.address) { continue; }
-            let address = h.address.clone();
+        // New answers needn't wait for the next five-second round.
+        let saved = due.then_some(hosts).into_iter().flatten().map(|h| &h.address);
+        for address in saved.chain(self.found.iter().map(|n| &n.address)) {
+            if !due && self.pending.len() >= 8 { break; }
+            if !due && self.probes.contains_key(address) { continue; }
+            if self.live.contains_key(address) || self.pending.contains_key(address) { continue; }
+            let address = address.clone();
             let (tx, rx) = mpsc::channel();
             self.pending.insert(address.clone(), rx);
-            std::thread::spawn(move || {
+            let _ = std::thread::Builder::new().spawn(move || {
                 let (up, ms) = super::bridge::probe(&address);
                 let _ = tx.send(if up == 1 { State::Ready(ms) } else { State::Unreachable });
             });
@@ -293,6 +361,11 @@ impl List {
         }));
         if let Some(code) = code {
             cmd.arg(format!("--code={code}"));
+            if let Some(name) = self.called(address) { cmd.arg(format!("--title={name}")); }
+        }
+        cmd.env_remove("LAMINAR_NEARBY");
+        if code.is_none() && let Some(n) = self.alternate(address) {
+            cmd.env("LAMINAR_NEARBY", format!("{} {}", n.id, n.address));
         }
         cmd.env_remove("XDG_ACTIVATION_TOKEN");
         if let Some(token) = token {
@@ -428,7 +501,7 @@ impl List {
         None
     }
 
-    pub fn refresh(&self, hosts: &mut Vec<Computer>, path: &std::path::Path, selected: &mut usize) -> Result<()> {
+    pub fn refresh(&mut self, hosts: &mut Vec<Computer>, path: &std::path::Path, selected: &mut usize) -> Result<()> {
         let mut saved = super::load(path)?;
         let at = hosts.get(*selected);
         // Keep rows still under the pointer, including other computers still pairing.
@@ -438,13 +511,15 @@ impl List {
             }
         }
         saved.sort_by_key(|h| hosts.iter().position(|old| old.address == h.address).unwrap_or(usize::MAX));
-        *selected = saved.iter().position(|h| at.is_some_and(|old| old.address == h.address)).unwrap_or(0);
+        self.append(&mut saved);
+        *selected = saved.iter().position(|h| at.is_some_and(|old| old.address == h.address)).unwrap_or(self.first(&saved));
         *hosts = saved;
         Ok(())
     }
 
     pub fn preview(&mut self, hosts: &[Computer], screen: &str) {
         for (i, h) in hosts.iter().enumerate() {
+            if screen == "nearby" && self.discovered(h) { self.probes.insert(h.address.clone(), State::Ready(3)); }
             match h.name.as_str() {
                 "Workshop" => { self.probes.insert(h.address.clone(), State::Ready(9)); } // English
                 "Office PC" => { self.probes.insert(h.address.clone(), State::Unreachable); } // English
@@ -569,6 +644,76 @@ pub fn program() -> std::io::Result<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_adds_only_unpaired_rows_and_never_changes_the_saved_address() {
+        let pin = format!("sha-256 {}", ["AB"; 32].join(":"));
+        let saved = serde_json::to_vec(&serde_json::json!({"cert":[], "key":[], "secret":[], "pin":pin})).unwrap();
+        let id = discovery(&saved).unwrap();
+        let mut hosts = vec![Computer { address: "old".into(), name: "Desk".into(), saved: saved.clone() }];
+        let mut list = List::default();
+        let mut selected = 0;
+        let new = Nearby { id: id.clone(), name: "Claim".into(), address: "new".into() };
+        let other = Nearby { id: "a".repeat(32), name: "Room".into(), address: "room".into() };
+        list.nearby(&mut hosts, &mut selected, vec![other, new]);
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[0].name, "Desk");
+        assert!(list.discovered(&hosts[1]) && hosts[1].name == "Room" && hosts[1].saved.is_empty());
+        list.probes.insert("new".into(), State::Ready(3));
+        assert_eq!(list.destination("old"), "old");
+        list.probes.insert("old".into(), State::Ready(8));
+        assert_eq!(list.destination("old"), "old");
+        list.probes.insert("old".into(), State::Unreachable);
+        assert_eq!(list.destination("old"), "new");
+        assert_eq!(list.state("old"), &State::Ready(3));
+        let hint = format!("{id} new");
+        let mut tried = vec![];
+        crate::with_nearby("old", &mut hosts[0].saved, Some(&hint), |at, credentials| {
+            tried.push(at.to_owned());
+            assert_eq!(credentials, &saved);
+            if at == "new" {
+                credentials.clear();
+                anyhow::bail!("wrong host");
+            }
+            Ok(())
+        }).unwrap();
+        assert_eq!(tried, ["new", "old"]);
+        let e = crate::with_nearby("old", &mut hosts[0].saved, Some(&hint), |at, _| -> Result<()> {
+            anyhow::bail!(if at == "new" { laminar_live::FORGOTTEN } else { "timed out" })
+        }).unwrap_err();
+        assert_eq!(e.to_string(), "timed out");
+        for mut other in [vec![], saved.clone()] {
+            let stale = if other.is_empty() { hint.clone() } else { "wrong new".into() };
+            crate::with_nearby("old", &mut other, Some(&stale), |at, _| {
+                assert_eq!(at, "old");
+                Ok(())
+            }).unwrap();
+        }
+        selected = 1;
+        list.nearby(&mut hosts, &mut selected, vec![]);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(selected, 0);
+        assert_eq!(hosts[0].address, "old");
+        assert_eq!(hosts[0].saved, saved);
+        assert_eq!(list.destination("old"), "old");
+        assert!(!list.probes.contains_key("new"));
+        let replacement = Nearby { id: "b".repeat(32), name: "Another".into(), address: "old".into() };
+        list.nearby(&mut hosts, &mut selected, vec![replacement]);
+        assert_eq!(hosts.len(), 1);
+        assert!(!list.discovered(&hosts[0]) && hosts[0].name == "Desk");
+        // With nothing saved the first page stays until a found computer is chosen, and comes back when that goes.
+        let (mut hosts, mut selected) = (vec![], 0);
+        let room = |id: &str| Nearby { id: id.repeat(32), name: "Room".into(), address: id.into() };
+        list.nearby(&mut hosts, &mut selected, vec![room("c")]);
+        assert_eq!((hosts.len(), selected), (1, 1));
+        list.nearby(&mut hosts, &mut selected, vec![room("c"), room("d")]);
+        assert_eq!((hosts.len(), selected), (2, 2));
+        selected = 1;
+        list.nearby(&mut hosts, &mut selected, vec![room("d")]);
+        assert_eq!(selected, 0);
+        list.nearby(&mut hosts, &mut selected, vec![room("c")]);
+        assert_eq!(selected, 1);
+    }
 
     #[test]
     fn the_list_shows_the_session_before_any_probe() {

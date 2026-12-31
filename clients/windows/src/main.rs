@@ -448,6 +448,26 @@ pub(crate) fn session() -> Option<String> {
 fn beside() -> Option<String> {
     std::env::args().find_map(|s| s.strip_prefix("--beside=").map(str::to_owned))
 }
+// A list hint can be stale by the time this process loads its pairing.
+// Try it only with that pairing. On failure retry the saved address with
+// the original credentials. Neither the hint nor its name goes to disk.
+fn with_nearby<T>(
+    address: &str, saved: &mut Vec<u8>, hint: Option<&str>,
+    mut dial: impl FnMut(&str, &mut Vec<u8>) -> Result<T>,
+) -> Result<T> {
+    if let Some((id, other)) = hint.and_then(|s| s.split_once(' '))
+        && laminar_live::viewer::discovery(saved).ok().as_deref() == Some(id)
+    {
+        let mut paired = saved.clone();
+        // Its refusal isn't shown: before the pairing's key is proven, anyone can say "removed".
+        if let Ok(result) = dial(other, &mut paired) {
+            *saved = paired;
+            return Ok(result);
+        }
+    }
+    dial(address, saved)
+}
+
 /// Where to dial. For a further monitor that is a second host, which the first one starts
 /// when asked, each time anew.
 fn dial_at(address: &str, saved: &[u8]) -> Result<String> {
@@ -841,8 +861,9 @@ fn dial(
             let (address, shown) = (redial_to.clone(), shown.clone());
             laminar_live::viewer::Redial::new(move || {
                 let mut saved = verified.lock().unwrap().clone().unwrap_or_else(|| saved.clone());
-                Viewer::dial(&dial_at(&address, &saved)?, "", &mut saved, Some(display), screen, speakers, max_bps, game_hz, false, "", &shown, compare, av1)
-                    .map(|d| (d, saved))
+                with_nearby(&address, &mut saved, std::env::var("LAMINAR_NEARBY").ok().as_deref(), |at, saved| {
+                    Viewer::dial(&dial_at(at, saved)?, "", saved, Some(display), screen, speakers, max_bps, game_hz, false, "", &shown, compare, av1)
+                }).map(|d| (d, saved))
             })
         };
         let (words, heard) = std::sync::mpsc::channel();
@@ -858,9 +879,9 @@ fn dial(
             let (done, result) = std::sync::mpsc::channel();
             let new = new.clone();
             std::thread::Builder::new().name("laminar-connect".into()).spawn(move || {
-                let dialed = dial_at(&address, &saved).and_then(|address| Viewer::dial(
-                    &address, &code, &mut saved, Some(display), screen, speakers, max_bps, game_hz, person, &start_in, &monitor, compare, av1,
-                ));
+                let dialed = with_nearby(&address, &mut saved, std::env::var("LAMINAR_NEARBY").ok().as_deref(), |at, saved| {
+                    Viewer::dial(&dial_at(at, saved)?, &code, saved, Some(display), screen, speakers, max_bps, game_hz, person, &start_in, &monitor, compare, av1)
+                });
                 if dialed.is_err() {
                     *new.lock().unwrap() = saved.clone();
                 }

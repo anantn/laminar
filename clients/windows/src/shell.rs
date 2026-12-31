@@ -765,9 +765,20 @@ pub fn run(
     let mut reader = reader::Reader::default();
     #[cfg(target_os = "linux")]
     if desktop && !preview { reader.attach(ui.borrow().canvas.window()); }
+    // Scoped to this window, including when streams outlive a closed list.
+    #[cfg(target_os = "linux")]
+    let search = (desktop && !preview).then(laminar_live::viewer::Search::start).and_then(Result::ok);
+    #[cfg(target_os = "linux")]
+    let mut next_search = Instant::now();
     let mut probed: Option<Instant> = None;
     if preview {
         set.last_connected.clear();
+        if example.as_deref() == Some("nearby") {
+            ui.borrow_mut().streams.nearby(hosts, &mut selected, vec![laminar_live::viewer::Nearby {
+                id: "ab".repeat(16), name: "Living room".into(), address: "192.168.1.15:8789".into(), // English
+            }]);
+            selected = hosts.len() - 1;
+        }
         ui.borrow_mut().streams.preview(hosts, example.as_deref().unwrap_or_default());
     }
     let mut this_computer = request.this_computer;
@@ -791,7 +802,7 @@ pub fn run(
             }
             loop {
                 let Some(change) = ui.borrow_mut().streams.poll() else { break };
-                ui.borrow().streams.refresh(hosts, path, &mut selected)?;
+                ui.borrow_mut().streams.refresh(hosts, path, &mut selected)?;
                 if PICKER.with_borrow(|p| p.is_none()) { set = settings(); }
                 match change {
                     streams::Change::Refresh => {}
@@ -858,8 +869,9 @@ pub fn run(
         {
             asked = Some((h.address.clone(), std::time::Instant::now()));
             let (told, address, saved) = (told.clone(), h.address.clone(), h.saved.clone());
+            let at = ui.borrow().streams.destination(&address).to_owned();
             std::thread::spawn(move || {
-                if let Some(offer) = laminar_live::viewer::Viewer::offer(&address, &saved) {
+                if let Some(offer) = laminar_live::viewer::Viewer::offer(&at, &saved) {
                     let _ = told.send((address, offer));
                 }
             });
@@ -875,7 +887,8 @@ pub fn run(
             && let Some(all) = i.poll()
         {
             i.said = Some(admit(all, hosts, path)?);
-            selected = 0;
+            ui.borrow_mut().streams.append(hosts);
+            selected = ui.borrow().streams.first(hosts);
         }
         for (action, i) in reader.actions() {
             let Some((r, hit)) = hits.get(i) else { continue };
@@ -1074,6 +1087,11 @@ pub fn run(
             }
             let fake_pad = std::env::args().any(|a| a == "--ui-pad");
             let pad = (a.pads.any() || fake_pad).then_some(wheel);
+            #[cfg(target_os = "linux")]
+            if let Some(search) = &search && Instant::now() >= next_search {
+                a.streams.nearby(hosts, &mut selected, search.snapshot());
+                next_search = Instant::now() + std::time::Duration::from_millis(500);
+            }
             if !preview && !hosts.is_empty() && !a.canvas.window().is_minimized() && sidebar(&screen, pad.is_some()) {
                 let due = probed.is_none_or(|t| t.elapsed().as_secs() >= 5);
                 if due { probed = Some(Instant::now()); }
@@ -1282,7 +1300,7 @@ fn pad_down(
     }
     // The sidebar is one list for the D-pad: computers, then Pair a
     // computer, Settings and (on the Deck) Quit.
-    if matches!(screen, Screen::Computers) && !hosts.is_empty() {
+    if matches!(screen, Screen::Computers) && *selected < hosts.len() {
         let extra = EXTRA.get();
         let last = if super::deck() { 3 } else { 2 };
         match button {
@@ -1312,7 +1330,8 @@ fn pad_down(
     // Left and right step through the selected computer's Screen choice, in
     // the order drawn (Exclusive, Extended, its own monitors); the
     // shoulder buttons switch its Sound.
-    if matches!(screen, Screen::Computers) && EXTRA.get() == 0 && let Some(h) = hosts.get(*selected) {
+    if matches!(screen, Screen::Computers) && EXTRA.get() == 0 && let Some(h) = hosts.get(*selected)
+        && !ui.borrow().streams.discovered(h) {
         let now = screen_now(set, &h.address);
         let values = screen_values(set, &h.address);
         let at = values.iter().position(|&v| v == now).unwrap_or(0);
@@ -1333,7 +1352,7 @@ fn pad_down(
         (Screen::Settings | Screen::Forget, B::East | B::South) => *screen = Screen::Computers,
         (_, B::DPadUp) => return key!(Key::Up),
         (_, B::DPadDown) => return key!(Key::Down),
-        (Screen::Computers, B::South | B::Start) if !hosts.is_empty() => return key!(Key::Return),
+        (Screen::Computers, B::South | B::Start) if *selected < hosts.len() => return key!(Key::Return),
         (Screen::Computers, B::South | B::Start) | (_, B::West) => {
             *wheel = 0;
             return handle(ui, Hit::PairNew, hosts, path, screen, selected, set, status);
@@ -1537,6 +1556,11 @@ fn handle(
         }
         Hit::Connect if *selected < hosts.len() => {
             let address = hosts[*selected].address.clone();
+            if ui.borrow().streams.discovered(&hosts[*selected]) {
+                *screen = begin(ui, hosts, path, address.clone())?;
+                *selected = hosts.iter().position(|h| h.address == address).unwrap_or(0);
+                return Ok(Flow::Go);
+            }
             if streams::desktop() {
                 status.clear();
                 ui.borrow_mut().open(hosts, &address, None, None);
@@ -1564,7 +1588,8 @@ fn handle(
             renamed(&gone.address);
             *set = settings();
             *hosts = storage::computers(path, |all| all.retain(|h| h.address != gone.address))?;
-            *selected = 0;
+            ui.borrow_mut().streams.append(hosts);
+            *selected = ui.borrow().streams.first(hosts);
             *screen = Screen::Computers;
         }
         Hit::Forget => {}
@@ -1674,7 +1699,7 @@ fn handle(
         Hit::Quit => return Ok(Flow::Quit),
         Hit::Status => {}
         Hit::Sessions => {
-            if let Some(h) = hosts.get(*selected) {
+            if let Some(h) = hosts.get(*selected).filter(|h| !ui.borrow().streams.discovered(h)) {
                 match past::root().and_then(|root| past::Past::open(root, &h.saved)) {
                     Ok(p) => *screen = Screen::Sessions(Box::new(Sessions::new(set.name(h).into(), p))),
                     Err(e) => *status = format!("{e:#}"),
@@ -1726,7 +1751,7 @@ fn key_down(
                 }
             }
         }
-        let arrows = picker || matches!(screen, Screen::Share | Screen::Invite(_)) || hosts.is_empty() || KEYS.get();
+        let arrows = picker || matches!(screen, Screen::Share | Screen::Invite(_)) || *selected >= hosts.len() || KEYS.get();
         if key == Key::Tab || arrows && matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) {
             HITS.with_borrow(|hits| {
                 let targets: Vec<_> = hits.iter().filter(|(_, h)| !matches!(h, Hit::Close)).collect();
@@ -1763,7 +1788,7 @@ fn key_down(
         (Screen::Computers, Key::Up | Key::Down) => {
             status.clear();
             *selected = if key == Key::Up { selected.saturating_sub(1) } else { (*selected + 1).min(hosts.len().saturating_sub(1)) };
-            let count = HITS.with_borrow(|hits| hits.iter().filter(|(_, h)| matches!(h, Hit::Select(_))).count());
+            let count = HITS.with_borrow(|hits| hits.iter().filter(|(_, h)| matches!(h, Hit::Select(i) if *i < hosts.len())).count());
             FIRST.set(FIRST.get().clamp((*selected + 1).saturating_sub(count.max(1)), *selected));
         }
         (Screen::Computers, Key::Return) => {
@@ -1904,7 +1929,9 @@ fn draw(
     // A page taller than the window scrolls (wheel, finger, or the focus
     // moving off the edge). The page is drawn shifted by the scroll; the
     // sidebar and hints are drawn after, unshifted.
-    let id = page_id(screen, hosts.is_empty());
+    // Nothing saved and no computer found here chosen: the first page.
+    let none = selected >= hosts.len();
+    let id = page_id(screen, none);
     let room = page_room(screen, pad.is_some(), h);
     let (last_id, last_bottom) = PAGE.get();
     if id != last_id {
@@ -1912,7 +1939,7 @@ fn draw(
         if matches!(screen, Screen::Address(_) | Screen::Rename { .. } | Screen::Computers) { KEYS.set(false); }
         *scroll = 0.;
     }
-    let scrolls = !matches!(screen, Screen::Sessions(_) | Screen::Rename { .. }) && !(hosts.is_empty() && matches!(screen, Screen::Computers | Screen::Forget));
+    let scrolls = !matches!(screen, Screen::Sessions(_) | Screen::Rename { .. }) && !(none && matches!(screen, Screen::Computers | Screen::Forget));
     *scroll = if scrolls { scroll.clamp(0., (last_bottom - room).max(0.)) } else { 0. };
     let off = scroll.round();
     let first_hit = hits.len();
@@ -1922,7 +1949,7 @@ fn draw(
         c.set_viewport(sdl3::rect::Rect::new(0, -shift, pw, ph + shift as u32));
     }
     match screen {
-        Screen::Computers | Screen::Forget | Screen::Rename { .. } if hosts.is_empty() && a.share.desktop && !a.share.on() => {
+        Screen::Computers | Screen::Forget | Screen::Rename { .. } if none && a.share.desktop && !a.share.on() => {
             let mid = pane_x + pane_w / 2.;
             // In a narrow window the choices are below each other, in a low one without the mark.
             let narrow = pane_w < 460.;
@@ -1956,12 +1983,13 @@ fn draw(
             button(p, c, r, tr!("Pair with your phone"), Btn::Text)?;
             hits.push((r, Hit::Invite));
         }
-        Screen::Computers | Screen::Forget | Screen::Rename { .. } if hosts.is_empty() => {
+        Screen::Computers | Screen::Forget | Screen::Rename { .. } if none => {
             let mut top = (h - 210.) / 2. - h * 0.08;
             let mid = pane_x + pane_w / 2.;
             p.mark(c, mid - 32., top, 48., State::Ready)?;
             p.center_text(c, tr!("No computers yet"), mid, top + 68., Font::Semi(28), MIST)?;
-            for (i, line) in super::hud::wrap(p, tr!("Open Laminar on a computer, then add it here by its address."), Font::Ui(14), pane_w - 32., 3)?.iter().enumerate() {
+            let how = if a.share.desktop { tr!("Open Laminar on a computer on this network, or add one by its address.") } else { tr!("Open Laminar on a computer, then add it here by its address.") };
+            for (i, line) in super::hud::wrap(p, how, Font::Ui(14), pane_w - 32., 3)?.iter().enumerate() {
                 if i > 0 { top += 19.; }
                 p.center_text(c, line, mid, top + 110., Font::Ui(14), HAZE)?;
             }
@@ -1976,6 +2004,17 @@ fn draw(
                 button(p, c, r, tr!("Settings"), Btn::Text)?;
                 hits.push((r, Hit::Settings));
             }
+        }
+        Screen::Computers if hosts.get(selected).is_some_and(|h| a.streams.discovered(h)) => {
+            let host = &hosts[selected];
+            let y = (h / 2. - 128.).max(24.);
+            device(p, c, cx, y, 48., a.streams.state(&host.address))?;
+            let title = fit(p, &host.name, Font::Semi(28), cw)?;
+            p.text(c, &title, cx, y + 64., Font::Semi(28), MIST)?;
+            p.text(c, tr!("Not paired"), cx, y + 106., Font::Ui(14), HAZE)?;
+            let r = FRect::new(cx, y + 144., cw.min(200.), 36.);
+            button(p, c, r, tr!("Pair…"), Btn::Primary)?;
+            hits.push((r, Hit::Connect));
         }
         Screen::Computers | Screen::Forget | Screen::Rename { .. } => {
             let host = &hosts[selected.min(hosts.len() - 1)];
@@ -2138,7 +2177,7 @@ fn draw(
         Screen::Unpaired { address, error } => {
             let mid = pane_x + pane_w / 2.;
             let mut y = ((h - 240.) / 2. - h * 0.08).max(32.);
-            let title = fit(p, &tr!("Pair with {name}", name = short(address)), Font::Semi(28), pane_w - 32.)?;
+            let title = fit(p, &tr!("Pair with {name}", name = a.streams.called(address).map_or_else(|| short(address), str::to_owned)), Font::Semi(28), pane_w - 32.)?;
             p.center_text(c, &title, mid, y, Font::Semi(28), MIST)?;
             y += 46.;
             for line in super::hud::wrap(p, error, Font::Ui(14), (pane_w - 32.).min(520.), 4)? {
@@ -2270,8 +2309,8 @@ fn draw(
         p.rrect(c, FRect::new(side - 1., 0., 1., h), 0., LINE)?;
         let title = fit(p, tr!("Computers"), Font::Semi(20), side - 32.)?;
         p.text(c, &title, 20., 24., Font::Semi(20), MIST)?;
-        // Without a computer to click, this leads back to the first page.
-        if hosts.is_empty() { hits.push((FRect::new(8., 16., side - 16., 40.), Hit::Cancel)); }
+        // Without a saved computer, this leads back to the first page.
+        if a.streams.first(hosts) == hosts.len() { hits.push((FRect::new(8., 16., side - 16., 40.), Hit::Select(hosts.len()))); }
         // Leave the footer clear in a short desktop window.
         let footer = if a.share.desktop { 104. } else if super::deck() { 88. } else { 48. };
         let compact = 112. + footer + hosts.len() as f32 * 56. > h;
@@ -2287,9 +2326,11 @@ fn draw(
             }
             let state = a.streams.state(&host.address);
             device(p, c, 16., y + r.h / 2. - 12., 24., state)?;
-            let title = fit(p, set.name(host), Font::Semi(14), side - 68.)?;
+            let found = a.streams.discovered(host);
+            let title = fit(p, if found { &host.name } else { set.name(host) }, Font::Semi(14), side - 68.)?;
             p.text(c, &title, 56., y + if compact { 1. } else { 8. }, Font::Semi(14), MIST)?;
-            let word = fit(p, &state.word(seen(host)), Font::Ui(12), side - 68.)?;
+            let word = if found { tr!("Not paired").into() } else { state.word(seen(host)) };
+            let word = fit(p, &word, Font::Ui(12), side - 68.)?;
             p.text(c, &word, 56., y + if compact { 19. } else { 28. }, Font::Ui(12), HAZE)?;
             hits.push((r, Hit::Select(i)));
             y += stride;
