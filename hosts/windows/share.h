@@ -54,11 +54,8 @@ struct State {
   bool allow = true, controlling = false;
   std::atomic<bool> audio{false}; // viewers hear this PC: the app's switch, also during a session
   std::map<std::string, bool> removals; // true: those it let in stay
-  // Nobody is connected, so this thread takes them off the list on file at
-  // once. During a session its loop does.
-  bool waiting = false;
-  ULONGLONG retry = 0; // the list couldn't be written: not again before this
-  std::function<void()> removeNow;
+  std::function<void()> removeNow; // takes them off the list on file, on this pipe's thread
+  bool waiting = false; // nobody is connected
   std::atomic<bool> disconnect{false};
   // Steam's speaker-to-microphone cable is there, so viewers can speak here.
   // Set by the main loop; the app's "install" command checks again after
@@ -221,7 +218,7 @@ struct State {
     {
       std::lock_guard l(m);
       if (cmd == "allow_pairing") allow = field(c, "on") == "true";
-      else if (cmd == "remove") removals[field(c, "id")] = field(c, "only") == "true", now = waiting;
+      else if (cmd == "remove") removals[field(c, "id")] = field(c, "only") == "true", now = true;
       else if (cmd == "disconnect") disconnect = true;
       else if (cmd == "audio") audio = field(c, "on") == "true";
     }
@@ -253,7 +250,7 @@ struct State {
 };
 
 inline State &state() {
-  static State s;
+  static State &s = *new State; // never destroyed: a slow save can outlast main
   return s;
 }
 

@@ -4,7 +4,7 @@ set -eu
 export MACOSX_DEPLOYMENT_TARGET=26.0
 target=arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET
 libs=()
-files=(core/apple/Session.swift hosts/mac/Host.swift hosts/mac/HostAudio.swift hosts/mac/Microphone.swift hosts/mac/Speakers.swift hosts/mac/DefaultInput.swift hosts/mac/Screen.swift hosts/mac/Apps.swift hosts/mac/Monitors.swift hosts/mac/Desktop.swift hosts/mac/KeyFilter.swift hosts/mac/Ahead.swift core/apple/Look.swift core/apple/Say.swift core/apple/FlowShape.swift hosts/mac/HostMenu.swift hosts/mac/ShareEngine.swift)
+files=(core/apple/Session.swift hosts/mac/ListChange.swift hosts/mac/Host.swift hosts/mac/HostAudio.swift hosts/mac/Microphone.swift hosts/mac/Speakers.swift hosts/mac/DefaultInput.swift hosts/mac/Screen.swift hosts/mac/Apps.swift hosts/mac/Monitors.swift hosts/mac/Desktop.swift hosts/mac/KeyFilter.swift hosts/mac/Ahead.swift core/apple/Look.swift core/apple/Say.swift core/apple/FlowShape.swift hosts/mac/HostMenu.swift hosts/mac/ShareEngine.swift)
 # clients/apple/check.sh only asks whether the Swift files compile.
 if [[ ${CHECK:-} == 1 ]]; then
   if [[ ${FIXTURE:-} == 1 ]]; then files+=(-D FIXTURE -D EMULATE clients/apple/emulation/{Fixtures,Source,Busy}.swift hosts/mac/Comparison.swift); fi

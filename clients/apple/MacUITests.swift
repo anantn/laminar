@@ -1443,6 +1443,9 @@ private final class OffscreenWindow: NSWindow {
     try snapshot("ask-again", HostPopover(menu: menu))
     menu.wait = 0
     precondition(menu.prompt(5, "[]", 180) == 1 && menu.asks.isEmpty)
+    menu.unsaved = true
+    try snapshot("ask-unsaved", HostPopover(menu: menu))
+    menu.unsaved = false
     menu.allow = false
     precondition(menu.prompt(5, asks, 180) == 0 && menu.prompt(6, "{}", 0) == 0 && menu.asks.isEmpty)
     menu.allow = true
@@ -1591,7 +1594,9 @@ private final class OffscreenWindow: NSWindow {
     asked.requests = [AskRequest(id: 3, name: "Sam’s Apple TV", address: "192.168.1.77", via: "network", seconds: 170)]
     var news = waiting
     news.news = [LetIn(name: "Sam’s Apple TV", by: "Sam’s iPhone")]
-    for (name, status) in [("share-off", nil), ("share-first", first), ("share-ready", waiting), ("share-ask", asked), ("share-news", news), ("share-alone", alone), ("share-streaming", streaming)] as [(String, ShareStatus?)] {
+    var unsaved = waiting
+    unsaved.tried_unsaved = true
+    for (name, status) in [("share-off", nil), ("share-first", first), ("share-ready", waiting), ("share-ask", asked), ("share-news", news), ("share-unsaved", unsaved), ("share-alone", alone), ("share-streaming", streaming)] as [(String, ShareStatus?)] {
       let model = ShareModel(files: profile, preview: status)
       let view = ComputerList(computers: computers, sessions: live, size: .constant(0),
                               scale: .constant(1), connect: { _, _, _ in preconditionFailure() },

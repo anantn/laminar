@@ -1215,9 +1215,11 @@ void live_close(struct Live *l);
  * text, `[]` once none does); return 0 if pairing is switched off. On a viewer that
  * connects with the code "new", the code to show, until event 0.
  * 6: on a host, a paired device lets a new one in, `{"name":"…","by":"…",…}`. `by` is
- * empty for one that paired with a code during a session.
+ * empty for one that paired with a code during a session. It comes on a thread of its own,
+ * one at a time, and may take long: the session goes on, and may have ended by then.
  * Return 1 once it is saved (live_add_viewer), or 0 if pairing is switched off
- * or viewers may only watch, or -1 if it couldn't be saved.
+ * or `by` may only watch (but see live_added_by_code),
+ * or -1 if it couldn't be saved. Without a 1 the new device isn't paired.
  * Automatic approval for explicit tests only.
  */
 void live_pairing(struct Live *l,
@@ -1399,6 +1401,12 @@ size_t live_desk_list(const struct Desk *d, char *out, size_t room);
 uint32_t live_desk_wait(const struct Desk *d);
 
 /**
+ * Whether the last typed code was right and the pairing couldn't be saved: for a
+ * minute, or until a device asks again.
+ */
+bool live_desk_unsaved(const struct Desk *d);
+
+/**
  * A person typed these four digits for the device `id` (0: the only one).
  * 1 if they are tried now, 0 if not: that device has gone, or it is too soon.
  */
@@ -1532,6 +1540,12 @@ int32_t live_viewer_added(const struct Settings *s, const char *id, char *out);
 int32_t live_add_viewer(struct Settings *s, const char *added);
 
 /**
+ * Host: whether `added` paired with a code that a person typed here, so no viewer let it in.
+ * That pairs also where viewers may only watch.
+ */
+bool live_added_by_code(const char *added);
+
+/**
  * Persist the changed credentials on success, including after the last
  * removal. The devices it let in go too.
  */
@@ -1541,6 +1555,15 @@ int32_t live_remove_viewer(struct Settings *s, const char *id);
  * The same, but those stay.
  */
 int32_t live_remove_viewer_only(struct Settings *s, const char *id);
+
+/**
+ * Host, on the same thread after live_remove_viewer: whether the list without those
+ * devices is on file now. That may be any thread, also during a session. Only then does a
+ * host that waits turn them away, does a session of theirs end by itself, and does
+ * laminar.log say that they are gone, by ID, as logs hold no names. False: they are
+ * still paired.
+ */
+void live_removed(bool saved);
 
 /**
  * Windows host: this session belongs to the new device waiting for administrator permission.
@@ -1563,6 +1586,21 @@ bool live_paired_now(const struct Live *l, const char *id);
 int32_t live_settle_pairings(const struct Live *l,
                              struct Settings *opened,
                              const struct Settings *file);
+
+/**
+ * Host, after every live_open that it goes on with, and after live_settle_pairings:
+ * whether the list is on file now, or needn't be (live_new_pairing). Only then is a
+ * typed code reported as right, here and to the device, which waits for it. False: close
+ * this session, because the device that connected is new and nothing has it. One that
+ * was paired before may stay.
+ */
+bool live_saved(struct Live *l, bool saved);
+
+/**
+ * Host, on the session's thread: whether the connected viewer was removed on this computer
+ * (live_removed, live_pairings). The session ends by itself then, and that viewer hears why.
+ */
+bool live_viewer_removed(const struct Live *l);
 
 /**
  * Host: the paired viewers changed during a session (a viewer removed).

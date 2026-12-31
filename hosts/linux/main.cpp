@@ -336,22 +336,14 @@ struct Host : Session<Host> {
       if (!live_listening(l)) return 1;
     // From here on SIGTERM ends the session, which leaves everything as it was.
     Renew::Serving on;
-    if (!on.admitted) return live_end(l, 4), live_close(l), 0;
+    if (!on.admitted) return live_end(l, 4), live_saved(l, false), live_close(l), 0;
     beat();
-    // live_open waited with its own copy of the list. What is on file counts: a
-    // viewer removed meanwhile never connects, one let in meanwhile stays, and a
-    // new pairing adds only itself.
-    // A file that can't be read or a check that fails refuses this session:
-    // never carry on with the list from before the wait.
-    if (!beside) try {
-      auto one = vault.lock();
-      Settings onFile = before;
-      onFile.length = 0;
-      vault.load(onFile);
-      if (live_settle_pairings(l, &s, &onFile) < 1) throw std::runtime_error("settle failed");
-      if (live_pairings(l, &s) > 0 && live_new_pairing(l)) vault.save(s);
+    if (beside) live_saved(l, true); // the host that started this one has the list
+    else try {
+      vault.settle(l, s, before);
     } catch (const std::exception &e) {
-      fprintf(stderr, "Pairings unreadable after the wait, session refused: %s\n", e.what());
+      fprintf(stderr, "Pairings not read or saved after the wait, session refused: %s\n", e.what());
+      live_saved(l, false);
       live_close(l);
       return 2;
     }
@@ -528,8 +520,9 @@ int main(int argc, char **argv) try {
   Vault vault(argv[1], addr, !viewOnly && !list && !remove);
   Settings settings{};
   if (!beside || list || remove) {
-    auto one = vault.lock();
-    vault.start(settings);
+    auto one = vault.tryLock();
+    if (remove) Vault::needs(one);
+    vault.start(settings, one);
     if (list || remove) return Reach::viewers(vault, settings, remove);
   }
   const bool plain = getenv("LAMINAR_NO_HARDWARE"); // the processor encodes, although there is a card

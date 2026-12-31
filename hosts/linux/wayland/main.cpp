@@ -216,17 +216,12 @@ struct Host : Session<Host> {
     while (live_open(live, addr, "", "", "", &s) < 0)
       if (!live_listening(live)) return 1;
     Renew::Serving on;
-    if (!on.admitted) return live_end(live, 4), live_close(live), 0;
-    // As in the X11 host: the list on file counts, not the one from before the wait.
-    if (!beside) try {
-      auto one = vault.lock();
-      Settings onFile = before;
-      onFile.length = 0;
-      vault.load(onFile);
-      if (live_settle_pairings(live, &s, &onFile) < 1) throw std::runtime_error("settle failed");
-      if (live_pairings(live, &s) > 0 && live_new_pairing(live)) vault.save(s);
+    if (!on.admitted) return live_end(live, 4), live_saved(live, false), live_close(live), 0;
+    if (beside) live_saved(live, true); // the host that started this one has the list
+    else try {
+      vault.settle(live, s, before);
     } catch (const std::exception &e) {
-      return fprintf(stderr, "Pairings unreadable after the wait, session refused: %s\n", e.what()), live_close(live), 2;
+      return fprintf(stderr, "Pairings not read or saved after the wait, session refused: %s\n", e.what()), live_saved(live, false), live_close(live), 2;
     }
     if (live_pairings(live, &s) < 1) return live_close(live), 2;
     home.stay();
@@ -386,8 +381,9 @@ int main(int argc, char **argv) try {
   Vault vault("wayland", addr, !viewOnly && !list && !remove);
   Settings settings{};
   if (!beside || list || remove) {
-    auto one = vault.lock();
-    vault.start(settings);
+    auto one = vault.tryLock();
+    if (remove) Vault::needs(one);
+    vault.start(settings, one);
     if (list || remove) return Reach::viewers(vault, settings, remove);
   }
   int av1 = getenv("LAMINAR_NO_HARDWARE") ? -1 : Video::av1();

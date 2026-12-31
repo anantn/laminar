@@ -62,6 +62,8 @@ struct ShareStatus: Codable, Equatable {
   var page: BrowserPage?
   var requests: [AskRequest] = []
   var request_wait: UInt32 = 0
+  /// The last code was right, but the pairing couldn't be saved. Older hosts never say it.
+  var tried_unsaved = false
   var news: [LetIn] = []
   var dictation = ShareDictation()
 
@@ -80,7 +82,7 @@ struct ShareStatus: Codable, Equatable {
     devices = v(.devices, []); steps = v(.steps, [])
     addresses = v(.addresses, []); waiting = v(.waiting, "")
     page = v(.page, nil)
-    requests = v(.requests, []); request_wait = v(.request_wait, 0); news = v(.news, [])
+    requests = v(.requests, []); request_wait = v(.request_wait, 0); tried_unsaved = v(.tried_unsaved, false); news = v(.news, [])
     dictation = v(.dictation, ShareDictation())
   }
 }
@@ -495,7 +497,7 @@ struct LoginFiles: Sendable {
     if off { held = nil } else if var last = status {
       // Whoever was connected or asked isn't any more.
       (last.viewer, last.controlling, last.stats) = (nil, false, "")
-      (last.requests, last.news) = ([], [])
+      (last.requests, last.news, last.tried_unsaved) = ([], [], false)
       held = last
     }
     status = nil
@@ -838,6 +840,7 @@ struct SharePage: View {
     if !status.news.isEmpty {
       Section { LetInCard(news: status.news) { share.send(["cmd": "seen"]) }.padding(.vertical, 8) }
     }
+    if status.tried_unsaved { Section { UnsavedNote().padding(.vertical, 8) } }
     if let ask = status.requests.first {
       Section {
         AskCard(request: ask, wait: status.request_wait,

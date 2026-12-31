@@ -40,7 +40,7 @@ mod flowmark;
 #[path = "../../windows/src/past.rs"]
 mod past;
 mod computers;
-use computers::{Computer, load, store};
+use computers::{Computer, load};
 mod retry;
 
 unsafe extern "C" {
@@ -424,7 +424,7 @@ fn reason(cause: &str, streamed: bool) -> &'static str {
     }
 }
 fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<()> {
-    let (mut computer, computers) = computers::take(&r.dir, &r.address)?;
+    let (mut computer, computers, mut own) = computers::take(&r.dir, &r.address)?;
     if !r.code.is_empty() {
         computer.saved.clear(); // A typed code pairs again.
     }
@@ -514,8 +514,11 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                     let old = computer.worked.len().saturating_sub(4);
                     computer.worked.drain(..old);
                 }
-                let list = [&[computer.clone()], &computers[..]].concat();
-                store(&r.dir, &list)?;
+                own.save(&computer.saved, |c| {
+                    let now = computer.clone();
+                    (c.name, c.screens, c.monitors, c.launchers) = (now.name, now.screens, now.monitors, now.launchers);
+                    (c.mac, c.windows, c.worked) = (now.mac, now.windows, now.worked);
+                })?;
                 viewer.log_frames(&logs);
                 (person, streamed, failed, waking) = (false, true, 0, false);
                 after_sign_in = false;
@@ -556,8 +559,7 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                         if computer.saved != bytes { state.lock().unwrap().prompt.pairing_changed(); }
                         computer.saved = bytes;
                     }
-                    let now = Computer { quiet, ..computer.clone() };
-                    store(&r.dir, &[&[now], &computers[..]].concat())
+                    own.save(&computer.saved, |c| c.quiet = quiet)
                 };
                 let end = stream(
                     &mut viewer,
@@ -589,19 +591,16 @@ fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<
                 }
                 if computer.microphone != held.microphone {
                     computer.microphone = held.microphone;
-                    store(&r.dir, &[&[computer.clone()], &computers[..]].concat())?;
+                    own.save(&computer.saved, |c| c.microphone = held.microphone)?;
                 }
                 restarting = f64::MIN;
                 match end {
                     Ok(End::Done) => return Ok(()),
                     Ok(End::Turned) => continue,
                     Ok(End::Chose(what, value)) => {
-                        if what == 1 {
-                            computer.limit = value;
-                        } else {
-                            computer.choose(value);
-                        }
-                        store(&r.dir, &[&[computer.clone()], &computers[..]].concat())?;
+                        let choose = |c: &mut Computer| if what == 1 { c.limit = value } else { c.choose(value) };
+                        choose(&mut computer);
+                        own.save(&computer.saved, choose)?;
                         say(state, "reconnecting", computer.title());
                         continue;
                     }
@@ -1532,6 +1531,16 @@ extern "C" fn android_ask(request: *const c_char) -> *mut c_char {
                 if let Some(c) = all.into_iter().find(|c| c.address == address) {
                     send(Event::Login(r["seek"].as_u64().unwrap_or(0) as usize, c.saved));
                 }
+                return Ok(json!({}));
+            }
+            // What a page changes in the list.
+            Some("set") => {
+                let dir = Path::new(r["dir"].as_str().unwrap_or_default());
+                computers::set(dir, address, r["key"].as_str().unwrap_or_default(), r["value"].clone())?;
+                return Ok(json!({}));
+            }
+            Some("forget") => {
+                computers::forget(Path::new(r["dir"].as_str().unwrap_or_default()), address)?;
                 return Ok(json!({}));
             }
             // How each paired computer announces itself: `Nearby` in Kotlin.

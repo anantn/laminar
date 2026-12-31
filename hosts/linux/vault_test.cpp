@@ -1,11 +1,17 @@
 // Run on Linux with liblaminar_live.a (docs/linux-host-list.md). Never publish to the login service.
 #include "Live.h"
 #define live_login_sync(s, control, names, size) ((void)(names))
-#include "vault.h"
 // No host or desktop. Stand in only for a running session with device 1.
 static int ended;
-static int sessionHasDevice(Live *, const Settings *s) { return Vault::ids(*s).contains("0000000000000001"); }
+static bool newPairing;
+static int sessionHasDevice(Live *, const Settings *s);
+static int settled(Live *, Settings *s, const Settings *onFile) { return newPairing || (*s = *onFile, true); }
 #define live_pairings sessionHasDevice
+#define live_settle_pairings settled
+#define live_new_pairing(l) newPairing
+#define live_saved(l, saved) (saved)
+#include "vault.h"
+static int sessionHasDevice(Live *, const Settings *s) { return Vault::ids(*s).contains("0000000000000001"); }
 #define live_end(l, why) (ended = (why))
 #include "reach.h"
 #include <cassert>
@@ -44,9 +50,9 @@ void stamp(const std::string &path, time_t seconds) {
   assert(!utimensat(AT_FDCWD, path.c_str(), times, 0));
 }
 Settings start(const Vault &v) {
-  auto lock = v.lock();
+  auto lock = v.tryLock();
   Settings s{};
-  v.start(s);
+  v.start(s, lock);
   return s;
 }
 void refuses(const Vault &v) {
@@ -196,9 +202,9 @@ int main() {
   assert(Vault::ids(start(back)) == Vault::Ids({two, three, "0000000000000004"}));
   assert(devices(back.file).size() == 3);
   {
-    auto held = back.lock();
+    auto held = back.tryLock();
     Settings cli{};
-    back.start(cli);
+    back.start(cli, held);
     assert(!Reach::viewers(back, cli, two));
     assert(devices(back.file) == Vault::Ids({"0000000000000004"}) && devices(old(8797)).empty());
   }
@@ -211,9 +217,9 @@ int main() {
   assert(bytes(start(recreated)) == paired && get(recreated.file) == paired);
   put(old(8800), other);
   {
-    auto held = recreated.lock();
+    auto held = recreated.tryLock();
     Settings cli{};
-    recreated.start(cli);
+    recreated.start(cli, held);
     assert(recreated.remove(cli, one));
   }
   assert(devices(recreated.file).empty() && get(old(8800)) == other);
@@ -221,9 +227,9 @@ int main() {
   fs::remove(tail(8796) + ".lock");
   fs::create_directory(tail(8796) + ".lock");
   {
-    auto held = retry.lock();
+    auto held = retry.tryLock();
     Settings cli{};
-    retry.start(cli);
+    retry.start(cli, held);
     assert(!Reach::viewers(retry, cli, one));
   }
   assert(devices(retry.file).empty() && get(tail(8796)) == other);
@@ -238,9 +244,9 @@ int main() {
   auto child = fork();
   assert(child >= 0);
   if (!child) {
-    auto held = active.lock();
+    auto held = active.tryLock();
     Settings cli{};
-    active.start(cli);
+    active.start(cli, held);
     _exit(Reach::viewers(active, cli, one));
   }
   int status;
@@ -256,6 +262,37 @@ int main() {
   Reach::file.emplace(damaged);
   Reach::command(R"({"cmd":"remove","id":"0000000000000001"})");
   assert(devices(damaged.file).empty() && get(old(8799)) == "damaged");
+
+  // The lock can't be taken. Nothing is written, and nothing says it was. Device 1, which is
+  // on the list, still gets in, and so does a host that starts now.
+  auto stuck = vault(8801);
+  put(old(8801), paired);
+  auto was = start(stuck), now = was;
+  fs::remove(stuck.file + ".lock");
+  fs::create_directory(stuck.file + ".lock");
+  stuck.settle(nullptr, now, was);
+  assert(bytes(now) == paired && bytes(start(stuck)) == paired);
+  auto fails = [](auto &&act) { try { act(); } catch (const std::runtime_error &) { return true; } return false; };
+  newPairing = true;
+  put(stuck.file + ".new", family(blank, true));
+  Vault::readList(stuck.file + ".new", now);
+  assert(fails([&] { stuck.settle(nullptr, now, was); }) && get(stuck.file) == paired);
+  Reach::file.emplace(stuck);
+  Reach::allow = true;
+  Reach::command(R"({"cmd":"remove","id":"0000000000000001"})");
+  assert(get(stuck.file) == paired);
+  Reach::file.emplace(Vault(":0", "127.0.0.1:8801", true));
+  assert(Reach::letIn("{}") == -1 && get(stuck.file) == paired);
+  // A removal made in 0.15 can't be saved, so it isn't passed over either. Nor does a first start make a list.
+  put(old(8801), blank);
+  refuses(stuck);
+  fs::create_directory(vault(8802).file + ".lock");
+  refuses(vault(8802));
+  assert(!fs::exists(vault(8802).file));
+  // And with it the new device is saved.
+  fs::remove(stuck.file + ".lock");
+  stuck.settle(nullptr, now, was);
+  assert(devices(stuck.file).size() == 4);
   fs::remove_all(home);
   puts("Linux vault tests passed");
 }

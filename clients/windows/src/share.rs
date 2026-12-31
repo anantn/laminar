@@ -575,6 +575,7 @@ impl Share {
                 st["dictation"]["state"] = "failed".into();
                 st["dictation"]["have"] = 135_198_816.into();
             }
+            "share-unsaved" => st["tried_unsaved"] = true.into(),
             "share-ask" | "share-code" => {
                 if screen == "share-code" { self.code = Some((3, "12".into())); }
                 st["requests"] = serde_json::json!([{"id":3,"name":"An Apple TV","address":"192.168.1.77","via":"network"}]); // English
@@ -731,6 +732,9 @@ mod tests {
         }
         page.example("share-news");
         assert_eq!(page.status.take().unwrap().news.len(), 1);
+        assert!(!ready.tried_unsaved);
+        page.example("share-unsaved");
+        assert!(page.status.take().unwrap().tried_unsaved);
         for (screen, state) in [("share-dictation", "downloading"), ("share-dictation-ready", "ready"),
                                 ("share-dictation-failed", "failed"), ("share-old", "")] {
             page.example(screen);

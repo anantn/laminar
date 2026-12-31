@@ -170,6 +170,16 @@ struct Granted {
     why: String,
 }
 
+/// Host: the new devices let in since the start, by the fingerprint in their QR code. Each
+/// code has its own, so a second request for one that is off the list again is an old one:
+/// whoever removed the device doesn't get it back. Whichever program removed it.
+static LET_IN: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+
+thread_local! {
+    /// Why this thread's live_add_viewer refused, by the list on file. For the phone.
+    pub(crate) static REFUSED: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+}
+
 /// Host: a paired device proved itself and asks for a new one. Nothing is
 /// stored until [Vouched::admit].
 pub struct Vouched {
@@ -178,6 +188,10 @@ pub struct Vouched {
     pub by: u64,
     pin: String,
     name: String,
+    /// Its pairing when it asked, from an answer that got lost.
+    there: Option<u64>,
+    /// No other request with its code had begun a save.
+    first: bool,
     contact: Option<Contact>,
 }
 /// Host: the whole check, off the session's thread. The first message's 42
@@ -209,7 +223,8 @@ pub fn verify(mut tcp: TcpStream, saved: &[u8]) -> Result<Vouched> {
     public_key(&v.cert)?.verify(&said, &sig).map_err(|_| anyhow!("wrong signature"))?;
     ensure!(fingerprint(&format!("a=fingerprint:{}", v.pin))? == v.pin, "invalid fingerprint");
     ensure!(v.pin != vault.current.pin && v.pin != own_pin(&vault.cert), "not a new device");
-    Ok(Vouched { channel, by, pin: v.pin, name: viewer_name(&v.name), contact: None })
+    let there = vault.contacts().find(|c| c.pin == v.pin).map(|c| c.id);
+    Ok(Vouched { channel, by, pin: v.pin, name: viewer_name(&v.name), there, first: false, contact: None })
 }
 /// What the host's prompt gets with event 6, to save with live_add_viewer.
 #[derive(Serialize, Deserialize)]
@@ -218,6 +233,9 @@ pub struct Added {
     /// The name of the device that let it in, empty if a code did.
     pub by: String,
     contact: Contact,
+    /// It takes the place of its own pairing, so that one has to be there still.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    again: bool,
 }
 impl Vouched {
     /// The new device in the current pairings, and what to ask the host with.
@@ -226,6 +244,8 @@ impl Vouched {
         // It may have been removed while its signature was checked.
         let by = vault.contacts().find(|c| c.id == self.by).context(FORGOTTEN)?.name.clone();
         let there = vault.contacts().find(|c| c.pin == self.pin).map(|c| (c.id, c.by));
+        // Or the new one was: then it isn't let in again by an old request.
+        ensure!(there.is_some() || self.there.is_none() && !locked(&LET_IN).contains(&self.pin), GONE);
         let id = match there {
             // The same phone again, whose first answer got lost.
             Some((id, by)) if by == self.by => {
@@ -247,7 +267,16 @@ impl Vouched {
         vault.add(Contact { secret: secret.clone(), ..contact() })?;
         self.contact = Some(Contact { secret: secret.clone(), ..contact() });
         let saved = vault.bytes()?;
-        Ok((saved, Added { name: self.name.clone(), by, contact: Contact { secret, ..contact() } }))
+        Ok((saved, Added { name: self.name.clone(), by, contact: Contact { secret, ..contact() }, again: there.is_some() }))
+    }
+    /// Its save begins.
+    pub(crate) fn lets_in(&mut self) {
+        self.first = locked(&LET_IN).insert(self.pin.clone());
+    }
+    /// The save failed, so the same code may be used again. Not if an earlier request with it
+    /// was saved: this one can have failed because the device was removed since.
+    pub(crate) fn let_nobody_in(&self) {
+        if self.first { locked(&LET_IN).remove(&self.pin); }
     }
     /// Tells the phone. `why` not, or empty once the pairing is saved.
     pub fn answer(mut self, why: &str, name: &str, addresses: Vec<String>) -> Result<()> {
@@ -267,15 +296,35 @@ impl Added {
         let i = vault.others.iter().position(|c| c.id == id);
         let contact = i.map_or_else(|| std::mem::take(&mut vault.current), |i| vault.others.swap_remove(i));
         ensure!(contact.id == id, "pairing gone");
-        Ok(Self { name: contact.name.clone(), by: String::new(), contact })
+        Ok(Self { name: contact.name.clone(), by: String::new(), contact, again: false })
+    }
+    pub(crate) fn id(&self) -> u64 {
+        self.contact.id
+    }
+    /// Its id says it, not the name: an old device can have none.
+    pub fn by_code(&self) -> bool {
+        self.contact.by == 0
+    }
+    /// Removed here a moment ago: it lets nobody in any more, or isn't let in again.
+    fn welcome(&self, vault: &Vault) -> Result<()> {
+        ensure!(self.contact.by == 0 || vault.has(self.contact.by), FORGOTTEN);
+        ensure!(!self.again || vault.has(self.contact.id), GONE);
+        ensure!(vault.has(self.contact.id) || vault.contacts().count() < MAX_VIEWERS, FULL);
+        Ok(())
     }
     /// Into a host's saved pairings.
     pub fn store(self, saved: &[u8]) -> Result<Vec<u8>> {
-        let mut vault: Vault = serde_json::from_slice(saved)?;
-        // Removed here a moment ago: it lets nobody in any more.
-        ensure!(self.contact.by == 0 || vault.has(self.contact.by), FORGOTTEN);
+        let vault: Vault = serde_json::from_slice(saved)?;
+        self.welcome(&vault)?;
         if vault.has(self.contact.id) {
             laminar_laminar::diag::line(&format!("Device {:016x} paired again, its old pairing is gone", self.contact.id));
+        }
+        self.put(saved)
+    }
+    /// The same once it is on file, into the engine's list. Who let it in may be gone by now.
+    pub(crate) fn put(self, saved: &[u8]) -> Result<Vec<u8>> {
+        let mut vault: Vault = serde_json::from_slice(saved)?;
+        if vault.has(self.contact.id) {
             vault.remove(&format!("{:016x}", self.contact.id))?;
         }
         vault.add(self.contact)?;

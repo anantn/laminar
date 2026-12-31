@@ -18,11 +18,14 @@ pub(super) extern "C" fn live_new(host: i32) -> *mut Live {
 }
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn live_free(p: *mut Live) {
-    let l = unsafe { Box::from_raw(p) };
+    #[allow(unused_mut)]
+    let mut l = unsafe { Box::from_raw(p) };
     #[cfg(target_os = "macos")]
     if let Some(clip) = &l.clip {
         clip::mac::free(clip);
     }
+    #[cfg(not(target_family = "wasm"))]
+    l.finish_saving(std::time::Duration::from_secs(2));
     drop(l);
 }
 /// Keep session logs (1) or not (0), from the next session on. Returns the
@@ -101,6 +104,14 @@ pub(super) extern "C" fn live_drain(l: &mut Live) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_close(l: &mut Live) {
+    // Also if it was removed when no step followed, as while a display opens.
+    #[cfg(not(target_family = "wasm"))]
+    if l.host && live_viewer_removed(l) {
+        (l.ended, l.left) = (Some(Ended::Removed), 1);
+    }
+    // Below, this waits until the viewer has heard why. Another device's request would then
+    // call the host, which may close on its main thread or with its list locked.
+    l.timing.closing = l.host;
     #[cfg(not(target_family = "wasm"))]
     locked::live_locked_control(l, None);
     if let Some(mut q) = l.reports.outbox.take()
@@ -200,9 +211,11 @@ pub(super) extern "C" fn live_close(l: &mut Live) {
 /// text, `[]` once none does); return 0 if pairing is switched off. On a viewer that
 /// connects with the code "new", the code to show, until event 0.
 /// 6: on a host, a paired device lets a new one in, `{"name":"…","by":"…",…}`. `by` is
-/// empty for one that paired with a code during a session.
+/// empty for one that paired with a code during a session. It comes on a thread of its own,
+/// one at a time, and may take long: the session goes on, and may have ended by then.
 /// Return 1 once it is saved (live_add_viewer), or 0 if pairing is switched off
-/// or viewers may only watch, or -1 if it couldn't be saved.
+/// or `by` may only watch (but see live_added_by_code),
+/// or -1 if it couldn't be saved. Without a 1 the new device isn't paired.
 /// Automatic approval for explicit tests only.
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_pairing(l: &mut Live, prompt: gate::Prompt, automatic: i32) {
@@ -457,6 +470,12 @@ pub(super) unsafe extern "C" fn live_desk_list(d: &crate::ask::Desk, out: *mut c
 pub(super) extern "C" fn live_desk_wait(d: &crate::ask::Desk) -> u32 {
     d.wait()
 }
+/// Whether the last typed code was right and the pairing couldn't be saved: for a
+/// minute, or until a device asks again.
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn live_desk_unsaved(d: &crate::ask::Desk) -> bool {
+    d.unsaved()
+}
 /// A person typed these four digits for the device `id` (0: the only one).
 /// 1 if they are tried now, 0 if not: that device has gone, or it is too soon.
 #[unsafe(no_mangle)]
@@ -689,10 +708,18 @@ pub(super) unsafe extern "C" fn live_viewer_added(s: &Settings, id: *const c_cha
 pub(super) unsafe extern "C" fn live_add_viewer(s: &mut Settings, added: *const c_char) -> i32 {
     status(|| {
         let added: pair::vouch::Added = serde_json::from_str(unsafe { CStr::from_ptr(added) }.to_str()?)?;
-        let saved = added.store(s.credentials()?)?;
+        let saved = added.store(s.credentials()?).inspect_err(|e| pair::vouch::REFUSED.set(Some(e.to_string())))?;
         s.store(&saved)?;
         Ok(1)
     })
+}
+/// Host: whether `added` paired with a code that a person typed here, so no viewer let it in.
+/// That pairs also where viewers may only watch.
+#[cfg(not(target_family = "wasm"))]
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn live_added_by_code(added: *const c_char) -> bool {
+    let added = unsafe { CStr::from_ptr(added) }.to_str().ok();
+    added.and_then(|a| serde_json::from_str::<pair::vouch::Added>(a).ok()).is_some_and(|a| a.by_code())
 }
 /// Persist the changed credentials on success, including after the last
 /// removal. The devices it let in go too.
@@ -705,30 +732,50 @@ pub(super) unsafe extern "C" fn live_remove_viewer(s: &mut Settings, id: *const 
 pub(super) unsafe extern "C" fn live_remove_viewer_only(s: &mut Settings, id: *const c_char) -> i32 {
     remove_viewer(s, unsafe { CStr::from_ptr(id) }, true)
 }
+thread_local! {
+    /// Taken off a list on this thread, which isn't saved yet: the device, those that
+    /// go with it, and the list without them.
+    static REMOVING: std::cell::RefCell<Vec<(u64, Vec<u64>, pair::Vault)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 /// Every removal goes through here: a person's in an app or a menu, and the command's.
-/// laminar.log says so by ID, as logs hold no names.
 fn remove_viewer(s: &mut Settings, id: &CStr, only: bool) -> i32 {
     status(|| {
         let mut vault: pair::Vault = serde_json::from_slice(s.credentials()?)?;
         let id = id.to_str()?;
-        let added = if !only { vault.added_by(u64::from_str_radix(id, 16)?) } else { vec![] };
+        let gone = u64::from_str_radix(id, 16)?;
+        let added = if !only { vault.added_by(gone) } else { vec![] };
         vault.remove(id)?;
         for id in &added {
             vault.remove(&format!("{id:016x}"))?;
         }
         s.store(&serde_json::to_vec(&vault)?)?;
-        let how = if std::env::args().any(|a| a == "--remove-viewer") { "with --remove-viewer" } else { "in the app" };
-        laminar_laminar::diag::line(&format!("Device {} removed {how}", id.to_lowercase()));
+        REMOVING.with_borrow_mut(|r| r.push((gone, added, vault)));
+        Ok(1)
+    })
+}
+/// Host, on the same thread after live_remove_viewer: whether the list without those
+/// devices is on file now. That may be any thread, also during a session. Only then does a
+/// host that waits turn them away, does a session of theirs end by itself, and does
+/// laminar.log say that they are gone, by ID, as logs hold no names. False: they are
+/// still paired.
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn live_removed(saved: bool) {
+    let removing = REMOVING.take();
+    if !saved {
+        return;
+    }
+    let how = if std::env::args().any(|a| a == "--remove-viewer") { "with --remove-viewer" } else { "in the app" };
+    for (id, added, vault) in removing {
+        laminar_laminar::diag::line(&format!("Device {id:016x} removed {how}"));
         for with in &added {
             laminar_laminar::diag::line(&format!("Device {with:016x} removed too, as that one let it in"));
         }
-        let mut removed = pair::GONE.lock().unwrap();
-        removed.push(u64::from_str_radix(id, 16)?);
-        removed.extend(added);
-        drop(removed);
+        let mut gone = pair::GONE.lock().unwrap();
+        gone.push(id);
+        gone.extend(added);
+        drop(gone);
         crate::beside::kept(&vault);
-        Ok(1)
-    })
+    }
 }
 /// Windows host: this session belongs to the new device waiting for administrator permission.
 #[unsafe(no_mangle)]
@@ -759,6 +806,44 @@ pub(super) unsafe extern "C" fn live_settle_pairings(l: &Live, opened: &mut Sett
         }
         Ok(1)
     })
+}
+/// Host, after every live_open that it goes on with, and after live_settle_pairings:
+/// whether the list is on file now, or needn't be (live_new_pairing). Only then is a
+/// typed code reported as right, here and to the device, which waits for it. False: close
+/// this session, because the device that connected is new and nothing has it. One that
+/// was paired before may stay.
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn live_saved(l: &mut Live, saved: bool) -> bool {
+    let Some(link) = &l.link else { return false };
+    let (viewer, pairing) = (link.viewer, link.pairing);
+    let stays = saved || !(pairing || l.fresh.contains(&viewer));
+    if saved {
+        l.busy_paired = None;
+    }
+    if stays {
+        if l.trying_here() {
+            l.gate.typed_right(viewer);
+            // The device waits for this. If it is gone, it has to pair again.
+            if let Err(e) = l.confirm() {
+                eprintln!("A new device is on the list, but left before it heard so: {e:#}");
+            }
+        }
+        return true;
+    }
+    if l.trying_here() {
+        l.gate.typed_unsaved();
+    }
+    if pairing {
+        l.ended = Some(Ended::Removed); // It has to pair again.
+    }
+    false
+}
+/// Host, on the session's thread: whether the connected viewer was removed on this computer
+/// (live_removed, live_pairings). The session ends by itself then, and that viewer hears why.
+#[cfg(not(target_family = "wasm"))]
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn live_viewer_removed(l: &Live) -> bool {
+    l.timing.viewer_removed || l.link.as_ref().is_some_and(|link| pair::GONE.lock().unwrap().contains(&link.viewer))
 }
 /// Host: the paired viewers changed during a session (a viewer removed).
 /// Only viewers still paired may take over, and removing the session's own
@@ -1178,11 +1263,11 @@ pub(super) extern "C" fn live_step(l: &mut Live) -> i32 {
     })
 }
 /// Host: how a session ended, for what to do with its display. 1 the
-/// viewer left on purpose, 2 another viewer is taking over, 3 the viewer is
+/// viewer left on purpose or was removed here, 2 another viewer is taking over, 3 the viewer is
 /// resizing, 0 the link was lost, or a phone put its app away (or anything else).
 pub(crate) fn left(e: &anyhow::Error) -> i32 {
     match e.to_string().as_str() {
-        pair::PEER_ENDED => 1,
+        pair::PEER_ENDED | "viewer removed" => 1,
         "another device took over" | "silent peer replaced by a new dial" => 2,
         "viewer resizing" => 3,
         _ => 0,
@@ -1334,6 +1419,11 @@ pub(super) extern "C" fn live_screen_failed(l: &Live) -> i32 {
 /// a while after 0, so a short reconnect moves nothing, and through 2 and 3.
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn live_left(l: &Live) -> i32 {
+    // Removed here, and a host asks before it closes.
+    #[cfg(not(target_family = "wasm"))]
+    if l.host && live_viewer_removed(l) {
+        return 1;
+    }
     l.left
 }
 /// Why a session ended. Known reasons by name, an I/O error by kind,

@@ -2796,6 +2796,17 @@ fn sharing_page<'a>(
         hits.push((ok, Hit::Host(Command::Seen)));
         y += 66.;
     }
+    if st.tried_unsaved {
+        let text = tr!("The code matched, but this computer couldn’t save the pairing. Start again on that device.");
+        let lines = wrap(p, text, Font::Ui(14), w - 32., usize::MAX)?;
+        let h = 24. + lines.len() as f32 * 20.;
+        p.card(c, FRect::new(x, y, w, h), 12., SURFACE, LINE)?;
+        for (i, line) in lines.iter().enumerate() {
+            p.center_text(c, line, mid, y + 12. + i as f32 * 20., Font::Ui(14), CORAL)?;
+        }
+        reader::live();
+        y += h + 14.;
+    }
     let fingers = FINGER.get() || super::deck();
     for request in st.requests.iter().filter(|_| !newer || st.allow_pairing) {
         let id = request.id;

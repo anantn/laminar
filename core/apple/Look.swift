@@ -289,6 +289,15 @@ struct AskCard: View {
   }
 }
 
+/// After the card: the code was right, but the new device isn't paired.
+struct UnsavedNote: View {
+  var body: some View {
+    Text(T("The code matched, but this computer couldn’t save the pairing. Start again on that device."))
+      .font(.callout).foregroundStyle(Color.lostText).multilineTextAlignment(.center)
+      .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+  }
+}
+
 /// Which devices a paired one let in. It stays until someone here has seen it.
 struct LetInCard: View {
   let news: [LetIn]

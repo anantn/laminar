@@ -469,6 +469,10 @@ pub struct Hello {
     pub caps: Caps,
     #[serde(default)]
     pub windows: bool,
+    // Busy host: the code was right, but it couldn't save the device. An older
+    // viewer finds no session in this answer and says that it couldn't pair.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsaved: bool,
     // Host: the screen choices that do something there, one bit for each value
     // of Settings::pc_screen. Absent from hosts before 22 December 2026.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -788,7 +792,7 @@ pub const ASK_STOPPED: &str = crate::listed!("Pairing stopped.");
 /// After [ASK_TRIES] codes that failed, one after the other.
 pub const ASK_WRONG: &str = crate::listed!("The codes didn’t match. If you typed them correctly, someone may be intercepting the connection.");
 /// How asking can end without a pairing.
-pub(crate) const ASK_ENDS: [&str; 6] = [ASK_OLD, ASK_OFF, ASK_LATE, ASK_DECLINED, ASK_STOPPED, ASK_WRONG];
+pub(crate) const ASK_ENDS: [&str; 7] = [ASK_OLD, ASK_OFF, ASK_UNSAVED, ASK_LATE, ASK_DECLINED, ASK_STOPPED, ASK_WRONG];
 /// Codes a device tries before it gives up. Each meets one answer only.
 pub const ASK_TRIES: u32 = 3;
 /// Viewer: the host didn't accept what this code sealed.
@@ -978,6 +982,7 @@ impl Dial {
         if remote.retry && !self.pairing {
             return Ok(Answer::Again(serde_json::to_vec(&self.vault)?));
         }
+        ensure!(!remote.unsaved, ASK_UNSAVED);
         let paired = remote.paired && self.pairing;
         ensure!(paired || !remote.busy, BUSY);
         let pin = fingerprint(&remote.sdp)?;
@@ -1201,12 +1206,15 @@ fn own_pin(cert: &[u8]) -> String {
 pub struct BusyPaired {
     pub saved: Vec<u8>,
     pub id: u64,
-    tcp: TcpStream,
+    pub(crate) tcp: TcpStream,
     tx: Record,
     hello: Hello,
 }
 impl BusyPaired {
-    pub fn answer(mut self) -> Result<()> {
+    pub fn answer(mut self, saved: bool) -> Result<()> {
+        if !saved {
+            self.hello = Hello { revision: Hello::REVISION, unsaved: true, ..Default::default() };
+        }
         self.tcp.set_write_timeout(Some(Duration::from_millis(500)))?;
         self.tx.send(&mut self.tcp, &self.hello)
     }
@@ -1515,6 +1523,7 @@ impl Pair {
                 response.context("pair rejected")?
             };
             ensure!(!response.retry, RETRY);
+            ensure!(!response.unsaved, ASK_UNSAVED);
             // A busy host stored this pairing: keep it, then dial again.
             if response.paired && pairing && route.is_none() {
                 vault.current = Contact {
@@ -2322,7 +2331,7 @@ mod tests {
             let tcp = listener.accept().unwrap().0;
             let paired = pair_busy(tcp, "24681357", None, &host, expires).unwrap();
             let saved = paired.saved.clone();
-            paired.answer().unwrap();
+            paired.answer(true).unwrap();
             Takeover::verify(listener.accept().unwrap().0, &saved).unwrap().release().unwrap();
             saved
         });

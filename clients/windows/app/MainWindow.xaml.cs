@@ -1197,7 +1197,7 @@ public sealed partial class MainWindow : Window
             status.Devices[0].LastSeen = (ulong)DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds();
             status.Devices[1].LastSeen = (ulong)DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds();
         }
-        if (screen is "share-ready" or "share-first" or "share-login-on" or "share-login-update" or "share-ask" or "share-ask-admin" or "share-pending" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
+        if (screen is "share-ready" or "share-first" or "share-login-on" or "share-login-update" or "share-ask" or "share-ask-admin" or "share-unsaved" or "share-pending" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
         if (screen == "share-dictation-ready") (status.Dictation.State, status.Dictation.Have) = ("ready", status.Dictation.Total);
         if (screen == "share-dictation-failed") (status.Dictation.State, status.Dictation.Why) = ("failed", "Connection lost."); // English
         status.LoginPossible = true;
@@ -1205,6 +1205,7 @@ public sealed partial class MainWindow : Window
         if (screen == "share-pending") status.Login.Pending.Add(status.Devices[1].Id);
         if (screen == "share-more") status.Login.Keys[status.Devices[1].Id] = "preview";
         if (screen == "share-news") status.News = [new() { By = "Sam’s iPhone", Name = "Sam’s Apple TV" }];
+        status.TriedUnsaved = screen == "share-unsaved";
         if (screen is "share-ask" or "share-ask-admin") status.Requests = [new() { Id = 3, Name = "Sam’s Apple TV", Address = "192.168.1.77", Via = "network" }];
         if (screen == "share-first") status.Devices.Clear();
         if (screen == "share-alone") (status.Addresses, status.Waiting) = ([], "tailscale"); // nobody can reach this PC yet
@@ -1229,6 +1230,7 @@ public sealed partial class MainWindow : Window
     {
         NewsCard.Visibility = st.News.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         NewsText.Text = string.Join("\n", st.News.Select(n => F($"{n.By} paired {n.Name} with this PC.")));
+        UnsavedCard.Visibility = Shown(st.TriedUnsaved);
         var first = st.AllowPairing ? st.Requests.FirstOrDefault() : null;
         var canAllow = first is { Browser: false } && LetIn.Paired;
         AskAllow.Visibility = Shown(canAllow);

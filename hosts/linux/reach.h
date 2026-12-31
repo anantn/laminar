@@ -24,16 +24,19 @@ struct Reach {
   // --lan: also this computer's own Ethernet and Wi-Fi addresses (not a container's or
   // VM's virtual ones), same port, same pairing code and lockout. The engine refuses public ones.
   bool lan = false;
-  static inline std::optional<Vault> file;
+  // live_free waits only briefly for a slow save (letIn), which can then end while the
+  // program does. So what it uses is never destroyed.
+  static inline std::optional<Vault> &file = *new std::optional<Vault>;
   static inline ShareServer *server = nullptr;
-  static inline std::mutex turn;
-  static inline std::string viewer, stats;
+  static inline std::mutex &turn = *new std::mutex;
+  static inline std::string &viewer = *new std::string, &stats = *new std::string;
   static inline std::atomic<bool> allow{true}, changed{false}, disconnect{false};
   static inline bool noAudio = false;
   static inline std::atomic<bool> watchOnly{false};
   static inline std::atomic<bool> audio{false}, discardAudio{false};
-  static inline std::map<std::string, time_t> seen;
-  static inline std::jthread progress;
+  using Seen = std::map<std::string, time_t>;
+  static inline Seen &seen = *new Seen;
+  static inline std::jthread &progress = *new std::jthread;
 
   // The address to listen on, with its port. Without one, --lan is enough: this computer
   // itself, and listen() opens the rest. A home address needs --lan too, and a public one
@@ -150,7 +153,7 @@ struct Reach {
     char names[8192];
     if (live_viewers(&s, names) != 1) return;
     std::string devices, watching;
-    decltype(seen) kept;
+    Seen kept;
     for (std::string_view rows(names); rows.size() >= 18;) {
       auto n = rows.find('\n');
       if (n == rows.npos || n < 18) break;
@@ -195,6 +198,15 @@ struct Reach {
   } catch (const std::exception &e) { fprintf(stderr, "Pairings unchanged: %s\n", e.what()); }
   // The core has already read the command and written it back as compact JSON.
   static void command(std::string_view c) try {
+    // Saving can take long, and the session's thread needs `turn`. So not under it.
+    if (auto at = c.find("\"id\":\""); at != c.npos && c.find("\"cmd\":\"remove\"") != c.npos) {
+      if (c.find('"', at + 6) != at + 22) return;
+      auto id = std::string(c.substr(at + 6, 16));
+      auto one = file->lock();
+      Settings s{};
+      file->load(s);
+      if (file->remove(s, id.c_str(), c.find("\"only\":true") != c.npos)) changed = true;
+    }
     std::lock_guard lock(turn);
     if (c.find("\"cmd\":\"disconnect\"") != c.npos) {
       if (!viewer.empty()) disconnect = true;
@@ -210,13 +222,6 @@ struct Reach {
       DictationModel model{};
       constexpr std::string_view key = "\"action\":";
       if (auto at = c.find(key); at != c.npos) dictation_setup(nullptr, atoi(c.data() + at + key.size()), &model);
-    } else if (auto at = c.find("\"id\":\""); at != c.npos && c.find("\"cmd\":\"remove\"") != c.npos) {
-      if (c.find('"', at + 6) != at + 22) return;
-      auto id = std::string(c.substr(at + 6, 16));
-      auto one = file->lock();
-      Settings s{};
-      file->load(s);
-      if (file->remove(s, id.c_str(), c.find("\"only\":true") != c.npos)) changed = true;
     }
     publish();
   } catch (const std::exception &e) { fprintf(stderr, "Pairings unchanged: %s\n", e.what()); }
@@ -275,15 +280,24 @@ struct Reach {
     return 1;
   }
   // A paired device lets a new one in: onto the list on file, and only then yes.
+  // On the engine's own thread, which this may hold up, but not a session: so not under `turn`.
   static int letIn(const char *added) {
-    std::lock_guard lock(turn);
-    if (!file || !allow || !file->control) return 0;
+    std::optional<Vault> list;
+    {
+      std::lock_guard lock(turn);
+      // Who may only watch lets nobody in. A code typed here does.
+      if (!file || !allow || (!file->control && !live_added_by_code(added))) return 0;
+      list.emplace(*file);
+    }
     try {
-      auto one = file->lock();
-      Settings onFile{};
-      file->load(onFile);
-      if (live_add_viewer(&onFile, added) != 1) return 0;
-      file->save(onFile);
+      {
+        auto one = list->lock();
+        Settings onFile{};
+        list->load(onFile);
+        if (live_add_viewer(&onFile, added) != 1) return 0;
+        list->save(onFile);
+      }
+      std::lock_guard lock(turn);
       publish();
       return 1;
     } catch (const std::exception &e) {

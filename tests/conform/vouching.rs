@@ -4,22 +4,33 @@ use crate::{Live, Settings, ffi::*, tests::settings};
 use std::{
     cell::RefCell,
     ffi::{CStr, CString, c_char},
+    sync::{Mutex, MutexGuard},
     thread,
 };
 
 const CODE: &str = "12345678";
+/// The host saves on a thread of its own, so a test's file is not its thread's.
+struct Shared<T>(Mutex<T>);
+impl<T> Shared<T> {
+    fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+/// The host's file: what its prompt loads, adds to and saves.
+static FILE: Shared<Option<Box<Settings>>> = Shared(Mutex::new(None));
+static ADDED: Shared<Vec<String>> = Shared(Mutex::new(vec![]));
+/// One test at a time has them, until its thread ends.
+static TURN: Mutex<()> = Mutex::new(());
 thread_local! {
-    /// The host's file: what its prompt loads, adds to and saves.
-    static FILE: RefCell<Option<Box<Settings>>> = const { RefCell::new(None) };
-    static ADDED: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+    static MINE: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
 }
 extern "C" fn prompt(event: i32, text: *const c_char, _: u32) -> i32 {
     if event != 6 {
         return 1;
     }
-    FILE.with_borrow_mut(|file| {
+    FILE.with(|file| {
         let Some(file) = file else { return 0 };
-        ADDED.with_borrow_mut(|a| a.push(unsafe { CStr::from_ptr(text) }.to_str().unwrap().into()));
+        ADDED.with(|a| a.push(unsafe { CStr::from_ptr(text) }.to_str().unwrap().into()));
         i32::from(unsafe { live_add_viewer(file, text) } == 1)
     })
 }
@@ -53,7 +64,9 @@ fn paired() -> (Live, Box<Settings>, Box<Settings>, String) {
     host.connect(&addr, CODE, "", "", &mut hs).unwrap();
     live_close(&mut host);
     let phone = phone.join().unwrap();
-    FILE.set(Some(boxed(&hs)));
+    MINE.set(Some(TURN.lock().unwrap_or_else(|e| e.into_inner())));
+    FILE.with(|f| *f = Some(boxed(&hs)));
+    ADDED.with(Vec::clear);
     (host, hs, phone, addr)
 }
 fn invite() -> Invite {
@@ -112,7 +125,7 @@ fn a_phone_lets_a_device_into_an_idle_host() {
     let tv = run.join().unwrap();
     let names = list(&hs);
     assert!(names.contains("Sams TV (added by Duo)\n") && names.lines().count() == 2, "{names}");
-    assert_eq!(FILE.with_borrow(|f| list(f.as_ref().unwrap()).lines().count()), 2, "saved at once");
+    assert_eq!(FILE.with(|f| list(f.as_ref().unwrap()).lines().count()), 2, "saved at once");
     let news = host.gate.ledger.news();
     assert_eq!((news.len(), &news[0].name[..], &news[0].by[..]), (1, "Sams TV", "Duo"));
     // Its first connection already checks both fingerprints: the secret
@@ -166,14 +179,14 @@ fn a_phone_lets_a_device_in_during_its_session() {
     let saved = host.pairings.clone().unwrap();
     let now: Vault = serde_json::from_slice(&saved).unwrap();
     assert_eq!((host.session, now.contacts().count()), (session, 2));
-    assert_eq!(FILE.with_borrow(|f| list(f.as_ref().unwrap())), now.list());
+    assert_eq!(FILE.with(|f| list(f.as_ref().unwrap())), now.list());
 }
 
 #[test]
 fn a_host_that_takes_no_devices_refuses_and_an_old_one_is_named() {
     let (mut host, mut hs, phone, addr) = paired();
     let before = hs.credentials().unwrap().to_vec();
-    FILE.set(None);
+    FILE.with(|f| *f = None);
     let old = TcpListener::bind("127.0.0.1:0").unwrap();
     let old_at = old.local_addr().unwrap().to_string();
     let closes = thread::spawn(move || drop(old.accept()));
@@ -343,7 +356,7 @@ fn a_qr_code_has_room_for_the_addresses_that_count() {
 fn a_removed_phone_lets_nobody_in() {
     let contact = Contact { pin: own_pin(b"tv"), secret: vec![0; 32], id: 9, by: 7, ..Default::default() };
     let file = Vault { cert: vec![], key: vec![], current: Contact { id: 8, pin: "x".into(), ..Default::default() }, others: vec![], wake: vec![] };
-    let added = Added { name: "TV".into(), by: "Duo".into(), contact };
+    let added = Added { name: "TV".into(), by: "Duo".into(), contact, again: false };
     assert_eq!(added.store(&serde_json::to_vec(&file).unwrap()).unwrap_err().to_string(), FORGOTTEN);
 }
 
@@ -381,8 +394,8 @@ fn a_lost_answer_leaves_one_pairing() {
     live_close(&mut host);
     run.join().unwrap();
     assert_eq!(list(&hs).lines().count(), 2, "{}", list(&hs));
-    assert_eq!(FILE.with_borrow(|f| list(f.as_ref().unwrap())).lines().count(), 2);
-    assert_eq!(ADDED.with_borrow(|a| a.len()), 2, "both asks reached the host");
+    assert_eq!(FILE.with(|f| list(f.as_ref().unwrap())).lines().count(), 2);
+    assert_eq!(ADDED.with(|a| a.len()), 2, "both asks reached the host");
 }
 
 /// A host whose save fails says so, and keeps what it had.
@@ -433,4 +446,125 @@ fn a_crowded_host_says_so() {
     let mut said = [0; 33];
     tcp.read_exact(&mut said).unwrap();
     assert_eq!(said, LATER);
+}
+
+/// A viewer without a name still isn't a code typed on the host.
+#[test]
+fn only_a_typed_code_counts_as_one() {
+    let added = |by: u64| {
+        let contact = serde_json::json!({"pin": "", "id": 7, "name": "TV", "by": by, "secret": []});
+        CString::new(serde_json::json!({"name": "TV", "by": "", "contact": contact}).to_string()).unwrap()
+    };
+    let by_code = |a: &CStr| unsafe { crate::ffi::live_added_by_code(a.as_ptr()) };
+    assert!(by_code(&added(0)) && !by_code(&added(5)) && !by_code(c"no"));
+}
+
+/// A phone asks again for a device whose first answer it never got. Removed meanwhile, that
+/// one isn't let in again. And one that is on file stays, although who let it in is gone.
+#[test]
+fn a_removed_device_is_not_let_in_again() {
+    let at = |id, by, pin: &str| Contact { id, by, pin: pin.into(), secret: vec![0; 32], ..Default::default() };
+    let vault = |others| serde_json::to_vec(&Vault { cert: vec![], key: vec![], current: at(7, 0, "phone"), others, wake: vec![] }).unwrap();
+    let tv = |again| Added { name: "TV".into(), by: "Duo".into(), contact: at(9, 7, "tv"), again };
+    assert!(tv(true).store(&vault(vec![at(9, 7, "tv")])).is_ok() && tv(false).store(&vault(vec![])).is_ok());
+    assert_eq!(tv(true).store(&vault(vec![])).unwrap_err().to_string(), GONE);
+    let without = serde_json::to_vec(&Vault { cert: vec![], key: vec![], current: at(8, 0, "x"), others: vec![], wake: vec![] }).unwrap();
+    assert!(tv(false).store(&without).is_err());
+    assert!(serde_json::from_slice::<Vault>(&tv(false).put(&without).unwrap()).unwrap().has(9));
+}
+
+/// The same request, but the device is removed while it waits behind another's save.
+#[test]
+fn an_old_request_brings_no_removed_device_back() {
+    let (mut host, mut hs, phone, addr) = paired();
+    let tv = invite();
+    let id = std::cell::Cell::new(0);
+    // Once, so that it is there.
+    let ask = |phone: &Settings, tv: &Invite| {
+        let (saved, text, addr) = (phone.credentials().unwrap().to_vec(), tv.text(), addr.clone());
+        thread::spawn(move || {
+            let vouch = Vouch::open(&text, "Duo").unwrap();
+            vouch.add(&saved, &addr, "studio").map(|_| vouch.finish()).map_err(|e| e.to_string())
+        })
+    };
+    let current = hs.credentials().unwrap().to_vec();
+    let checked = |host: &mut Live, saved: &[u8]| {
+        let (tcp, _) = loop {
+            if let Ok(s) = host.listener.accept() { break s }
+            thread::sleep(Duration::from_millis(2));
+        };
+        thread::sleep(Duration::from_millis(100));
+        host.gate.vouches.begin(tcp, saved);
+        loop {
+            if let Some(v) = host.gate.vouches.next() { break v }
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let first = ask(&phone, &tv);
+    let mut v = checked(&mut host, &current);
+    let (with, added) = v.admit(&current).unwrap();
+    id.set(added.id());
+    drop(v);
+    let _ = first.join().unwrap();
+    let again = ask(&phone, &tv);
+    let mut v = checked(&mut host, &with);
+    assert_eq!(v.admit(&current).err().unwrap().to_string(), GONE, "removed while it waited");
+    let (_, added) = v.admit(&with).unwrap();
+    assert!(added.again && added.id() == id.get());
+    drop(v);
+    let _ = again.join().unwrap();
+    // A request from before the first save: its check knew of no such device either.
+    let early = ask(&phone, &tv);
+    let mut v = checked(&mut host, &current);
+    v.lets_in();
+    assert_eq!(v.admit(&current).err().unwrap().to_string(), GONE, "let in, and removed again");
+    assert!(v.admit(&with).is_ok(), "still there: its answer got lost");
+    v.let_nobody_in();
+    assert!(v.admit(&current).is_ok(), "the save failed");
+    v.lets_in();
+    drop(v);
+    let _ = early.join().unwrap();
+    // A repeated request whose save failed because the device was removed in the meantime.
+    let repeated = ask(&phone, &tv);
+    let mut v = checked(&mut host, &with);
+    v.lets_in();
+    v.let_nobody_in();
+    assert_eq!(v.admit(&current).err().unwrap().to_string(), GONE, "an earlier one was saved");
+    drop(v);
+    let _ = repeated.join().unwrap();
+    // The next request comes afterwards, and knows of nothing.
+    let late = ask(&phone, &tv);
+    assert_eq!(checked(&mut host, &current).admit(&current).err().unwrap().to_string(), GONE);
+    let _ = late.join().unwrap();
+    hs.length = 0;
+}
+
+/// A wrong code is over at once, also while the save of another device hangs.
+#[test]
+fn a_hanging_save_holds_up_no_wrong_code() {
+    extern "C" fn hangs(event: i32, _: *const c_char, _: u32) -> i32 {
+        if event == 6 { thread::sleep(Duration::from_secs(3)); }
+        1
+    }
+    let (mut host, hs, phone, addr) = paired();
+    let (tv, current) = (invite(), hs.credentials().unwrap().to_vec());
+    live_pairing(&mut host, Some(hangs), 1);
+    let (saved, text) = (phone.credentials().unwrap().to_vec(), tv.text());
+    let asks = thread::spawn(move || Vouch::open(&text, "Duo").unwrap().add(&saved, &addr, "studio").map_err(|e| e.to_string()));
+    let (tcp, _) = loop {
+        if let Ok(s) = host.listener.accept() { break s }
+        thread::sleep(Duration::from_millis(2));
+    };
+    thread::sleep(Duration::from_millis(100));
+    host.gate.vouches.begin(tcp, &current);
+    let mut step = |host: &mut Live| while let Some(next) = host.saves() {
+        host.saving(next, &current, |_| Ok(()));
+    };
+    until("the save", || { step(&mut host); host.saving.device().is_some() });
+    host.saving.check("1234".into(), Ipv4Addr::LOCALHOST.into(), crate::gate::Opener::of(Ipv4Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()), |_| Err(anyhow::anyhow!("wrong")));
+    assert!(host.saving.coded());
+    until("the wrong code", || { step(&mut host); !host.saving.coded() });
+    assert!(host.saving.device().is_some(), "the save still hangs");
+    until("the save's end", || { step(&mut host); host.saving.device().is_none() });
+    assert_eq!(asks.join().unwrap(), Ok(()));
 }

@@ -80,7 +80,7 @@ impl Web {
     fn run(&mut self, f: impl FnOnce(&mut Self) -> Result<i32>) -> i32 {
         f(self).unwrap_or_else(|e| {
             let reason = format!("{e:#}");
-            self.final_error = matches!(reason.as_str(), TAKEN_OVER | DISCONNECTED | REMOVED | FORGOTTEN | crate::NO_FURTHER);
+            self.final_error = matches!(reason.as_str(), TAKEN_OVER | DISCONNECTED | REMOVED | FORGOTTEN | crate::NO_FURTHER | pair::ASK_UNSAVED);
             self.output = texts::said(&reason).into_bytes();
             -1
         })

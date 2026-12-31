@@ -2,7 +2,7 @@
 # New devices and a whole Linux host on a private X11 display: a device that a
 # paired phone lets in (the phone uses the code that --pair --pair-auto opens for
 # tests), a wrong code and a right one typed with --pair, and what removing that
-# phone takes along. Loopback only, about 20 s. Needs Xvfb.
+# phone takes along. Then a damaged list, and one whose lock can't be taken. Loopback only, about 30 s. Needs Xvfb.
 #   letting-in.sh LAMINAR NEWCOMER PHONE   (the host, two examples of laminar-live)
 set -euo pipefail
 host=$(realpath "$1") new=$(realpath "$2") phone=$(realpath "$3")
@@ -48,6 +48,20 @@ for _ in {1..100}; do second=$(until_line tv.log '^code' | cut -d' ' -f2); [ "$(
 for _ in {1..50}; do "$host" --pair "$second" 2>pair.log && break; grep -q 'No device is asking' pair.log; sleep .1; done
 wait $tv
 "$new" again $at tv
+# That one lets another in, which is removed while its code still shows: a second request for it is
+# refused. During a session, in which the host reads its list again within a second.
+"$new" hear $at tv 12 >hear.log 2>&1 & hears=$!
+until_line hear.log '^1 s' >/dev/null
+"$host" "$d" $at --list-viewers >before
+"$new" qr twice >twice.log 2>&1 & qr=$!
+text=$(until_line twice.log '^qr ' | cut -d' ' -f2-)
+"$phone" "$text" $at @tv 0 4 >asks.log 2>&1 & asks=$!
+until_line asks.log '^desk: Ok' >/dev/null
+"$host" "$d" $at --list-viewers >viewers2
+"$host" "$d" $at --remove-viewer "$(comm -13 <(sort before) <(sort viewers2) | cut -c1-16)" >/dev/null
+until_line asks.log '^again: Err.*no longer valid'
+wait $asks $qr $hears || true
+"$host" "$d" $at --list-viewers | sort | cmp - <(sort before)
 echo "3. Removing the phone removes that device, not the other"
 "$host" "$d" $at --remove-viewer "$(grep 'Test phone$' viewers | cut -c1-16)"
 sleep 1.5
@@ -59,7 +73,7 @@ fails "$new" again $at given
 log=$HOME/.laminar/laminar.log
 grep -q "Device $(grep 'Test phone$' viewers | cut -c1-16) removed with --remove-viewer$" "$log"
 grep -q "Device $(grep 'Test TV' viewers | cut -c1-16) removed too, as that one let it in$" "$log"
-[ "$(grep -c 'Device .* removed' "$log")" = 2 ]
+[ "$(grep -c 'Device .* removed' "$log")" = 3 ]
 echo "4. A list that can't be read is never written over"
 list="$HOME/.laminar/host-${at##*:}"
 cp "$list" kept && echo damaged >"$list" && cp "$list" damaged
@@ -70,5 +84,28 @@ cp kept "$list.new" && chmod 600 "$list.new" && mv "$list.new" "$list"
 # As above, the first dial may find the host with what it read before.
 "$new" again $at tv >>fails.log 2>&1 || true
 sleep 1
+"$new" again $at tv
+echo "5. Without the list's lock nothing new is saved, and nothing says so"
+rm -f "$list.lock"; mkdir "$list.lock"; cp "$list" kept
+"$new" again $at tv
+"$host" "$d" $at --list-viewers >viewers
+fails "$host" "$d" $at --remove-viewer "$(cut -c1-16 viewers | head -1)"
+types() { # NAME: the code that this new device shows is typed here
+  "$new" code $at "$1" >"$1.log" 2>&1 & asks=$!
+  local code; code=$(until_line "$1.log" '^code' | cut -d' ' -f2)
+  for _ in {1..50}; do "$host" --pair "$code" >"$1-pair.log" 2>&1 && break; grep -q 'No device is asking' "$1-pair.log" || break; sleep .1; done
+  wait $asks || true
+}
+types late
+cat late.log late-pair.log
+grep -q "couldn't save the pairing" late-pair.log
+grep -q "couldn’t save the pairing" late.log
+sleep 1
+fails "$new" again $at late
+cmp "$list" kept
+rmdir "$list.lock"
+types later
+grep -q 'A new device is paired' later-pair.log
+"$new" again $at later
 "$new" again $at tv
 echo ok

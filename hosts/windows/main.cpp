@@ -19,6 +19,7 @@
 #include <thread>
 #include "Feel.h"
 #include "share.h"
+#include "vault.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <process.h>
@@ -141,94 +142,33 @@ struct PhoneSession {
   ~PhoneSession() { disconnect(); }
 };
 
-void vault(Settings &s, const char *name, bool save);
-static void vaultOnce(Settings &s, const char *name, bool save);
 // --remove-viewer runs as its own process: pick up its change before the
 // next session, and while serving, so a removed viewer cannot take over.
 struct Pairings {
   const char *name;
   FILETIME seen = {};
+  ULONGLONG next = 0;
   void reload(Settings &s, Live *l) {
     WIN32_FILE_ATTRIBUTE_DATA a;
-    if (!GetFileAttributesExA(name, GetFileExInfoStandard, &a) || !CompareFileTime(&a.ftLastWriteTime, &seen)) return;
+    // Every 5 s also without a change: the engine adds a new device to its own list a moment
+    // after the save, and another program may have removed that one in between.
+    const auto now = GetTickCount64();
+    if (!GetFileAttributesExA(name, GetFileExInfoStandard, &a) || (!CompareFileTime(&a.ftLastWriteTime, &seen) && now < next)) return;
     try {
       vaultOnce(s, name, false); // without a wait, which a running session would show
       seen = a.ftLastWriteTime;  // only now: a read that failed is tried again
+      next = now + 5000;
       if (l) live_pairings(l, &s);
     } catch (const std::exception &e) {
       fprintf(stderr, "Pairings unchanged: %s\n", e.what());
     }
   }
 };
-static void vaultOnce(Settings &s, const char *name, bool save) {
-  DATA_BLOB a = {}, b = {};
-  if (save) {
-    a = {DWORD(s.length), s.saved};
-    if (!CryptProtectData(&a, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &b))
-      throw std::runtime_error("DPAPI save");
-    std::string pending = std::string(name) + ".new";
-    std::ofstream out(pending, std::ios::binary);
-    out.write((char *)b.pbData, b.cbData);
-    out.close();
-    LocalFree(b.pbData);
-    if (!out || !MoveFileExA(pending.c_str(), name, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-      throw std::runtime_error("vault write");
-  } else {
-    std::ifstream in(name, std::ios::binary);
-    if (!in) {
-      if (GetFileAttributesA(name) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) return;
-      throw std::runtime_error("Can't read the paired devices"); // another program may hold the file for a moment
-    }
-    std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), {});
-    a = {DWORD(data.size()), data.data()};
-    if (!CryptUnprotectData(&a, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
-                            &b) ||
-        b.cbData > sizeof(s.saved))
-      throw std::runtime_error("Invalid vault");
-    memcpy(s.saved, b.pbData, s.length = b.cbData);
-    LocalFree(b.pbData);
-  }
-}
-// Another program, such as a virus scanner, may hold the file for a moment. A list that
-// can't be read is never written over: whoever wanted to change it hears of it.
-void vault(Settings &s, const char *name, bool save) {
-  static std::atomic<bool> told = false;
-  for (int left = 5;; Sleep(100)) try {
-      vaultOnce(s, name, save);
-      told = false;
-      return;
-    } catch (const std::exception &e) {
-      if (--left) continue;
-      if (!told.exchange(true)) note("The list of paired devices stays as it is: %s\n", e.what());
-      throw;
-    }
-}
 // A paired device lets a new one in: onto the list on file, and only then yes.
 // On whichever thread waits in live_open or runs the session. The main loop
 // reads the file again when it changes.
 static const char *pairingsFile = nullptr;
 static bool letsIn = false;
-// Held from reading the list to writing it. Several threads change it, and
-// --remove-viewer is a process of its own, which the lock on the second file keeps out.
-static struct {
-  std::mutex threads;
-  HANDLE file = INVALID_HANDLE_VALUE;
-  void lock() {
-    threads.lock();
-    file = CreateFileA("phone.dpapi.lock", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                       nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    OVERLAPPED start = {};
-    if (file == INVALID_HANDLE_VALUE || !LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &start)) {
-      static bool told = false; // the thread that watches comes here every second
-      if (!std::exchange(told, true)) note("The list of paired devices has no lock: %lu\n", GetLastError());
-    }
-  }
-  void unlock() {
-    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
-    file = INVALID_HANDLE_VALUE;
-    threads.unlock();
-  }
-} listOnFile;
 // The pairing wait can last all day. Notice the switch even during that wait.
 static void publishLogin(const Settings &settings) {
   char names[16384]{};
@@ -244,32 +184,41 @@ static void publishLogin(const Settings &settings) {
 }
 static void watchLogin() {
   for (;;) {
-    {
+    // For a moment it can be unreadable or have no lock. The devices stay then, as in the main loop.
+    try {
       std::lock_guard lock(listOnFile);
       Settings now{};
-      // For a moment it can be unreadable. The devices stay then, as in the main loop.
-      try { vault(now, pairingsFile, false); publishLogin(now); }
-      catch (...) {}
+      vault(now, pairingsFile, false);
+      publishLogin(now);
+    } catch (...) {
     }
     Sleep(1000);
   }
 }
 static int32_t letIn(const char *added) {
-  if (!letsIn || !pairingsFile) return 0;
+  // Who may only watch lets nobody in. A code typed here does.
+  if (!pairingsFile || (!letsIn && !live_added_by_code(added))) return 0;
+  // On the engine's own thread, which live_free waits for only briefly. A slow save can end
+  // while the program does, so listOnFile and share::state() are never destroyed.
   try {
     std::lock_guard one(listOnFile);
     Settings onFile = {};
     vault(onFile, pairingsFile, false);
     if (live_add_viewer(&onFile, added) != 1) return 0;
     vault(onFile, pairingsFile, true);
-    publishLogin(onFile);
-    auto &sh = share::state();
-    std::string who;
-    {
-      std::lock_guard l(sh.m);
-      who = sh.viewerId;
+    // It is saved now, whatever else fails.
+    try {
+      publishLogin(onFile);
+      auto &sh = share::state();
+      std::string who;
+      {
+        std::lock_guard l(sh.m);
+        who = sh.viewerId;
+      }
+      sh.list(onFile, who);
+    } catch (const std::exception &e) {
+      fprintf(stderr, "The app doesn't show the new device yet: %s\n", e.what());
     }
-    sh.list(onFile, who);
     return 1;
   } catch (const std::exception &e) {
     fprintf(stderr, "A new device wasn't saved: %s\n", e.what());
@@ -277,36 +226,51 @@ static int32_t letIn(const char *added) {
   }
 }
 // Devices removed on the app's This PC page go off the list on file, and `s`
-// is that list. False: none were, or it can't be written now, and they stay
-// asked for. `idle`: on the pipe's thread, and only while the host waits.
-// Otherwise the session's loop takes them, so that it ends their session.
-static bool takeRemovals(Settings &s, bool idle) {
+// is that list. False: none were, or it can't be written now. Then they are still
+// paired, and the app lists them again. On the pipe's thread, so that a slow disk holds up no
+// session. The engine ends the session of a device that is gone.
+static bool takeRemovals(Settings &s) {
   auto &sh = share::state();
   Settings list = s;
   std::string who;
   {
-    // First this lock: a device that connects now is either checked against
-    // the new file, or finds the removal still asked for.
-    std::lock_guard one(listOnFile);
+    std::lock_guard l(sh.m);
+    if (sh.removals.empty()) return false;
+  }
+  {
     std::map<std::string, bool> gone;
-    {
-      std::lock_guard l(sh.m);
-      if (sh.removals.empty() || (idle && !sh.waiting) || GetTickCount64() < sh.retry) return false;
-      gone.swap(sh.removals);
-      who = sh.viewerId;
-    }
     try {
+      // First this lock: a device that connects now is either checked against
+      // the new file, or finds the removal still asked for.
+      std::lock_guard one(listOnFile);
+      {
+        std::lock_guard l(sh.m);
+        if (sh.removals.empty()) return false;
+        gone.swap(sh.removals);
+        who = sh.viewerId;
+      }
       // As it is on file: a device may have been let in since.
       vault(list, pairingsFile, false);
       // Those a device let in go along, unless the person kept them.
       for (auto &[id, only] : gone) only ? live_remove_viewer_only(&list, id.c_str()) : live_remove_viewer(&list, id.c_str());
       vault(list, pairingsFile, true);
+      live_removed(true);
       publishLogin(list);
     } catch (const std::exception &e) {
-      fprintf(stderr, "A device isn't removed yet: %s\n", e.what());
-      std::lock_guard l(sh.m);
-      sh.removals.merge(gone);
-      sh.retry = GetTickCount64() + 1000;
+      fprintf(stderr, "A device isn't removed: %s\n", e.what());
+      live_removed(false);
+      {
+        std::lock_guard l(sh.m);
+        if (gone.empty()) sh.removals.clear(); // the lock wasn't there
+        who = sh.viewerId;
+      }
+      try { // `s` is empty while the host waits
+        Settings onFile{};
+        vault(onFile, pairingsFile, false);
+        sh.list(onFile, who);
+      } catch (const std::exception &) {
+        sh.publish();
+      }
       return false;
     }
   }
@@ -523,6 +487,7 @@ int main(int argc, char **argv) try {
     if (removeViewer) {
       if (live_remove_viewer(&s, removeViewer) != 1) return 1;
       vault(s, file, true);
+      live_removed(true);
     }
     char names[8192];
     if (live_viewers(&s, names) != 1) return 1;
@@ -729,6 +694,13 @@ int main(int argc, char **argv) try {
   letsIn = control;
   live_pairing(live.get(), beside ? +[](int32_t event, const char *, uint32_t) { return event ? 0 : 1; } : pairing, 1);
   if (shared) {
+    // Before the app can ask for it.
+    share::state().removeNow = [] {
+      // The wait has its own copy of the list. A device that connects is
+      // checked against the file (live_settle_pairings) before it is served.
+      Settings onFile = {};
+      takeRemovals(onFile);
+    };
     if (!share::serve(live.get(), audio, page)) {
       forApp = false; // the other one is fine
       throw std::runtime_error("Sharing is already running");
@@ -751,12 +723,6 @@ int main(int argc, char **argv) try {
       share::state().firewallCheck = [] { return lan::open(nullptr); };
       share::state().watchFirewall();
     }
-    share::state().removeNow = [] {
-      // The wait has its own copy of the list. A device that connects is
-      // checked against the file (live_settle_pairings) before it is served.
-      Settings onFile = {};
-      takeRemovals(onFile, true);
-    };
     share::state().list(s, "");
   }
   if (!beside && !play && !probe) {
@@ -813,21 +779,6 @@ int main(int argc, char **argv) try {
         }
       });
   }
-  // Devices removed on the app's This PC page. Forgotten at once, so they
-  // can't take over. Whether that took the connected viewer `id` along: by
-  // itself, or with the device that let it in. Its session ends then.
-  auto removedNow = [&](const std::string &id) {
-    if (!takeRemovals(s, false)) {
-      // Not written yet, but this one goes all the same.
-      auto &sh = share::state();
-      std::lock_guard l(sh.m);
-      return sh.removals.count(id) != 0;
-    }
-    live_pairings(live.get(), &s);
-    char names[8192] = {};
-    Settings copy = s;
-    return live_viewers(&copy, names) != 1 || ("\n" + std::string(names)).find("\n" + id) == std::string::npos;
-  };
   Pairings pairings{file};
   uint64_t pairingsChecked = 0;
   std::string current; // the connected viewer's id, when sharing
@@ -853,7 +804,7 @@ int main(int argc, char **argv) try {
     failedFor = current;
     // Its next dial goes to another host, so the pause comes before this one says that it ended.
     for (int i = 0; beside && failedAgain && !interrupted && i < 20; ++i) Sleep(100);
-    const bool removed = shared && removedNow(current), prompt = askingNow();
+    const bool removed = shared && live_viewer_removed(live.get()), prompt = askingNow();
     const bool asked = share::state().disconnect.exchange(false); // last: the others can take a moment
     live_end(live.get(), removed ? 3 : asked ? 2 : prompt ? 5 : 4);
     return asked || removed;
@@ -877,8 +828,6 @@ int main(int argc, char **argv) try {
   };
   for (;;) {
     waits(true);
-    // Those asked for as the last session ended.
-    if (shared) share::state().removeNow();
     pause(); // a device removed meanwhile goes at once, as while waiting for a dial
     if (!beside) pairings.reload(s, nullptr);
     const Settings before = s;
@@ -946,19 +895,32 @@ int main(int argc, char **argv) try {
     // A file that can't be read or a check that fails refuses this session:
     // never carry on with the list from before the wait.
     waits(false);
-    std::unique_lock one(listOnFile);
-    if (!beside) try {
+    // Reading needs no lock, as the file is replaced whole. So a device that is
+    // paired still gets in without it, but nothing new is saved.
+    std::unique_lock one(listOnFile, std::defer_lock);
+    if (!beside) try { one.lock(); } catch (const std::exception &) {}
+    if (beside) live_saved(live.get(), true); // the host that started this one has the list
+    else try {
       Settings onFile = before;
       onFile.length = 0;
       vault(onFile, file, false);
       if (live_settle_pairings(live.get(), &s, &onFile) < 1) throw std::runtime_error("settle failed");
-      if (live_pairings(live.get(), &s) > 0 && live_new_pairing(live.get())) {
-        vault(s, file, true);
-        publishLogin(s);
-        first = false;
+      if (live_pairings(live.get(), &s) > 0) {
+        bool saved = true;
+        if (live_new_pairing(live.get())) try {
+          if (!one.owns_lock()) throw std::runtime_error("no lock");
+          vault(s, file, true);
+          publishLogin(s);
+          first = false;
+        } catch (const std::exception &e) {
+          fprintf(stderr, "Pairings unchanged: %s\n", e.what());
+          saved = false;
+        }
+        if (!live_saved(live.get(), saved)) throw std::runtime_error("The new device isn't saved");
       }
     } catch (const std::exception &e) {
       fprintf(stderr, "Pairings not read or saved after the wait, session refused: %s\n", e.what());
+      live_saved(live.get(), false);
       s = before;
       pairings.seen = {};
       live_close(live.get());
@@ -966,24 +928,25 @@ int main(int argc, char **argv) try {
     }
     if (live_pairings(live.get(), &s) < 1) {
       fprintf(stderr, "Refused a viewer removed while waiting\n");
+      live_saved(live.get(), false);
       live_end(live.get(), 3);
       live_close(live.get());
       continue;
     }
-    one.unlock();
+    if (one.owns_lock()) one.unlock();
     const bool physical = selectable && !s.phone_session;
     const bool waitingForAdmin = virtualScreen && !physical && live_waiting_for_admin(live.get());
     // A retry while Windows asks mustn't flash Connected in the app.
     if (shared && !waitingForAdmin) {
-      // Removals made while no one was connected: the viewer that just
-      // authenticated is listed first; if it was removed, end it now.
+      // The viewer that just authenticated is listed first. If it was removed
+      // meanwhile on the app's This PC page, end it now.
       auto &sh = share::state();
       char names[8192] = {};
       Settings copy = s;
       std::string contact = live_viewers(&copy, names) == 1 ? std::string(names).substr(0, std::string(names).find('\n')) : "";
       std::string id = contact.size() >= 18 ? contact.substr(0, 16) : "", who = contact.size() >= 18 ? contact.substr(18) : "";
       current = id;
-      if (removedNow(id)) {
+      if (live_viewer_removed(live.get())) {
         live_end(live.get(), 3);
         live_close(live.get());
         phone.disconnect();
@@ -1256,7 +1219,7 @@ int main(int argc, char **argv) try {
         live_end(live.get(), 2);
         return false;
       }
-      if (shared && removedNow(current)) {
+      if (shared && live_viewer_removed(live.get())) {
         endedHere = true;
         live_end(live.get(), 3);
         return false;
@@ -1454,8 +1417,8 @@ int main(int argc, char **argv) try {
     if (!beside) {
       Settings onFile = s;
       onFile.length = 0;
-      std::lock_guard one(listOnFile);
       try {
+        std::lock_guard one(listOnFile);
         vault(onFile, file, false);
         if (onFile.length) {
           s = onFile;

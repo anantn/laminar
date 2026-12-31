@@ -21,7 +21,8 @@
 //!                                    has another size: it hangs up and dials again, TIMES times.
 //!                                    HOW: resize says so to the host, leave only leaves
 //!     newcomer hear HOST:PORT FILE S the same, stays S seconds, and prints each second
-//!                                    how many sound packets came and how loud they were
+//!                                    how many sound packets came, how loud they were, and
+//!                                    the longest time without any sign of life from the host
 //!     newcomer talk HOST:PORT FILE S the same, and is a microphone that hears a tone,
 //!                                    open only while an app on the host listens
 //!     newcomer screen HOST CODE FILE CHOICE W H SCALE MONITOR S STEP...  as see, saving the pairing in FILE
@@ -378,9 +379,10 @@ fn blind(viewer: Dialed) -> Viewer {
 fn hear(viewer: Dialed, seconds: u64) -> Result<()> {
     let mut viewer = blind(viewer);
     let (start, mut pcm, mut chunk, mut told, mut before) = (Instant::now(), [0f32; 960], 0, 0, 0);
-    let mut loudest = 0f32;
+    let (mut loudest, mut silent) = (0f32, 0);
     while start.elapsed() < Duration::from_secs(seconds) {
         viewer.step()?;
+        silent = silent.max(viewer.silent_ms());
         // 960 samples in stereo are 10 ms.
         while start.elapsed() > Duration::from_millis(10 * chunk) {
             viewer.audio(&mut pcm)?;
@@ -390,8 +392,8 @@ fn hear(viewer: Dialed, seconds: u64) -> Result<()> {
         if start.elapsed().as_secs() > told {
             told += 1;
             let [decoded, ..] = viewer.audio_stats();
-            println!("{told} s: {} packets, loudest {loudest:.4}", decoded - before);
-            (before, loudest) = (decoded, 0.);
+            println!("{told} s: {} packets, loudest {loudest:.4}, silent for {silent} ms", decoded - before);
+            (before, loudest, silent) = (decoded, 0., 0);
         }
         sleep(Duration::from_millis(1));
     }

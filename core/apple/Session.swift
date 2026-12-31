@@ -2,6 +2,7 @@
 import ApplicationServices
 #endif
 import Foundation
+import os
 import Security
 
 func argument(_ flag: String) -> String? {
@@ -160,20 +161,24 @@ final class Session {
     }
     return true
   }
-  private var credentials: Data {
+  private var credentials: Data { Self.data(settings) }
+  private static func data(_ settings: Settings) -> Data {
+    var settings = settings
     let n = settings.length
     return withUnsafeMutablePointer(to: &settings) { Data(bytes: live_credentials($0), count: n) }
   }
   #if os(macOS) && !VIEWER
   /// Host: the saved list as it is now, in a copy of the settings, or empty if there is
   /// none. nil: it can't be read at the moment, and then nobody may write over it.
-  func onFile(tries: Int = 5) -> Settings? {
+  func onFile(tries: Int = 5) -> Settings? { onFile(settings, tries: tries) }
+  /// From any thread. `base`: the rest of the settings.
+  func onFile(_ base: Settings, tries: Int = 5) -> Settings? {
     var read = query
     read[kSecReturnData as String] = true
     for left in (0..<tries).reversed() {
       var value: CFTypeRef?
       let result = Self.withoutQuestions { SecItemCopyMatching(read as CFDictionary, &value) }
-      var now = settings
+      var now = base
       now.length = 0
       if result == errSecItemNotFound { return now }
       if result == errSecSuccess, let data = value as? Data, !data.isEmpty, data.count <= 8192 {
@@ -187,14 +192,45 @@ final class Session {
     return nil
   }
   /// Changes the saved list as it is now, not this program's older copy, while no
-  /// other Laminar does. False: `body` said no, or it can't be read or saved.
+  /// other Laminar does. False: `body` said no, or it can't be read, locked or saved.
+  /// Only on the main thread, which has the settings, and only between sessions: it waits.
   func change(_ body: (inout Settings) -> Bool) -> Bool {
-    let lock = open(NSTemporaryDirectory() + "laminar-pairings.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-    if lock < 0 { note("The list of paired devices has no lock:", errno) }
-    if lock >= 0 { flock(lock, LOCK_EX) }
-    defer { if lock >= 0 { close(lock) } }
-    guard var now = onFile(), body(&now) else { return false }
-    return keep(now)
+    guard let now = changed(settings, body) else { return false }
+    settings = now.list
+    taken = now.number
+    return true
+  }
+  /// The same on any other thread, as during a session. nil: nothing is changed. `take` puts
+  /// the new list into the settings, on the main thread.
+  func changed(_ base: Settings, _ body: (inout Settings) -> Bool) -> Changed? {
+    var done: Changed?
+    let saved = ListChange.run(lock: NSTemporaryDirectory() + "laminar-pairings.lock", read: { onFile(base) }, edit: body,
+      write: {
+        guard Self.store(query, Self.data($0)) else { return false }
+        // Counted with the lock held, so in the order of the saves.
+        done = Changed(list: $0, number: Self.saves.withLock { $0 += 1; return $0 })
+        return true
+      }
+    ) {
+      note("The list of paired devices has no lock, so it stays as it is:", $0)
+    }
+    return saved ? done : nil
+  }
+  struct Changed { let list: Settings, number: Int }
+  private static let saves = OSAllocatedUnfairLock(initialState: 0)
+  /// The number of the save whose list the settings have.
+  private var taken = 0
+  /// Only the list, and never an older one than there is.
+  func take(_ new: Changed) {
+    guard new.number > taken else { return }
+    taken = new.number
+    var list = new.list
+    settings.length = list.length
+    withUnsafeMutablePointer(to: &settings) { to in
+      withUnsafeMutablePointer(to: &list) { from in
+        UnsafeMutableRawPointer(live_credentials(to)).copyMemory(from: live_credentials(from), byteCount: from.pointee.length)
+      }
+    }
   }
   #endif
   /// Saves these pairings and goes on with them, or changes nothing.

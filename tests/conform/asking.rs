@@ -107,6 +107,8 @@ fn a_typed_code_pairs_an_idle_host() -> anyhow::Result<()> {
         codes
     });
     host.connect(&addr, "", "", "", &mut hs)?;
+    assert!(desk_of(&host).tried().is_none() && !live_waiting_for_admin(&host), "not before it is saved");
+    assert!(live_saved(&mut host, true));
     let (opened, _, mut saved) = tv.join().unwrap();
     opened.unwrap();
     assert_eq!(person.join().unwrap().recv()?.0, 0, "the code goes once it is used");
@@ -139,6 +141,7 @@ fn a_wrong_code_is_used_up_and_the_device_shows_a_new_one() -> anyhow::Result<()
     assert!(e.downcast_ref::<pair::WrongCode>().is_some(), "{e:#}");
     assert_eq!((wrong(&host), hs.length), (1, 0));
     host.connect(&addr, "", "", "", &mut hs)?;
+    assert!(live_saved(&mut host, true));
     person.join().unwrap();
     tv.join().unwrap().0.unwrap();
     assert_eq!(wrong(&host), 0);
@@ -181,6 +184,7 @@ fn a_typed_code_pairs_during_a_session() -> anyhow::Result<()> {
         }
     });
     host.connect(&addr, "", "", "", &mut hs)?;
+    assert!(live_saved(&mut host, true));
     typed.join().unwrap();
     first.join().unwrap().0.unwrap();
     // The first device's session goes on while another asks. The host hears
@@ -221,6 +225,148 @@ fn a_typed_code_pairs_during_a_session() -> anyhow::Result<()> {
     assert!(!live_waiting_for_admin(&host));
     assert_eq!((host.session, wrong(&host)), (session, 0));
     Ok(())
+}
+
+extern "C" fn cannot_save(event: i32, _: *const c_char, _: u32) -> i32 {
+    if event == 6 { -1 } else { 1 }
+}
+fn desk_of(host: &Live) -> &Desk {
+    &host.gate.asks.desk
+}
+/// The host can't save its list. The code was right, and yet nobody is paired:
+/// not at the host, and the device hears why and keeps nothing.
+#[test]
+fn a_pairing_that_cannot_be_saved_is_none() -> anyhow::Result<()> {
+    let (mut host, addr, desk) = host();
+    let mut hs = settings(320, 240);
+    let (tv, codes) = device(&addr);
+    let typed = person(&addr, move || {
+        let code = shown(&codes);
+        card(&desk, 0);
+        assert!(desk.type_code(0, &code));
+    });
+    host.connect(&addr, "", "", "", &mut hs)?;
+    typed.join().unwrap();
+    assert!(!host.timing.confirmed, "the device doesn't hear that it is paired yet");
+    assert!(!live_saved(&mut host, false));
+    assert!(matches!(desk_of(&host).tried(), Some((_, false))) && desk_of(&host).unsaved());
+    assert_eq!(wrong(&host), 0, "it doesn't count as a wrong code");
+    live_close(&mut host);
+    let (opened, _, s) = tv.join().unwrap();
+    assert_eq!(opened.unwrap_err(), pair::ASK_UNSAVED);
+    assert_eq!(s.length, 0);
+    Ok(())
+}
+
+/// The same while another device is connected: that one's session goes on.
+#[test]
+fn a_pairing_during_a_session_that_cannot_be_saved_is_none() -> anyhow::Result<()> {
+    let (mut host, addr, desk) = host();
+    let mut hs = settings(320, 240);
+    let (first, codes) = device(&addr);
+    let typed = person(&addr, {
+        let desk = desk.clone();
+        move || {
+            let code = shown(&codes);
+            card(&desk, 0);
+            assert!(desk.type_code(0, &code));
+        }
+    });
+    host.connect(&addr, "", "", "", &mut hs)?;
+    assert!(live_saved(&mut host, true));
+    typed.join().unwrap();
+    first.join().unwrap().0.unwrap();
+    live_pairing(&mut host, Some(cannot_save), 0);
+    let (second, codes) = device(&addr);
+    let start = Instant::now();
+    let mut code = None;
+    while !desk.unsaved() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        host.step()?;
+        if code.is_none() && !desk.list().is_empty() {
+            code = Some(shown(&codes));
+            assert!(desk.type_code(0, code.as_ref().unwrap()));
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(host.busy_paired.is_none());
+    let (opened, _, s) = second.join().unwrap();
+    assert_eq!(opened.unwrap_err(), pair::ASK_UNSAVED);
+    assert_eq!(s.length, 0);
+    Ok(())
+}
+
+extern "C" fn leaves_it(event: i32, _: *const c_char, _: u32) -> i32 {
+    i32::from(event != 6)
+}
+/// A host that didn't save it, for whatever reason, has no pairing either.
+#[test]
+fn a_pairing_during_a_session_that_was_not_saved_is_none() -> anyhow::Result<()> {
+    let (mut host, addr, desk) = host();
+    paired(&mut host, &addr, &mut settings(320, 240))?;
+    live_pairing(&mut host, Some(leaves_it), 0);
+    let before = host.pairings.clone();
+    let (second, codes) = device(&addr);
+    let start = Instant::now();
+    let mut typed = false;
+    while !second.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        host.step()?;
+        if !typed && !desk.list().is_empty() {
+            assert!(desk.type_code(0, &shown(&codes)));
+            typed = true;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let (opened, _, s) = second.join().unwrap();
+    assert_eq!((opened.unwrap_err().as_str(), s.length), (pair::ASK_UNSAVED, 0));
+    assert!(host.busy_paired.is_none() && host.pairings == before);
+    Ok(())
+}
+
+/// While a host waits until a refused device has heard why, it asks its app nothing:
+/// that may be the thread that closes.
+#[test]
+fn a_host_that_closes_serves_nobody_else() -> anyhow::Result<()> {
+    let (mut host, addr, desk) = host();
+    paired(&mut host, &addr, &mut settings(320, 240))?;
+    let (tx, asked) = channel();
+    SHOWN_TO.set(Some(tx));
+    let mut other = TcpStream::connect(&addr)?;
+    other.write_all(&pair::Dial::start(&[], "1234", false)?.1)?;
+    thread::sleep(Duration::from_millis(50));
+    host.timing.closing = true;
+    for _ in 0..50 {
+        host.transport()?;
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(asked.try_recv().is_err() && desk.list().is_empty());
+    // It is still there for whoever serves next.
+    host.timing.closing = false;
+    let start = Instant::now();
+    while desk.list().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        host.transport()?;
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(asked.try_recv()?.0, 5);
+    Ok(())
+}
+
+/// Another device that asks at once doesn't turn "couldn't be saved" into a wrong code.
+#[test]
+fn unsaved_outlasts_the_next_request() {
+    let (mut host, _, desk) = host();
+    let now = Instant::now();
+    let (_tv, _) = asks(&mut host.gate, "192.168.1.5", "TV", now);
+    assert!(desk.type_code(0, "1234"));
+    assert!(host.gate.typed(now).is_some());
+    host.gate.typed_unsaved();
+    let (_other, _) = asks(&mut host.gate, "192.168.1.6", "Phone", Instant::now());
+    assert!(desk.unsaved());
+    thread::sleep(Duration::from_millis(3100));
+    assert!(!desk.unsaved());
+    assert!(matches!(desk.outcome(), Some((_, false, true))), "--pair may read it late");
 }
 
 /// Hold the host's half for ten seconds, as if the device slept through it.
@@ -264,10 +410,10 @@ fn asking_after_sleep_pairs_on_an_idle_host() -> anyhow::Result<()> {
     });
     let mut hs = settings(320, 240);
     let opened = host.connect(&addr, "", "", "", &mut hs);
-    let saved = tv.join().unwrap();
     let id = typed.join().unwrap();
     opened?;
-    assert!(saved? > 0 && hs.length > 0);
+    assert!(live_saved(&mut host, true)); // the device waits for it
+    assert!(tv.join().unwrap()? > 0 && hs.length > 0);
     assert_eq!(desk.tried(), Some((id, true)));
     assert_eq!(wrong(&host), 0);
     Ok(())
@@ -281,6 +427,7 @@ fn paired(host: &mut Live, addr: &str, hs: &mut Settings) -> anyhow::Result<Box<
         assert!(typing.type_code(card(&typing, 0).id, &code));
     });
     host.connect(addr, "", "", "", hs)?;
+    assert!(live_saved(host, true));
     typed.join().unwrap();
     let (opened, _, saved) = first.join().unwrap();
     opened.unwrap();
@@ -742,4 +889,204 @@ fn administrator_access_holds_only_the_paired_viewer_until_done_or_timeout() -> 
         }
     }
     Ok(())
+}
+
+/// A host whose disk or Keychain hangs: event 6 answers when the test says so.
+static SAVE: std::sync::Mutex<Option<Receiver<i32>>> = std::sync::Mutex::new(None);
+static SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+extern "C" fn hangs(event: i32, _: *const c_char, _: u32) -> i32 {
+    if event != 6 { return 1 }
+    let answer = SAVE.lock().unwrap().take().unwrap();
+    answer.recv().unwrap_or(-1)
+}
+/// Steps the session until `done`, and says the longest step.
+fn steps(host: &mut Live, what: &str, mut done: impl FnMut(&mut Live) -> bool) -> Duration {
+    let (start, mut longest) = (Instant::now(), Duration::ZERO);
+    while !done(host) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        let t = Instant::now();
+        host.step().unwrap();
+        longest = longest.max(t.elapsed());
+        thread::sleep(Duration::from_millis(1));
+    }
+    longest
+}
+/// A session, and a second device whose code was typed while the save hangs.
+fn hanging() -> (Live, String, Desk, Box<Settings>, Device, Sender<i32>) {
+    let (mut host, addr, desk) = host();
+    let mut hs = Box::new(settings(320, 240));
+    paired(&mut host, &addr, &mut hs).unwrap();
+    let (say, answer) = channel();
+    *SAVE.lock().unwrap() = Some(answer);
+    live_pairing(&mut host, Some(hangs), 0);
+    let (second, codes) = device(&addr);
+    steps(&mut host, "the request", |_| !desk.list().is_empty());
+    assert!(desk.type_code(0, &shown(&codes)));
+    steps(&mut host, "the save", |h| h.saving.coded() && SAVE.lock().unwrap().is_none());
+    (host, addr, desk, hs, second, say)
+}
+
+#[test]
+fn a_slow_save_holds_up_no_session() {
+    let _one = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut host, addr, desk, mut hs, second, say) = hanging();
+    let start = Instant::now();
+    let longest = steps(&mut host, "a second", |_| start.elapsed() > Duration::from_secs(1));
+    assert!(longest < Duration::from_millis(300), "{longest:?}");
+    // Nothing counts yet, here or there.
+    assert!(!second.is_finished() && desk.tried().is_none_or(|(_, right)| right) && host.pairings.is_none());
+    say.send(1).unwrap();
+    // Now it is paired, and comes in the usual way.
+    let end = loop {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        if let Err(e) = host.step() { break e.to_string() }
+        thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!((end.as_str(), wrong(&host)), ("another device took over", 0));
+    assert!(desk.outcome().unwrap().1);
+    let now = host.paired_now();
+    live_close(&mut host);
+    hs.store(&now).unwrap();
+    host.connect(&addr, "", "", "", &mut hs).unwrap();
+    let (opened, _, s) = second.join().unwrap();
+    opened.unwrap();
+    let id = serde_json::from_slice::<pair::Vault>(s.credentials().unwrap()).unwrap().viewer_id();
+    assert!(serde_json::from_slice::<pair::Vault>(&now).unwrap().has(id));
+}
+
+/// The session ends before the save does. The device hears how it went from the host as it
+/// waits for the next one, and the code isn't called wrong.
+#[test]
+fn a_save_outlasts_its_session() {
+    let _one = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    for kept in [1, -1] {
+        let (mut host, addr, desk, mut hs, second, say) = hanging();
+        live_close(&mut host);
+        let stop = person(&addr, {
+            let desk = desk.clone();
+            move || {
+                thread::sleep(Duration::from_millis(300));
+                assert!(!second.is_finished() && !desk.unsaved());
+                say.send(kept).unwrap();
+                let (opened, _, s) = second.join().unwrap();
+                (opened, s)
+            }
+        });
+        // The paired device comes straight back. One that isn't on file doesn't.
+        let opened = if kept == 1 {
+            host.connect(&addr, "", "", "", &mut hs)
+        } else {
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !desk.unsaved() { thread::sleep(Duration::from_millis(5)); }
+                    let _ = TcpStream::connect(&addr).unwrap().write_all(&[b'V'; 42]);
+                });
+                host.connect(&addr, "", "", "", &mut hs)
+            })
+        };
+        let (device, s) = stop.join().unwrap();
+        assert_eq!((opened.is_ok(), device.is_ok(), s.length > 0), (kept == 1, kept == 1, kept == 1), "{opened:?} {device:?}");
+        assert_eq!((desk.outcome().unwrap().1, desk.unsaved(), wrong(&host)), (kept == 1, kept != 1, 0));
+    }
+}
+
+/// The device gave up during the save. Its code was right all the same.
+#[test]
+fn a_device_that_left_during_its_save_had_the_right_code() {
+    let _one = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut host, _, desk, _, _second, say) = hanging();
+    host.saving.hang_up();
+    say.send(1).unwrap();
+    steps(&mut host, "the end of the save", |h| !h.saving.coded());
+    assert_eq!((desk.unsaved(), wrong(&host)), (true, 0));
+}
+
+/// Removed while its save was under way: it is off the list, so it isn't paired.
+#[test]
+fn a_device_removed_before_it_heard_is_not_paired() {
+    let _one = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut host, _, _, _, second, say) = hanging();
+    let id = host.saving.device().unwrap();
+    pair::GONE.lock().unwrap().push(id);
+    say.send(1).unwrap();
+    steps(&mut host, "its answer", |_| second.is_finished());
+    let (opened, _, s) = second.join().unwrap();
+    assert_eq!((opened.unwrap_err().as_str(), s.length), (pair::ASK_UNSAVED, 0));
+    assert!(!serde_json::from_slice::<pair::Vault>(&host.paired_now()).unwrap().has(id));
+}
+
+/// Removing the connected device from another thread ends its session on the session's own.
+#[test]
+fn a_removal_from_another_thread_ends_the_session() {
+    let (mut host, addr, _) = host();
+    let mut hs = settings(320, 240);
+    paired(&mut host, &addr, &mut hs).unwrap();
+    let id = host.link.as_ref().unwrap().viewer;
+    let removed = thread::spawn(move || {
+        let id = std::ffi::CString::new(format!("{id:016x}")).unwrap();
+        assert_eq!(unsafe { live_remove_viewer(&mut hs, id.as_ptr()) }, 1);
+        live_removed(true);
+    });
+    let start = Instant::now();
+    let e = loop {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        if let Err(e) = host.step() { break e }
+        thread::sleep(Duration::from_millis(1));
+    };
+    removed.join().unwrap();
+    assert_eq!((e.to_string().as_str(), live_end(&mut host, -1), left(&e)), ("viewer removed", 3, 1));
+    assert!(live_viewer_removed(&host));
+}
+
+/// The session ends while a new device's code is still being checked. The next wait goes on
+/// with it, and meanwhile takes no other code.
+#[test]
+fn a_check_outlasts_its_session() {
+    let _one = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut host, addr, desk) = host();
+    let mut hs = Box::new(settings(320, 240));
+    paired(&mut host, &addr, &mut hs).unwrap();
+    let (say, answer) = channel();
+    *SAVE.lock().unwrap() = Some(answer);
+    say.send(1).unwrap();
+    live_pairing(&mut host, Some(hangs), 0);
+    let (second, codes) = device(&addr);
+    steps(&mut host, "the request", |_| !desk.list().is_empty());
+    assert!(desk.type_code(0, &shown(&codes)));
+    steps(&mut host, "the check", |h| h.saving.checking());
+    live_close(&mut host);
+    assert!(host.saving.coded() && !host.trying_here());
+    host.connect(&addr, "", "", "", &mut hs).unwrap();
+    let (opened, _, s) = second.join().unwrap();
+    assert_eq!((opened.is_ok(), s.length > 0, desk.outcome().unwrap().1, wrong(&host)), (true, true, true, 0));
+}
+
+/// A failed check of one device never ends the turn of another's code.
+#[test]
+fn a_wrong_code_counts_for_its_own_device() {
+    let _one = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut host, addr, desk) = host();
+    let mut hs = Box::new(settings(320, 240));
+    paired(&mut host, &addr, &mut hs).unwrap();
+    let (_second, codes) = device(&addr);
+    steps(&mut host, "the request", |_| !desk.list().is_empty());
+    assert!(desk.type_code(0, &other(&shown(&codes))));
+    steps(&mut host, "the check", |h| h.saving.checking());
+    live_close(&mut host);
+    // It isn't over, so nothing is counted, and no other code is taken.
+    assert!(host.saving.coded() && !host.trying_here() && host.gate.trying_code());
+}
+
+/// A check that ends without a word doesn't leave its code being tried for ever.
+#[test]
+fn a_check_that_breaks_off_is_over() {
+    let (mut host, addr, desk) = host();
+    paired(&mut host, &addr, &mut settings(320, 240)).unwrap();
+    let (_second, codes) = device(&addr);
+    steps(&mut host, "the request", |_| !desk.list().is_empty());
+    assert!(desk.type_code(0, &shown(&codes)));
+    let (ask, code) = host.gate.typed(Instant::now()).unwrap();
+    host.saving.check(code, ask.from, ask.kind, |_| panic!("on purpose"));
+    steps(&mut host, "its end", |h| !h.gate.trying_code());
+    assert!(!host.saving.checking());
 }

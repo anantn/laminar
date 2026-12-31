@@ -119,6 +119,8 @@ public sealed class ShareStatus
     [JsonPropertyName("requests")] public List<ShareRequest> Requests { get; set; } = [];
     [JsonPropertyName("tried")] public uint Tried { get; set; }
     [JsonPropertyName("tried_right")] public bool TriedRight { get; set; }
+    /// It was, but the pairing couldn't be saved. Older hosts never say it.
+    [JsonPropertyName("tried_unsaved")] public bool TriedUnsaved { get; set; }
     [JsonPropertyName("allowing")] public Approval? Allowing { get; set; }
     [JsonPropertyName("request_wait")] public uint RequestWait { get; set; }
     [JsonPropertyName("news")] public List<ShareNews> News { get; set; } = [];

@@ -39,10 +39,13 @@ struct PairedDevice: Identifiable {
   @Published var asks: [AskRequest] = []
   @Published var wait: UInt32 = 0
   @Published var news: [LetIn] = []
+  /// The code just typed was right, but the device isn't paired.
+  @Published var unsaved = false
   /// The core's list of them; its functions may be called from any thread.
   var desk: OpaquePointer?
-  /// Saves a device that a paired one let in: 1, 0 refused, -1 not saved.
-  var letIn: (String) -> Int32 = { _ in 0 }
+  /// Saves a new device: 1, 0 refused, -1 not saved. Never on the main thread, as it can take
+  /// long and a viewer's input needs that one. Set before live_pairing.
+  nonisolated(unsafe) static var letIn: (String) -> Int32 = { _ in 0 }
   @Published var error = ""
   @Published var login = false
   /// Kept running by the app's Share switch, with its own way to quit.
@@ -184,6 +187,8 @@ struct PairedDevice: Identifiable {
     if asks.map({ [$0.name, $0.address, "\($0.id) \($0.again)"] }) != self.asks.map({ [$0.name, $0.address, "\($0.id) \($0.again)"] }) { self.asks = asks }
     if news != self.news { self.news = news }
     if wait != self.wait { self.wait = wait }
+    let unsaved = live_desk_unsaved(desk)
+    if unsaved != self.unsaved { self.unsaved = unsaved }
   }
   /// The core answers within a moment; its next prompt says how it went.
   func type(_ code: String, for id: UInt32) {
@@ -202,6 +207,14 @@ struct PairedDevice: Identifiable {
   }
 
   func close() { popover.performClose(nil) }
+  /// A device was let in. The core counts it as news right after.
+  func letIn(_ text: String) {
+    guard !text.contains("\"by\":\"\"") else { return } // one that paired with a code
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+      self.refresh()
+      if let one = self.news.last { self.toast.show(T("\(one.by) paired \(one.name) with this Mac")) }
+    }
+  }
   func prompt(_ event: Int32, _ text: String, _ seconds: UInt32) -> Int32 {
     switch event {
     case 0: toast.hide()
@@ -221,16 +234,6 @@ struct PairedDevice: Identifiable {
       if HostMenu.serving {
         toast.show(T("\(new.name) wants to use this Mac. Type its code in Laminar’s menu."))
       } else { show() }
-    case 6:
-      let answer = allow ? letIn(text) : 0
-      if answer == 1, !text.contains("\"by\":\"\"") { // not one that paired with a code
-        // The core counts it as news right after this returns.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-          self.refresh()
-          if let one = self.news.last { self.toast.show(T("\(one.by) paired \(one.name) with this Mac")) }
-        }
-      }
-      return answer
     default: return 0
     }
     return 1
@@ -297,11 +300,15 @@ struct HostPopover: View {
       .onExitCommand { menu.close() }.onDisappear { removal = nil }
   }
   private var active: Bool {
-    menu.watching != nil || !menu.paired.isEmpty || !menu.news.isEmpty || !menu.asks.isEmpty || menu.state == .unreachable
+    menu.watching != nil || !menu.paired.isEmpty || !menu.news.isEmpty || !menu.asks.isEmpty || menu.unsaved || menu.state == .unreachable
   }
   @ViewBuilder private var activity: some View {
     if !menu.news.isEmpty {
       LetInCard(news: menu.news) { menu.sawNews() }
+      if !menu.asks.isEmpty || current { Divider() }
+    }
+    if menu.unsaved {
+      UnsavedNote()
       if !menu.asks.isEmpty || current { Divider() }
     }
     if let ask = menu.asks.first, menu.allow {

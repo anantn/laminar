@@ -198,6 +198,10 @@
                   <Button Content="{local:Tr Text='OK'}" HorizontalAlignment="Center" Click="OnNewsSeen" />
                 </StackPanel>
               </Border>
+              <Border x:Name="UnsavedCard" Style="{StaticResource Card}">
+                <TextBlock Text="{local:Tr Text='The code matched, but this computer couldn’t save the pairing. Start again on that device.'}" TextWrapping="Wrap" TextAlignment="Center" Padding="0,8"
+                           Foreground="{ThemeResource SystemFillColorCriticalBrush}" AutomationProperties.LiveSetting="Assertive" />
+              </Border>
               <!-- It never takes the keyboard by itself: a click into the field, then Enter or Pair. -->
               <Border x:Name="AskCard" Style="{StaticResource Card}">
                 <StackPanel HorizontalAlignment="Center" Spacing="8" Padding="0,8">

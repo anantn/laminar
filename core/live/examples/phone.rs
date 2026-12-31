@@ -4,6 +4,7 @@
 //!
 //!     phone 'QR TEXT' HOST:PORT CODE [SECONDS before it allows]
 //!     phone 'QR TEXT' HOST:PORT @FILE     with the pairing that newcomer kept in FILE
+//!     phone 'QR TEXT' HOST:PORT CODE SECONDS LATER     asks the computer once more, that many seconds later
 use laminar_live::{viewer::Viewer, vouch::Vouch};
 use std::{ffi::c_char, net::Ipv4Addr, thread::sleep, time::Duration};
 
@@ -25,6 +26,10 @@ fn main() -> anyhow::Result<()> {
     println!("found {}", device.name);
     sleep(Duration::from_secs(seconds.first().map_or(Ok(3), |s| s.parse())?));
     println!("desk: {:?}", device.add(&saved, host, "Desk"));
+    if let Some(later) = seconds.get(1) {
+        sleep(Duration::from_secs(later.parse()?));
+        println!("again: {:?}", device.add(&saved, host, "Desk"));
+    }
     // One that can't work, so the page shows why.
     println!("away: {:?}", device.add(&saved, "127.0.0.1:9", "Away"));
     println!("the device has them: {}", device.finish());

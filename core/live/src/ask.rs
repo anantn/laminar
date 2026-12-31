@@ -90,6 +90,11 @@ struct Open {
     declined: Vec<u32>,
     /// The last code tried here: whose, and whether it was right.
     tried: Option<(u32, bool)>,
+    /// The code itself matched, also when the pairing couldn't be saved.
+    matched: bool,
+    /// It was right, but the host couldn't save the pairing. The screens say so
+    /// until then, or until a device asks again.
+    unsaved: Option<Instant>,
     /// No code is taken before this: the wait after wrong ones.
     wait: Option<Instant>,
     /// Devices let in by a paired one, until someone here says they saw it.
@@ -163,12 +168,29 @@ impl Desk {
     /// This code will never be tried. It doesn't count as a wrong one.
     pub(crate) fn untried(&self, id: u32) {
         let mut open = self.open();
-        open.tried = Some((id, false));
+        (open.tried, open.matched, open.unsaved) = (Some((id, false)), false, None);
         open.version += 1;
     }
     /// How the last typed code went: its request, and whether it was right.
     pub fn tried(&self) -> Option<(u32, bool)> {
         self.open().tried
+    }
+    /// The same, and whether the code itself matched. Unlike `unsaved`, that stays
+    /// until the next one.
+    pub(crate) fn outcome(&self) -> Option<(u32, bool, bool)> {
+        let open = self.open();
+        open.tried.map(|(id, right)| (id, right, open.matched))
+    }
+    /// Whether that code was right and the pairing couldn't be saved.
+    pub fn unsaved(&self) -> bool {
+        let mut open = self.open();
+        let Some(until) = open.unsaved else { return false };
+        if Instant::now() < until {
+            return true;
+        }
+        open.unsaved = None;
+        open.version += 1;
+        false
     }
     /// Devices that a paired one let in, with nobody here to see it.
     pub fn news(&self) -> Vec<News> {
@@ -293,6 +315,10 @@ impl Gate {
                 again,
             };
             self.asks.waiting.push(ask);
+            // Over soon, but not before share.rs and the host's menu have seen it.
+            let mut open = self.asks.desk.open();
+            open.unsaved = open.unsaved.map(|until| until.min(now + Duration::from_secs(3)));
+            drop(open);
             self.asks.publish();
             // Waits outlast a restart.
             let wait = self.ledger.typed_wait(crate::pair::unix_time());
@@ -383,12 +409,22 @@ impl Gate {
     }
     /// The device proved nothing: the code was wrong, or it left.
     pub fn typed_wrong(&mut self) {
-        self.tried(None);
+        self.tried(None, false);
     }
-    fn tried(&mut self, viewer: Option<u64>) {
+    /// The code was right, but the pairing isn't on file, so there is none. Or the device
+    /// had given up by the time it was.
+    pub(crate) fn typed_unsaved(&mut self) {
+        if self.trying_code() {
+            self.right();
+            self.tried(None, true);
+        }
+    }
+    fn tried(&mut self, viewer: Option<u64>, unsaved: bool) {
         let Some((id, allow)) = self.asks.trying.take() else { return };
         let mut open = self.asks.desk.open();
         open.tried = Some((id, viewer.is_some()));
+        open.matched = viewer.is_some() || unsaved;
+        open.unsaved = unsaved.then(|| Instant::now() + Duration::from_secs(60));
         if allow && let Some(viewer) = viewer {
             open.allowing = Some((id, viewer, Instant::now() + Duration::from_secs(60)));
         }
@@ -404,9 +440,12 @@ impl Gate {
     }
     /// A device paired by a typed code.
     pub fn typed_right(&mut self, viewer: u64) {
+        self.right();
+        self.tried(Some(viewer), false);
+    }
+    fn right(&mut self) {
         self.asks.missed = None;
         self.asks.desk.open().wait = None;
-        self.tried(Some(viewer));
         self.ledger.typed_right(crate::pair::unix_time());
     }
 }

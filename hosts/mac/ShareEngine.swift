@@ -13,9 +13,33 @@ import Combine
   private static var pending: [String] = []
   private static var possible = false
 
+  /// One at a time from reading the list, or an older one could bring a removed device back.
+  nonisolated private static let turn = NSLock()
+
+  /// Before there are viewers: it waits for the Keychain.
   static func syncLogin() {
     possible = login != nil && control && ControlAccess.whole
-    if let login { pending = login(possible) ?? pending }
+    if let login { pending = turn.withLock { login(possible) } ?? pending }
+  }
+  private static let aside = DispatchQueue(label: "Laminar.login")
+  private static var syncing = false
+  /// On the main thread, which a viewer's pictures and input need: so elsewhere, and once at a time.
+  static func syncLoginSoon() {
+    guard !syncing else { return }
+    syncing = true
+    aside.async {
+      syncLoginAside()
+      DispatchQueue.main.async { MainActor.assumeIsolated { syncing = false } }
+    }
+  }
+  /// The same on any other thread.
+  nonisolated static func syncLoginAside() {
+    guard let (login, can) = DispatchQueue.main.sync(execute: { MainActor.assumeIsolated {
+      possible = login != nil && control && ControlAccess.whole
+      return login.map { ($0, possible) }
+    } }) else { return }
+    guard let now = turn.withLock({ login(can) }) else { return }
+    DispatchQueue.main.sync { MainActor.assumeIsolated { pending = now } }
   }
 
   /// Extra things sharing needs, in the order Share asks for them. The virtual
@@ -127,7 +151,7 @@ import Combine
     }
     // An administrator may switch login on while this host is waiting.
     Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-      MainActor.assumeIsolated { syncLogin(); menu.refresh(); publish(menu) }
+      MainActor.assumeIsolated { syncLoginSoon(); menu.refresh(); publish(menu) }
     }
     guard let server else { return }
     // Where viewers can reach this Mac, added to every status by the core.

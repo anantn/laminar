@@ -743,6 +743,7 @@
  {"text": "That code is no longer valid. Scan the new one.", "apps": ["core"]},
  {"text": "That isn’t a Laminar pairing code.", "apps": ["android", "apple", "core"]},
  {"text": "That’s the quick menu", "apps": ["android", "apple", "web"]},
+ {"text": "The code matched, but this computer couldn’t save the pairing. Start again on that device.", "apps": ["apple", "desktop", "windows-app"]},
  {"text": "The codes didn’t match. If you typed them correctly, someone may be intercepting the connection.", "apps": ["core", "web"]},
  {"text": "The computer can’t accept these keys", "apps": ["android"]},
  {"text": "The computer couldn’t save the pairing. Try again.", "apps": ["core"]},

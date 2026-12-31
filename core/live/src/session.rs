@@ -232,8 +232,8 @@ impl Live {
             self.pairings = None;
             self.timing.pairings_vault = None;
             self.timing.viewer_removed = false;
-            self.gate.typed_wrong(); // A pairing in flight when the previous session ended.
             self.timing.dials = Dials::default();
+            if self.trying_here() { self.gate.typed_wrong(); }
         }
         let began = Instant::now();
         // Already paired, such as a reconnect: there is nothing to type.
@@ -264,7 +264,7 @@ impl Live {
         self.gate.ui.hide();
         if let Err(e) = &opened {
             let said = e.to_string();
-            let known = [pair::ASK_OLD, pair::ASK_OFF, pair::ASK_LATE, pair::ASK_DECLINED, pair::ASK_STOPPED];
+            let known = [pair::ASK_OLD, pair::ASK_OFF, pair::ASK_UNSAVED, pair::ASK_LATE, pair::ASK_DECLINED, pair::ASK_STOPPED];
             self.path = if e.downcast_ref::<pair::Mistyped>().is_some() {
                 pair::ASK_WRONG
             } else {
@@ -272,37 +272,6 @@ impl Live {
             };
         }
         opened
-    }
-    /// A paired device asks to let another in. The host saves it (event 6) or
-    /// says no, and only then does the phone hear. The new pairings, if any.
-    #[cfg(not(target_family = "wasm"))]
-    fn let_in(
-        &mut self,
-        mut asks: pair::vouch::Vouched,
-        current: &[u8],
-        // Keeps them here too: tried first, so a yes can't be lost afterwards.
-        mut keep: impl FnMut(&[u8]) -> Result<()>,
-    ) -> Option<Vec<u8>> {
-        let (saved, why) = match asks.admit(current) {
-            Ok((saved, _)) if keep(&saved).is_err() => (None, pair::ASK_UNSAVED.to_string()),
-            Ok((saved, added)) => match self.gate.ui.told(6, &serde_json::to_string(&added).unwrap_or_default()) {
-                1 => {
-                    eprintln!("a paired device let a new one in"); // no names in a log
-                    self.gate.let_in(&added.name, &added.by);
-                    (Some(saved), String::new())
-                }
-                no => {
-                    let _ = keep(current);
-                    (None, if no < 0 { pair::ASK_UNSAVED } else { pair::ASK_OFF }.to_string())
-                }
-            },
-            Err(e) => (None, e.to_string()),
-        };
-        let name = self.computer.to_string_lossy().into_owned();
-        if let Err(e) = asks.answer(&why, &name, crate::reach::addresses(&self.listener)) {
-            eprintln!("answer to a device that asked: {e:#}");
-        }
-        saved
     }
     #[cfg(not(target_family = "wasm"))]
     /// One line for attempts.events: how this connection went. Ids only.
@@ -380,7 +349,7 @@ impl Live {
         }
         if let Err(e) = opened {
             if self.host {
-                self.gate.typed_wrong();
+                if self.trying_here() { self.gate.typed_wrong(); }
             } else {
                 match e.to_string().as_str() {
                     pair::BUSY => self.path = pair::BUSY,
@@ -391,14 +360,11 @@ impl Live {
             }
             return Err(e);
         }
-        // A correct code alone is not a pairing. Wait for both ends to confirm.
-        let typed = self.host && self.gate.trying_code();
+        // A correct code alone is not a pairing. Wait for both ends to confirm, and
+        // for the host to save it (live_saved).
         let result = self.finish_open(settings, !rendezvous.is_empty());
-        if typed {
-            match &result {
-                Ok(()) => self.gate.typed_right(self.link.as_ref().unwrap().viewer),
-                Err(_) => self.gate.typed_wrong(),
-            }
+        if self.host && result.is_err() && self.trying_here() {
+            self.gate.typed_wrong();
         }
         result
     }
@@ -429,11 +395,12 @@ impl Live {
         if link.pairing && self.host {
             self.fresh.push(serde_json::from_slice::<pair::Vault>(settings.credentials()?)?.viewer_id());
         }
-        // These Settings now hold it, and live_new_pairing has the host
-        // save them.
-        if self.adopted && self.host {
-            self.busy_paired = None;
-        }
+        Ok(())
+    }
+    pub(super) fn confirm(&mut self) -> Result<()> {
+        self.control(Message::Paired)?;
+        self.flush()?;
+        self.timing.confirmed = true;
         Ok(())
     }
     #[cfg(not(target_family = "wasm"))]
@@ -472,10 +439,10 @@ impl Live {
                 if !first {
                     return Ok(());
                 }
-                if !self.timing.confirmed {
-                    self.control(Message::Paired)?;
-                    self.flush()?;
-                    self.timing.confirmed = true;
+                // To a device whose code was typed here, live_saved says it: until
+                // then it waits, and keeps no pairing that this end doesn't have.
+                if !self.timing.confirmed && !(self.host && self.trying_here()) {
+                    self.confirm()?;
                 }
                 if self.timing.paired {
                     return Ok(());
@@ -614,8 +581,9 @@ impl Live {
                     }
                 }
                 // A paired device let another in: this wait goes on with it.
-                while let Some(asks) = self.gate.vouches.next() {
-                    if let Some(now) = self.let_in(asks, &saved, |s| settings.store(s)) {
+                // So it does with one that paired as the last session ended.
+                while let Some(next) = self.saves() {
+                    if let Some(now) = self.saving(next, &saved, |s| settings.store(s)) {
                         full = pair::Vault::full(&now)?;
                         saved = now;
                     }
@@ -628,7 +596,7 @@ impl Live {
                     full = self.gate.alone || pair::Vault::full(&now)?;
                     saved = now;
                 }
-                if let Some((ask, code)) = self.gate.typed(now) {
+                if !self.saving.coded() && let Some((ask, code)) = self.gate.typed(now) {
                     let stream = ask.stream;
                     asked = Some((ask.asked, code));
                     break stream;
@@ -1025,6 +993,11 @@ impl Live {
             Message::Away if self.host => anyhow::bail!("viewer away"),
             Message::Ended(why) if !self.host => {
                 self.timing.left = true;
+                // Before the host confirmed this pairing: it couldn't save it.
+                if why == Ended::Removed && !self.timing.paired && self.link.as_ref().is_some_and(|l| l.pairing) {
+                    self.path = pair::ASK_UNSAVED;
+                    anyhow::bail!(pair::ASK_UNSAVED)
+                }
                 // Apple viewers read the reason from live_path or live_end.
                 self.ended = Some(why);
                 self.path = why.text();
@@ -1650,6 +1623,30 @@ impl Live {
         self.timing.round = round;
         self.flush()
     }
+    /// Host: the paired devices as this session has them.
+    pub(crate) fn paired_now(&self) -> Vec<u8> {
+        match &self.pairings {
+            Some(p) => p.clone(),
+            None => self.link.as_ref().map(|l| l.saved.clone()).unwrap_or_default(),
+        }
+    }
+    /// Host: devices removed on this computer leave the session's list too, and one that is
+    /// connected ends. live_removed only names them, from whichever thread it is on.
+    #[cfg(not(target_family = "wasm"))]
+    fn forget_removed(&mut self) {
+        let gone = {
+            let all = pair::GONE.lock().unwrap();
+            if all.len() == self.timing.removed { return }
+            let new = all[self.timing.removed..].to_vec();
+            self.timing.removed = all.len();
+            new
+        };
+        if let Ok(Some(now)) = pair::Vault::without(&self.paired_now(), &gone) {
+            self.timing.pairings_vault = serde_json::from_slice(&now).ok();
+            self.pairings = Some(now);
+        }
+        self.timing.viewer_removed |= self.link.as_ref().is_some_and(|l| gone.contains(&l.viewer));
+    }
     fn after_datagrams(&mut self) -> Result<()> {
         // Process Leave/Reconfigure before refusing another dial. The
         // next connection may already be queued during a display resize.
@@ -1659,7 +1656,14 @@ impl Live {
         // Either way the dial is authenticated first, off this thread, so an
         // unpaired device can never end the session. Automatic reconnects
         // ('V') to a live session are refused as busy, unauthenticated.
+        if self.timing.closing {
+            return Ok(()); // The next dial waits in the listener's backlog.
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if self.host { self.forget_removed(); }
         if self.host && self.timing.viewer_removed {
+            // live_close says it until the viewer has heard.
+            self.ended = Some(Ended::Removed);
             let _ = self.control(Message::Ended(Ended::Removed));
             let _ = self.flush();
             anyhow::bail!("viewer removed");
@@ -1707,79 +1711,10 @@ impl Live {
                 });
             }
         }
-        // Pairings made while busy: a wrong code counts as at the door; a
-        // right one is stored (the host app saves it, live_new_pairing) and
-        // doesn't touch this session. The new device takes over by dialling.
-        for (result, source, _, code) in self.timing.dials.take_paired() {
-            // The code it used must still be open: not closed, used by
-            // another device or locked while this check ran. One typed here
-            // was this device's alone.
-            let typed = code.len() == crate::ask::DIGITS;
-            let open = typed || self.gate.expires.is_some_and(|t| Instant::now() < t) && self.gate.code == code;
-            match result {
-                Ok(_) if !open => eprintln!("pairing refused: its code closed meanwhile"),
-                Ok(done) => {
-                    let (saved, id) = (done.saved.clone(), done.id);
-                    eprintln!("paired a new device while busy");
-                    self.gate.clear();
-                    // The next open adds it to the host's Settings; until
-                    // then live_pairings keeps it, and it may take over.
-                    // Into the current pairings, not the copy the exchange
-                    // started from: a removal meanwhile stays removed.
-                    let current = match &self.pairings {
-                        Some(p) => p.clone(),
-                        None => self.link.as_ref().map(|l| l.saved.clone()).unwrap_or_default(),
-                    };
-                    let Ok(saved) = pair::Vault::adopt(&current, &saved, &[id]) else {
-                        if typed { self.gate.typed_wrong(); }
-                        eprintln!("pairing made while busy dropped");
-                        continue;
-                    };
-                    // Saved at once, or the device would have to pair again if the
-                    // host stopped before its next session. Else that one saves it.
-                    #[cfg(not(target_family = "wasm"))]
-                    let kept = pair::vouch::Added::coded(&saved, id)
-                        .and_then(|a| Ok(self.gate.ui.told(6, &serde_json::to_string(&a)?) == 1))
-                        .unwrap_or(false);
-                    #[cfg(target_family = "wasm")]
-                    let kept = false;
-                    if let Ok(v) = serde_json::from_slice(&saved) {
-                        self.timing.pairings_vault = Some(v);
-                    }
-                    self.pairings = Some(saved.clone());
-                    if !kept {
-                        let mut ids = self.busy_paired.take().map(|(_, ids)| ids).unwrap_or_default();
-                        ids.push(id);
-                        self.busy_paired = Some((saved, ids));
-                    }
-                    // Only now: its next dial finds the pairing.
-                    match done.answer() {
-                        Ok(()) if typed => self.gate.typed_right(id),
-                        Ok(()) => {}
-                        Err(e) => {
-                            if typed { self.gate.typed_wrong(); }
-                            eprintln!("pairing answer: {e:#}");
-                        }
-                    }
-                }
-                // A right code from a viewer too old to pair here heard busy.
-                Err(e) if e.to_string() == pair::BUSY => { if typed { self.gate.typed_wrong(); } }
-                Err(e) if typed => {
-                    self.gate.typed_wrong();
-                    eprintln!("pairing with a typed code: {e:#}");
-                }
-                Err(_) => {
-                    self.gate.failed(source, Instant::now());
-                }
-            }
-        }
         #[cfg(not(target_family = "wasm"))]
-        while let Some(asks) = self.gate.vouches.next() {
-            let current = match &self.pairings {
-                Some(p) => p.clone(),
-                None => self.link.as_ref().map(|l| l.saved.clone()).unwrap_or_default(),
-            };
-            if let Some(saved) = self.let_in(asks, &current, |_| Ok(())) {
+        while let Some(next) = self.saves() {
+            let current = self.paired_now();
+            if let Some(saved) = self.saving(next, &current, |_| Ok(())) {
                 self.timing.pairings_vault = serde_json::from_slice(&saved).ok();
                 self.pairings = Some(saved);
             }
@@ -1792,10 +1727,7 @@ impl Live {
                     refuse(s);
                 }
             } else {
-                let vault = match &self.pairings {
-                    Some(p) => p.clone(),
-                    None => self.link.as_ref().map(|l| l.saved.clone()).unwrap_or_default(),
-                };
+                let vault = self.paired_now();
                 // A test's code opened during a session (live_show_code). Only
                 // while one is open does a pairing ('P') reach the exchange.
                 let now = Instant::now();
@@ -1810,7 +1742,7 @@ impl Live {
                 let hear = quiet || self.recovering();
                 let open = self.adapter.inject.is_some();
                 let tell = |s| self.launch.answer(s, &vault, open);
-                self.timing.dials.serve(listener, hear, &vault, &mut self.gate, full, tell);
+                self.timing.dials.serve(listener, hear, &vault, &mut self.gate, &mut self.saving, full, tell);
             }
         }
         Ok(())
@@ -2443,16 +2375,10 @@ pub(crate) struct Dials {
     refused: [u32; 3],
     logged: Option<Instant>,
     results: Option<(std::sync::mpsc::Sender<Done>, std::sync::mpsc::Receiver<Done>)>,
-    /// Pairings made while busy (pair::pair_busy), finished and not yet taken.
-    /// A pairing check is running (pair::pair_busy).
-    pairing: bool,
-    paired: Vec<(Result<pair::BusyPaired>, std::net::IpAddr, crate::gate::Opener, String)>,
 }
-/// A check that ran off the session thread.
-pub(crate) enum Done {
-    Takeover(Option<pair::Takeover>, std::net::IpAddr),
-    Paired(Result<pair::BusyPaired>, std::net::IpAddr, crate::gate::Opener, String),
-}
+/// A check that ran off the session thread, and where it came from. Those of new devices
+/// can outlast the session (saving.rs).
+type Done = (Option<pair::Takeover>, std::net::IpAddr);
 impl Dials {
     const WAITING: usize = 16;
     const CHECKS: usize = 8;
@@ -2496,28 +2422,13 @@ impl Dials {
     fn finished(&mut self) -> Option<pair::Takeover> {
         loop {
             let (_, rx) = self.results.as_ref()?;
-            let Ok(done) = rx.try_recv() else { return None };
-            let from = match &done {
-                Done::Takeover(_, from) | Done::Paired(_, from, _, _) => *from,
-            };
+            let Ok((done, from)) = rx.try_recv() else { return None };
             if let Some(i) = self.running.iter().position(|a| *a == from) {
                 self.running.swap_remove(i);
             }
-            match done {
-                Done::Takeover(Some(t), _) => return Some(t),
-                Done::Takeover(None, _) => self.refused(2),
-                Done::Paired(result, source, kind, code) => {
-                    self.pairing = false;
-                    self.paired.push((result, source, kind, code))
-                }
-            }
+            if done.is_some() { return done }
+            self.refused(2);
         }
-    }
-    /// Pairings that finished while busy, to count or store.
-    fn take_paired(
-        &mut self,
-    ) -> Vec<(Result<pair::BusyPaired>, std::net::IpAddr, crate::gate::Opener, String)> {
-        std::mem::take(&mut self.paired)
     }
     /// A knock ('?') is answered as when idle. Only
     /// while a code is open is a pairing ('P') taken during a session,
@@ -2529,6 +2440,7 @@ impl Dials {
         silent: bool,
         vault: &[u8],
         gate: &mut crate::gate::Gate,
+        saving: &mut crate::saving::Saving,
         full: impl Fn() -> bool,
         tell: impl Fn(std::net::TcpStream),
     ) {
@@ -2559,17 +2471,13 @@ impl Dials {
         }
         // A code typed here for a device that waits (ask.rs). Not while
         // another pairing check runs: it is taken when that one is done.
-        if !self.pairing && !gate.trying_code()
+        if !saving.checking() && !gate.trying_code()
             && let Some((ask, code)) = gate.typed(Instant::now())
         {
-            let (tx, _) = self.results.get_or_insert_with(std::sync::mpsc::channel);
-            let (done, vault) = (tx.clone(), vault.to_vec());
-            self.running.push(ask.from);
-            self.pairing = true;
-            std::thread::spawn(move || {
+            let vault = vault.to_vec();
+            saving.check(code, ask.from, ask.kind, move |code| {
                 let until = Instant::now() + Duration::from_secs(30);
-                let result = pair::pair_busy(ask.stream, &code, Some(&ask.asked), &vault, until);
-                let _ = done.send(Done::Paired(result, ask.from, ask.kind, code));
+                pair::pair_busy(ask.stream, code, Some(&ask.asked), &vault, until)
             });
         }
         let mut i = 0;
@@ -2634,20 +2542,16 @@ impl Dials {
                     let (s, _, kind, peer) = self.waiting.swap_remove(i);
                     // One pairing check at a time, as when idle: the guess
                     // limits only know about finished ones.
-                    if self.pairing || !self.room(peer) || !gate.allowed(peer, now) {
+                    if saving.checking() || !self.room(peer) || !gate.allowed(peer, now) {
                         self.refused(1);
                         refuse(s);
                         continue;
                     }
                     let (Some(expires), code) = (gate.expires, gate.code.clone()) else { continue };
-                    let (tx, _) = self.results.get_or_insert_with(std::sync::mpsc::channel);
-                    let (done, vault) = (tx.clone(), vault.to_vec());
-                    self.running.push(peer);
-                    self.pairing = true;
-                    std::thread::spawn(move || {
+                    let vault = vault.to_vec();
+                    saving.check(code, peer, kind, move |code| {
                         let _ = s.set_nonblocking(false);
-                        let result = pair::pair_busy(s, &code, None, &vault, expires);
-                        let _ = done.send(Done::Paired(result, peer, kind, code));
+                        pair::pair_busy(s, code, None, &vault, expires)
                     });
                 }
                 // Only what this computer can start in: no check for the session.
@@ -2664,7 +2568,7 @@ impl Dials {
                     self.running.push(peer);
                     std::thread::spawn(move || {
                         let _ = s.set_nonblocking(false);
-                        let _ = done.send(Done::Takeover(pair::Takeover::verify(s, &vault), peer));
+                        let _ = done.send((pair::Takeover::verify(s, &vault), peer));
                     });
                 }
                 _ if self.waiting[i].1.elapsed() >= Self::IDLE => {

@@ -1571,6 +1571,9 @@ mod pairing_tests {
             host.connect(&addr, "", "", "", &mut hs)?;
             assert!(live_new_pairing(&host), "the host must save it now");
             assert_eq!(host.fresh, [id]);
+            assert!(!live_saved(&mut host, false), "nothing has the one that connected");
+            assert!(host.busy_paired.is_some(), "the next open brings it again");
+            assert!(live_saved(&mut host, true));
             assert!(host.busy_paired.is_none());
             let saved: pair::Vault = serde_json::from_slice(hs.credentials()?)?;
             assert!(saved.has(id));
@@ -1691,6 +1694,7 @@ mod pairing_tests {
             app.store(hs.credentials()?)?;
             let hex = std::ffi::CString::new(format!("{id:016x}"))?;
             assert_eq!(unsafe { live_remove_viewer(&mut app, hex.as_ptr()) }, 1);
+            live_removed(true);
             assert!(serde_json::from_slice::<pair::Vault>(hs.credentials()?)?.has(id), "the host has the old one");
             let mut host = Live::new(true);
             host.gate.ui.automatic = true;
@@ -1847,7 +1851,13 @@ mod pairing_tests {
             let before = knock();
             let mut list = settings_with(&file);
             let gone = std::ffi::CString::new(format!("{:016x}", serde_json::from_slice::<pair::Vault>(vs[3].credentials()?)?.viewer_id()))?;
+            // One that can't be saved changes nothing: the list is still full.
+            assert_eq!(unsafe { live_remove_viewer(&mut settings_with(&file), gone.as_ptr()) }, 1);
+            live_removed(false);
+            thread::sleep(Duration::from_millis(300));
+            assert_eq!(knock().ok(), before.as_ref().ok().copied());
             assert_eq!(unsafe { live_remove_viewer(&mut list, gone.as_ptr()) }, 1);
+            live_removed(true);
             assert!(left.set(list).is_ok());
             // The wait looks every 25 ms.
             thread::sleep(Duration::from_millis(300));
@@ -2590,7 +2600,11 @@ mod pairing_tests {
                 v.connect(to, "", "", "", own)?;
                 tx.send(v.further.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
                 while !over.load(SeqCst) {
-                    v.step()?;
+                    if let Err(e) = v.step() {
+                        // Removed here, it hears that itself.
+                        ensure!(e.to_string() == pair::REMOVED && std::env::var("LAMINAR_TEST_REMOVED")? == "here", e);
+                        break;
+                    }
                     thread::sleep(Duration::from_millis(1));
                 }
                 live_close(&mut v);
@@ -2637,6 +2651,7 @@ mod pairing_tests {
                 ensure!(std::net::TcpStream::connect(at).is_ok(), "it waits for a lost link");
                 if removed == "here" {
                     ensure!(unsafe { live_remove_viewer(&mut list, id.as_ptr()) } == 1);
+                    live_removed(true);
                 } else {
                     *FILE.lock().unwrap() = left.credentials()?.to_vec();
                 }

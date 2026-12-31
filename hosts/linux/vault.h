@@ -4,6 +4,7 @@
 #include "note.h"
 #include <algorithm>
 #include <arpa/inet.h>
+#include <atomic>
 #include <charconv>
 #include <filesystem>
 #include <cerrno>
@@ -80,7 +81,21 @@ struct Vault {
     Lock(const Lock &) = delete;
     ~Lock() { if (fd >= 0) close(fd); }
   };
+  // For every change. It throws without the lock: the change could undo one that another
+  // program has just saved, or be undone, and yet both would seem done.
   Lock lock() const { return Lock(file); }
+  // For what may only read, which needs no lock, as the file is replaced in one piece. So
+  // a device that is paired already still gets in when the lock can't be taken.
+  std::optional<Lock> tryLock() const try {
+    return std::optional<Lock>(std::in_place, file);
+  } catch (const std::exception &) {
+    static std::atomic<bool> told = false;
+    if (!told.exchange(true)) warn("The list of paired devices has no lock, so it stays as it is: " + std::string(strerror(errno)));
+    return {};
+  }
+  static void needs(const std::optional<Lock> &held) {
+    if (!held) throw std::runtime_error("Cannot lock the list of paired devices");
+  }
   static std::optional<std::string> contents(const std::string &path, struct stat *list = nullptr) {
     int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0 && errno == ENOENT) return {};
@@ -212,13 +227,14 @@ struct Vault {
     if (fd >= 0) close(fd);
     if (!ready || !replace(file, s.saved, s.length)) throw std::runtime_error("Cannot save host vault");
   }
-  // Under the port lock. The old copy can only take imported devices away.
-  void start(Settings &s) const {
+  // The old copy can only take imported devices away. `held` is the port lock: without
+  // it a list that is there and needs no change still does.
+  void start(Settings &s, const std::optional<Lock> &held) const {
     std::unique_ptr<Live, decltype(&live_free)> l(live_new(0), live_free);
     live_reports(l.get(), dir.c_str());
     s.length = 0;
     auto current = readList(file, s);
-    if (!s.length) return adopt(s);
+    if (!s.length) return needs(held), adopt(s);
     auto [name, imported] = source();
     if (name.empty()) return;
     Settings old{};
@@ -230,12 +246,40 @@ struct Vault {
       if (live_remove_viewer_only(&s, id.c_str()) != 1) throw std::runtime_error("Cannot apply a removal from 0.15");
       changed = true;
     }
-    if (changed) save(s);
+    if (changed) needs(held), save(s), live_removed(true);
+  }
+  // live_open waited with its own copy of the list, `s`. What is on file counts: a viewer
+  // removed meanwhile never connects, one let in meanwhile stays, and a new pairing adds
+  // only itself. It throws if the file can't be read, a check fails or the device that
+  // connected is new and can't be saved: never carry on with the list from before the wait.
+  void settle(Live *l, Settings &s, const Settings &before) const {
+    auto held = tryLock();
+    Settings onFile = before;
+    onFile.length = 0;
+    load(onFile);
+    if (live_settle_pairings(l, &s, &onFile) < 1) throw std::runtime_error("settle failed");
+    if (live_pairings(l, &s) < 1) return void(live_saved(l, false)); // removed meanwhile: the host closes it
+    bool saved = true;
+    if (live_new_pairing(l)) try {
+      needs(held);
+      save(s);
+    } catch (const std::exception &e) {
+      fprintf(stderr, "Pairings unchanged: %s\n", e.what());
+      saved = false;
+    }
+    if (!live_saved(l, saved)) throw std::runtime_error("The new device isn't saved");
   }
   bool remove(Settings &s, const char *id, bool only = false) const {
     auto before = s;
     if ((only ? live_remove_viewer_only : live_remove_viewer)(&s, id) != 1) return false;
-    save(s);
+    try {
+      save(s);
+    } catch (...) {
+      live_removed(false);
+      s = before;
+      throw;
+    }
+    live_removed(true);
     try {
       auto name = source().first;
       if (name.empty()) return true;

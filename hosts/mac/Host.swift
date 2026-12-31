@@ -178,7 +178,8 @@ private func pairingPrompt(_ event: Int32, _ bytes: UnsafePointer<CChar>?, _ sec
     }
   #endif
   // The rest is a code of this Mac's own, which only a test host has.
-  guard [0, 5, 6].contains(event) else { return 0 }
+  if event == 6 { return HostMenu.letIn(text) }
+  guard [0, 5].contains(event) else { return 0 }
   return DispatchQueue.main.sync { HostMenu.shared.prompt(event, text, seconds) }
 }
 
@@ -686,7 +687,7 @@ private final class MacIO {
           var names = [CChar](repeating: 0, count: 4096)
           // The saved list, as another Laminar may have changed it. While it can't be read
           // the devices stay that were there.
-          guard var now = session.onFile(tries: 1) else { return nil }
+          guard var now = session.onFile(Settings(), tries: 1) else { return nil }
           guard live_login_sync(&now, possible, &names, names.count) == 1 else { return [] }
           return (try? JSONDecoder().decode([String].self, from: Data(String(cString: names).utf8))) ?? []
         }
@@ -695,8 +696,15 @@ private final class MacIO {
     if flags.contains("--remove-viewer") || flags.contains("--list-viewers") {
       if flags.contains("--remove-viewer") {
         _ = live_reports(session.handle, reportDirectory())
-        guard let id = argument("--remove-viewer"), session.change({ live_remove_viewer(&$0, id) == 1 })
-        else { print("Expected a saved viewer ID from --list-viewers"); exit(2) }
+        var unknown = false
+        let id = argument("--remove-viewer") ?? ""
+        let removed = session.change { unknown = live_remove_viewer(&$0, id) != 1; return !unknown }
+        live_removed(removed)
+        guard removed else {
+          if unknown { print("Expected a saved viewer ID from --list-viewers") }
+          else { print("The device is not removed: the list of paired devices is locked or unreadable. Try again.") }
+          exit(2)
+        }
         ShareEngine.syncLogin()
       }
       var viewers = [CChar](repeating: 0, count: 8192)
@@ -734,28 +742,43 @@ private final class MacIO {
     defer { advertisement?.stop() }
     let menu = HostMenu.shared
     let alone = automatic || beside != nil
+    let removals = DispatchQueue(label: "Laminar.removals")
     if !alone {
       ShareEngine.syncLogin()
       menu.viewers = PairedDevice.list(session.settings)
       menu.remove = { id, only in
-        guard session.change({ (only ? live_remove_viewer_only(&$0, id) : live_remove_viewer(&$0, id)) == 1 }) else {
-          menu.error = T("Couldn’t remove the device. Try again.")
-          return
+        // Not on this thread, which a viewer's input needs. The engine takes it from there: the
+        // session's own thread ends that of a device that is gone.
+        let base = session.settings
+        removals.async {
+          let done = session.changed(base) { (only ? live_remove_viewer_only(&$0, id) : live_remove_viewer(&$0, id)) == 1 }
+          live_removed(done != nil)
+          if done != nil { ShareEngine.syncLoginAside() }
+          DispatchQueue.main.async {
+            guard let done else {
+              menu.error = T("Couldn’t remove the device. Try again.")
+              return
+            }
+            session.take(done)
+            menu.viewers = PairedDevice.list(session.settings)
+          }
         }
-        ShareEngine.syncLogin()
-        // A removed viewer can no longer take over the running session.
-        _ = live_pairings(session.handle, &session.settings)
-        menu.viewers = PairedDevice.list(session.settings)
-        if let watching = menu.watching, !menu.viewers.contains(where: { $0.id == watching.id }) { menu.endFor(3) }
       }
       menu.desk = live_desk(session.handle)
-      // A viewer of a Mac that is only for watching can't let another in.
-      menu.letIn = { added in
-        guard control else { return 0 }
-        var known = false
-        guard session.change({ known = live_add_viewer(&$0, added) == 1; return known }) else { return known ? -1 : 0 }
-        ShareEngine.syncLogin()
-        menu.viewers = PairedDevice.list(session.settings)
+      // A viewer of a Mac that is only for watching can't let another in. A code typed here does.
+      HostMenu.letIn = { added in
+        guard control || live_added_by_code(added) else { return 0 }
+        guard let base = DispatchQueue.main.sync(execute: { menu.allow ? session.settings : nil }) else { return 0 }
+        var refused = false
+        guard let done = session.changed(base, { refused = live_add_viewer(&$0, added) != 1; return !refused }) else {
+          return refused ? 0 : -1
+        }
+        ShareEngine.syncLoginAside()
+        DispatchQueue.main.sync {
+          session.take(done)
+          menu.viewers = PairedDevice.list(session.settings)
+          menu.letIn(added)
+        }
         return 1
       }
       menu.install(name: name,
@@ -884,21 +907,22 @@ private final class MacIO {
         return ours && savePairings
       }
       // A login key that can't be saved costs nothing: the next connect brings it again.
-      guard alone || ours && (saved || new.isEmpty) else {
+      let kept = live_saved(session.handle, alone || saved || ours && !savePairings)
+      guard alone || ours, kept else {
         menu.refuse(session.onFile() ?? original)
         live_close(session.handle)
         continue
       }
       if !saved || alone { session.settings = accepted }
       if alone { _ = live_pairings(session.handle, &session.settings) }
-      if savePairings && !alone { ShareEngine.syncLogin() }
+      if savePairings && !alone { ShareEngine.syncLoginSoon() }
       let gameHz = live_game(session.handle, -1)
       let keepPlaying = live_speakers(session.handle, -1) == 1
       let ended = DispatchWorkItem {}
-      var endedHere = false
+      // Why it ended here. The engine hears it once its own thread is done (closeSession).
+      var endedHere: Int32?
       menu.endFor = { why in
-        endedHere = true
-        _ = live_end(session.handle, why)
+        endedHere = why
         ended.cancel()
       }
       menu.end = { menu.endFor(2) }
@@ -921,12 +945,16 @@ private final class MacIO {
       defer { restoreSpeakers?() }
       let once = flags.contains("--once")
       func closeSession() async {
-        await Task.detached(priority: .high) { live_close(session.handle) }.value
+        let why = endedHere
+        await Task.detached(priority: .high) {
+          if let why { _ = live_end(session.handle, why) }
+          live_close(session.handle)
+        }.value
         if !alone { _ = session.change { live_save_rate(session.handle, &$0) == 1 } }
       }
       func finishScreen() async {
         let wait = keepScreen(
-          left: endedHere ? 1 : live_left(session.handle), silent: live_silent_ms(session.handle), keep: UInt64(KEEP_MS))
+          left: endedHere != nil ? 1 : live_left(session.handle), silent: live_silent_ms(session.handle), keep: UInt64(KEEP_MS))
         if !once && wait > 0 {
           if screen.active { note("Keeping the display for", wait, "ms") }
           screen.leave(after: Double(wait) / 1000)

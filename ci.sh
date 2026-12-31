@@ -60,6 +60,8 @@ if part swift; then
   target/ci/key-filter
   xcrun swiftc -parse-as-library -import-objc-header core/live/include/Live.h hosts/mac/PairingTests.swift target/release/liblaminar_live.a -o target/ci/pairing
   target/ci/pairing
+  xcrun swiftc -parse-as-library hosts/mac/ListChange.swift hosts/mac/ListChangeTests.swift -o target/ci/list-change
+  target/ci/list-change
   xcrun swiftc -parse-as-library hosts/mac/Speakers.swift hosts/mac/DefaultInput.swift hosts/mac/Microphone.swift hosts/mac/SpeakerTests.swift -o target/ci/speakers
   target/ci/speakers
   xcrun swiftc -parse-as-library -import-objc-header hosts/mac/host.h hosts/mac/Screen.swift hosts/mac/ScreenTests.swift target/release/Virtual.o -o target/ci/screen

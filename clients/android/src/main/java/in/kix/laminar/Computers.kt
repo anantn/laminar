@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -48,7 +49,6 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 
 /** A question for `android_ask` in lib.rs. The reply holds `error` if it failed. */
@@ -67,14 +67,18 @@ val Context.device: String get() = android.provider.Settings.Global.getString(co
 
 val Context.settings get() = getSharedPreferences("settings", Context.MODE_PRIVATE)!!
 
-/** The computers in computers.json, which lib.rs writes too, though never while a page is open. */
-private class Saved(private val dir: File) {
+/** The computers in computers.json. Only lib.rs writes it, also for a session that is still ending while a page is open. */
+private class Saved(private val context: Context) {
+    private val dir = context.filesDir
     val all = mutableStateListOf<JSONObject>()
-    init {
+    init { read() }
+    private fun read() {
         val file = File(dir, "computers.json")
         try {
             val list = JSONArray(file.readText())
-            all += List(list.length(), list::getJSONObject)
+            val now = List(list.length(), list::getJSONObject)
+            all.clear()
+            all += now
         } catch (_: JSONException) {
             // A phone that lost power may leave half a file. The app still has to open and pair, so
             // that file is put aside, and none before it is written over.
@@ -83,23 +87,15 @@ private class Saved(private val dir: File) {
             // None yet, or it can't be read now. It stays, and lib.rs doesn't write over it either.
         }
     }
-    private fun store() {
-        val new = File(dir, "computers.new")
-        FileOutputStream(new).use {
-            it.write(JSONArray(all.toList()).toString().toByteArray())
-            it.fd.sync() // or the new name may stand on an empty file after a crash
-        }
-        new.renameTo(File(dir, "computers.json"))
+    /** False: it isn't saved, the person was told, and the list stays as it is. */
+    private fun change(op: String, address: String, vararg more: Pair<String, Any>): Boolean {
+        val error = JSONObject(Native.ask(JSONObject(mapOf("op" to op, "dir" to dir.path, "address" to address, *more)).toString())).optString("error")
+        if (error.isNotEmpty()) Toast.makeText(context, F("Couldn’t save: {error}", error), Toast.LENGTH_LONG).show()
+        read()
+        return error.isEmpty()
     }
-    fun set(address: String, key: String, value: Any) {
-        val i = all.indexOfFirst { it.getString("address") == address }
-        all[i] = JSONObject(all[i].toString()).put(key, value)
-        store()
-    }
-    fun forget(address: String) {
-        all.removeAll { it.getString("address") == address }
-        store()
-    }
+    fun set(address: String, key: String, value: Any) = change("set", address, "key" to key, "value" to value)
+    fun forget(address: String) = change("forget", address)
 }
 
 /** What the person calls a computer, or its own name. */
@@ -123,7 +119,7 @@ sealed interface Page {
 @Composable
 fun Computers(pages: MutableList<Page>, failure: String, open: (Target, String) -> Unit) {
     val context = LocalContext.current
-    val saved = remember { Saved(context.filesDir) }
+    val saved = remember { Saved(context) }
     // A page is where it was after one opened from it is closed.
     val places = rememberSaveableStateHolder()
     val back = { places.removeState("${pages.removeAt(pages.lastIndex)}") }
@@ -153,7 +149,7 @@ fun Computers(pages: MutableList<Page>, failure: String, open: (Target, String) 
             is Page.Computer -> Screen("", back) {
                 Computer(computer(page.address), addresses(computer(page.address)), failure, { open(target(computer(page.address), it), "") }, { key, value -> saved.set(page.address, key, value) }, {
                     pages += Page.Sessions(page.address)
-                }) { back(); saved.forget(page.address); Access.unpair(context, page.address) }
+                }) { if (saved.forget(page.address)) { back(); Access.unpair(context, page.address) } }
             }
             is Page.Sessions -> Sessions(page.address, title(computer(page.address)), back) { pages += Page.One(page.address, it) }
             is Page.One -> One(page.address, title(computer(page.address)), page.session, back)

@@ -78,6 +78,13 @@ pub struct Status {
     pub tried: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tried_right: bool,
+    /// The code matched, also when the pairing couldn't be saved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tried_matched: bool,
+    /// It was, but the pairing couldn't be saved: for a minute, or until a device
+    /// asks again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tried_unsaved: bool,
     /// Code request and newly paired device waiting for Windows’ question.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowing: Option<Approval>,
@@ -317,7 +324,7 @@ where
         // Status goes out when the list changes, not each second it counts down.
         let board = Arc::downgrade(self);
         std::thread::Builder::new().name("share-requests".into()).spawn(move || {
-            let mut last = (0, 0);
+            let mut last = (0, 0, false);
             loop {
                 std::thread::sleep(Duration::from_millis(200));
                 let Some(board) = board.upgrade() else { return };
@@ -325,7 +332,7 @@ where
                     return;
                 }
                 desk.allowing(std::time::Instant::now());
-                let now = (desk.version(), u32::from(desk.wait() > 0));
+                let now = (desk.version(), u32::from(desk.wait() > 0), desk.unsaved());
                 if now != last {
                     last = now;
                     let said = board.said.lock().unwrap();
@@ -367,7 +374,8 @@ where
         }
         if let Some(desk) = &said.3 {
             (status.requests, status.request_wait, status.news) = (desk.list(), desk.wait(), desk.news());
-            (status.tried, status.tried_right) = desk.tried().unwrap_or_default();
+            (status.tried, status.tried_right, status.tried_matched) = desk.outcome().unwrap_or_default();
+            status.tried_unsaved = desk.unsaved();
             status.allowing = desk.allowing(std::time::Instant::now())
                 .map(|(id, viewer)| Approval { id, device: format!("{viewer:016x}") });
         }
@@ -1055,6 +1063,7 @@ pub fn type_code(path: &Path, id: u32, code: &str, wait: Duration) -> Result<Str
             line.push('\n');
             tx.write_all(line.as_bytes())?;
             let now = said.find(|s| s.tried == asks.id).context("no answer")?;
+            anyhow::ensure!(now.tried_right || !now.tried_matched, "The code matched, but this computer couldn't save the pairing. Start again on that device.");
             anyhow::ensure!(now.tried_right, "That wasn't the code. The device shows a new one.");
             Ok(asks.name.clone())
         };

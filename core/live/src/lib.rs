@@ -376,6 +376,10 @@ struct Timing {
     /// session's own viewer.
     pairings_vault: Option<pair::Vault>,
     viewer_removed: bool,
+    /// How many of pair::GONE this session has taken off its list.
+    removed: usize,
+    /// A host is closing: it serves nobody else until the next open.
+    closing: bool,
     phone_session: bool,
     /// The host makes a display at the viewer's size, so tell it about a resize.
     own_size: bool,
@@ -512,8 +516,10 @@ pub struct Live {
     /// Host: the paired viewers as last given by live_pairings.
     pairings: Option<Vec<u8>>,
     /// Devices paired while busy (the vault and their ids), until an open
-    /// adds them to the host's Settings and live_new_pairing has it save them.
+    /// adds them to the host's Settings and the host has saved them (live_saved).
     busy_paired: Option<(Vec<u8>, Vec<u64>)>,
+    /// Host: new devices on their way to the list on file.
+    saving: saving::Saving,
     /// This open added busy_paired to the Settings.
     adopted: bool,
     /// Host: the devices whose pairing this open brought, so far in its
@@ -835,6 +841,25 @@ mod model;
 #[cfg_attr(target_family = "wasm", path = "web/recognize.rs")]
 mod recognize;
 pub use recognize::live_recognize;
+#[cfg(not(target_family = "wasm"))]
+mod saving;
+/// A page is never the host.
+#[cfg(target_family = "wasm")]
+mod saving {
+    #[derive(Default)]
+    pub(crate) struct Saving;
+    impl Saving {
+        pub fn checking(&self) -> bool {
+            true
+        }
+        pub fn check(&mut self, _: String, _: std::net::IpAddr, _: crate::gate::Opener, _: impl FnOnce(&str) -> anyhow::Result<crate::pair::BusyPaired>) {}
+    }
+    impl crate::Live {
+        pub(crate) fn trying_here(&self) -> bool {
+            self.gate.trying_code()
+        }
+    }
+}
 mod session;
 #[cfg(not(target_family = "wasm"))]
 mod reach;
