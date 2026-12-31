@@ -3,13 +3,18 @@
 here=${LAMINAR_LIB:-/usr/lib/laminar}
 # LAMINAR_NO_HARDWARE=1, LAMINAR_NAME=Workshop and so on, one a line. Pairings belong to an address, so every command here has to know it.
 if [ -r ~/.config/laminar.conf ]; then set -a; . ~/.config/laminar.conf; set +a; fi
+networks=${LAMINAR_NETWORKS:-all}
+browser=off
+[ "$LAMINAR_BROWSER" != 1 ] || browser=on
 usage() {
   cat <<'T'
-Laminar shares this computer's screen with your devices.
+Open Laminar to use another computer or share this one.
 
   laminar                 turn sharing on and pair a device
   laminar --pair 1234     pair the device showing this code (works over SSH)
   laminar ask             ask Wayland for permission again, then turn sharing on
+  laminar networks [tailscale|all]  share only on Tailscale or also on local networks
+  laminar browser [on|off]  share in a browser over Tailscale
   laminar --dictation     show whether dictation is on
                           add on or off to change it, or remove to delete the speech model
   laminar sign-in [on|off]  show or change whether paired devices can sign in remotely
@@ -22,20 +27,54 @@ Laminar shares this computer's screen with your devices.
   laminar share --page PORT  also share in a browser over Tailscale
 
 Settings go in ~/.config/laminar.conf, one per line, such as LAMINAR_NO_HARDWARE=1.
+LAMINAR_NETWORKS=all and LAMINAR_BROWSER=0 are the defaults.
 T
   [ ! -s "$here/version" ] || cat <<'T'
 "laminar" and "laminar status" also check GitHub for updates.
 Set LAMINAR_NO_UPDATE_CHECK=1 to turn this off.
 T
 }
-# Only a package from our releases has the file `version`, and only when somebody runs a command here to read
-# what it says. The service never asks.
+# Only a package from our releases has the file `version`. The service never asks.
 newer() {
-  [ -z "$LAMINAR_NO_UPDATE_CHECK" ] && [ -t 1 ] && have=$(cat "$here/version" 2>/dev/null) && command -v curl >/dev/null || return 0
+  [ "$1" = app ] || [ -t 1 ] || return 0
+  [ -z "$LAMINAR_NO_UPDATE_CHECK" ] && have=$(cat "$here/version" 2>/dev/null) && [ -n "$have" ] && command -v curl >/dev/null || return 0
   new=$(curl -fsLm 4 -A Laminar https://github.com/anantn/laminar/releases/latest/download/appcast.xml 2>/dev/null |
-    sed -n 's/.*<sparkle:shortVersionString>\([0-9.]*\)<.*/\1/p' | head -n 1)
+    sed -nE 's|.*<sparkle:shortVersionString>([0-9]+(\.[0-9]+)+)</sparkle:shortVersionString>.*|\1|p' | head -n 1)
   [ -n "$new" ] && [ "$new" != "$have" ] && [ "$(printf '%s\n' "$have" "$new" | sort -V | tail -n 1)" = "$new" ] || return 0
+  if [ "$1" = app ]; then echo "$new"; return; fi
   echo "Laminar $new is available (you have $have): https://github.com/anantn/laminar/releases/latest"
+}
+save() {
+  mkdir -p ~/.config || exit 1
+  file=~/.config/laminar.conf
+  [ ! -L "$file" ] || file=$(readlink -f "$file") || exit 1
+  tmp=$(mktemp "$file.XXXXXX") || exit 1
+  trap 'rm -f "$tmp"' EXIT
+  from=$file
+  [ -e "$file" ] || from=/dev/null
+  # Leave shell expressions alone. A final assignment can override one.
+  newline=0
+  [ -n "$(tail -c 1 "$from")" ] || newline=1
+  awk -v key="$1" -v value="$2" -v newline="$newline" '
+    BEGIN { assignment = "^[ \t]*(export[ \t]+)?" key "=" }
+    { lines[NR] = $0 }
+    $0 ~ assignment { edit = $0 ~ (assignment "(all|tailscale|1|0)([ \t]+#.*|[ \t]*)$") ? NR : 0 }
+    END {
+      if (edit) sub(/=[^ \t]+/, "=" value, lines[edit])
+      for (i = 1; i <= NR; i++) printf "%s%s", lines[i], (i < NR || newline || !edit ? "\n" : "")
+      if (!edit) print key "=" value
+    }
+  ' "$from" >"$tmp" || exit 1
+  cmp -s "$from" "$tmp" && exit 0
+  mv "$tmp" "$file" || exit 1
+  trap - EXIT
+  if systemctl --user is-active --quiet laminar.service 2>/dev/null; then
+    systemctl --user try-restart laminar.service
+  fi
+}
+signed_in() {
+  login=/var/lib/laminar/login uid=$(id -u)
+  [ ! -e "$login/off-$uid" ] && [ -d "$login/Paired/$uid" ] && [ -f "$login/linux.json" ]
 }
 # Tailscale's address if it runs here. After a start it can take a while, and a pairing belongs to an address.
 address() {
@@ -43,14 +82,35 @@ address() {
   if [ -n "$LAMINAR_ADDRESS" ]; then echo "$LAMINAR_ADDRESS"; return; fi
   command -v tailscale >/dev/null || return 0
   n=0
-  while ! ip=$(tailscale ip -4 2>/dev/null) && [ $n -lt "${1:-0}" ]; do n=$((n + 1)); sleep 1; done
+  while ! ip=$(tailscale ip -4 2>/dev/null); do
+    [ $n -lt "${1:-0}" ] || return 0
+    n=$((n + 1)); sleep 1
+  done
   echo "$ip" | head -n 1
 }
 # The host for this desktop, with its display and addresses.
 share() {
-  ip=$(address "$wait")
-  if [ -n "$WAYLAND_DISPLAY" ]; then exec "$here/laminar-wayland" $ip --lan "$@"; fi
-  if [ -n "$DISPLAY" ]; then exec "$here/laminar-host" "$DISPLAY" $ip --lan "$@"; fi
+  lan=--lan
+  for option do
+    case $option in --lan) networks=all; lan= ;; --page) browser=off ;; esac
+  done
+  [ "$browser" != on ] || set -- --page 0 "$@"
+  case $networks in
+    all)
+      ip=$(address "$wait")
+      set -- $lan "$@" ;;
+    tailscale)
+      case $LAMINAR_ADDRESS in 100.*) ;; *) LAMINAR_ADDRESS= ;; esac # a home address stays unused
+      ip=$(address)
+      if [ -z "$ip" ]; then
+        echo "Waiting for Tailscale" >&2
+        case " $* " in *" --list-viewers "*|*" --remove-viewer "*) exit 1 ;; esac
+        while [ -z "$ip" ]; do sleep 2; ip=$(address); done
+      fi ;;
+    *) usage >&2; exit 1 ;;
+  esac
+  if [ -n "$WAYLAND_DISPLAY" ]; then exec "$here/laminar-wayland" $ip "$@"; fi
+  if [ -n "$DISPLAY" ]; then exec "$here/laminar-host" "$DISPLAY" $ip "$@"; fi
   echo "No desktop found. Run this command in a terminal on the desktop you want to share." >&2
   exit 1
 }
@@ -82,7 +142,7 @@ ready() {
 case ${1:-} in
   ""|ask)
     if [ "$#" = 0 ] && [ -t 0 ] && [ -t 1 ] && ! systemctl --user is-enabled --quiet laminar.service; then
-      echo "To connect to another computer, run laminar-viewer."
+      echo "Open Laminar to use another computer or share this one."
       printf "Share this computer's screen with your own devices, now and after every sign-in? [Y/n] "
       read -r answer || exit 0
       case $answer in ""|[Yy]|[Yy][Ee][Ss]) ;; *) exit 0 ;; esac
@@ -97,7 +157,7 @@ case ${1:-} in
     echo "Sharing is on and starts again each time you sign in."
     echo "Open Laminar on another device and add this computer using one of these addresses:"
     # As --lan has it: only Ethernet and Wi-Fi of the computer itself, home addresses, no bridges and no container's network.
-    all=$({ address; ip -4 -o address show scope global up | while read -r _ name _ ip _; do
+    all=$({ address; [ "$networks" = all ] && ip -4 -o address show scope global up | while read -r _ name _ ip _; do
       [ -e "/sys/class/net/$name/device" ] && [ ! -e "/sys/class/net/$name/bridge" ] || continue
       case $ip in (10.* | 192.168.* | 172.1[6-9].* | 172.2?.* | 172.3[01].*) echo "${ip%/*}" ;; esac; done; } | sed '/^$/d; s/^/  /' | sort -u)
     echo "${all:-  (None found. Add an address to ~/.config/laminar.conf, such as LAMINAR_ADDRESS=192.168.1.20, and run laminar again.)}"
@@ -107,27 +167,44 @@ case ${1:-} in
       if "$here/laminar-host" --pair "$code"; then echo "Device paired."; break; fi
     done
     newer ;;
+  --choices)
+    remote=-
+    if command -v pkexec >/dev/null && /usr/libexec/laminar/laminar-login possible 2>/dev/null; then
+      if signed_in; then remote=on; else remote=off; fi
+    fi
+    echo "$networks $browser $remote" ;;
+  networks|browser)
+    case "$1:$#:${2:-}" in
+      networks:1:) echo "$networks" ;;
+      browser:1:) echo "$browser" ;;
+      networks:2:all|networks:2:tailscale) save LAMINAR_NETWORKS "$2" ;;
+      browser:2:on) save LAMINAR_BROWSER 1 ;;
+      browser:2:off) save LAMINAR_BROWSER 0 ;;
+      *) usage >&2; exit 1 ;;
+    esac ;;
   sign-in)
     [ "$#" -le 2 ] || { usage >&2; exit 1; }
     case ${2:-} in
       "")
-        login=/var/lib/laminar/login uid=$(id -u)
-        if [ ! -e "$login/off-$uid" ] && [ -d "$login/Paired/$uid" ] && [ -f "$login/linux.json" ]; then
+        if signed_in; then
           echo "Sign in remotely is on for this account."
         else
           echo "Sign in remotely is off for this account."
         fi ;;
       on|off)
         if [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
-          pkexec /usr/libexec/laminar/laminar-login allow "$2"
+          said=$(pkexec /usr/libexec/laminar/laminar-login allow "$2" 2>&1)
           result=$?
-          [ "$result" != 126 ] || exit 2
+          [ -z "$said" ] || echo "$said" >&2
+          # Cancelled: most prompts say so with 126, KDE's only in words.
+          case "$result:$said" in 126:*|127:*"Not authorized"*) exit 2 ;; esac
           [ "$result" = 0 ] || exit 1
           exit 0
         fi
         exec sudo /usr/libexec/laminar/laminar-login allow "$2" ;;
       *) usage >&2; exit 1 ;;
     esac ;;
+  --newer) newer app ;;
   on) on ;;
   off) systemctl --user disable --now laminar.service ;;
   status) systemctl --user --no-pager status laminar.service; said=$?

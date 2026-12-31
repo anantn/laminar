@@ -34,8 +34,7 @@ static void beat() { alive = std::chrono::steady_clock::now().time_since_epoch()
 static bool lanToo = false;
 // --page PORT: the web client's page for browsers, on Tailscale; 0: its usual port.
 static int page = -1;
-// As on every host, control and sound are on; --view-only and --no-audio turn them off.
-static bool viewOnly = false, noAudio = false;
+static bool viewOnly = false;
 // --beside MONITOR: started by another host of this screen, for one more of its monitors
 // in the same viewer. It changes nothing on the desktop and keeps nothing on file: size,
 // scale, clipboard, sound, files and pairing stay with the first one.
@@ -58,14 +57,6 @@ static const char *beside = nullptr;
 static void resize(Display *d, const std::string &output, unsigned w, unsigned h, unsigned hz, bool back = false) {
   if (system(resizing(output, w, h, hz, back).c_str())) fprintf(stderr, "Could not switch to %ux%u\n", w, h);
   XSync(d, False);
-}
-// What viewers call this computer: LAMINAR_NAME, for one whose own name says
-// little, such as a container's.
-static std::string computerName() {
-  if (auto chosen = getenv("LAMINAR_NAME"); chosen && *chosen) return chosen;
-  char name[64] = "";
-  gethostname(name, sizeof name - 1);
-  return name;
 }
 static void rootSize(Display *d, unsigned &w, unsigned &h) {
   Window root;
@@ -259,33 +250,16 @@ struct Host : Session<Host> {
   Pointer cursor{home.windows};
   Capture capture;
   unsigned rootW = 0, rootH = 0; // the screen's size at the session's start
-  // --remove-viewer runs as its own process: pick up its change before the
-  // next session, and while serving, so a removed viewer cannot take over.
   const Vault *vault = nullptr;
-  Settings *settings = nullptr;
-  timespec pairingsSeen{};
-  void reloadPairings() {
-    struct stat st{};
-    if (beside || !vault || stat(vault->file.c_str(), &st) ||
-        (st.st_mtim.tv_sec == pairingsSeen.tv_sec && st.st_mtim.tv_nsec == pairingsSeen.tv_nsec)) return;
-    try {
-      vault->load(*settings);
-      pairingsSeen = st.st_mtim; // only now: a read that failed is tried again
-      live_pairings(live, settings);
-    } catch (const std::exception &e) {
-      fprintf(stderr, "Pairings unchanged: %s\n", e.what());
-    }
-  }
   ~Host() { settle(); }
 
   int service(uint64_t now) {
     input.release(now * 1e-9);
-    return poll(capture, now, !noAudio);
+    return poll(capture, now);
   }
   void check() {
     beat();
     home.settle();
-    reloadPairings();
     // The next session takes the new size. The viewer dials again at once.
     unsigned nowW, nowH;
     rootSize(d, nowW, nowH);
@@ -302,45 +276,6 @@ struct Host : Session<Host> {
       if (live_save_rate(l, &s) == 1) vault->save(s);
     } catch (const std::exception &e) {
       fprintf(stderr, "Pairings unreadable, rate not saved: %s\n", e.what());
-    }
-  }
-  // `laminar --pair 1234` reaches this host here. Only this user can.
-  static inline const Vault *file = nullptr;
-  static void share(Live *l, const Vault &vault) {
-    file = &vault;
-    if (static bool started = false; std::exchange(started, true)) return;
-    auto server = live_share_serve(nullptr, nullptr, [](void *, const char *) {});
-    if (!server) return void(fprintf(stderr, "--pair can't reach this host: another one of yours has the link\n"));
-    live_share_follow(server, l);
-    live_share_publish(server, R"({"state":"ready"})");
-  }
-  // The new devices that show a code, as JSON. The name is all it takes from it.
-  static void asked(std::string_view all) {
-    static std::string last;
-    std::string names;
-    constexpr std::string_view key = "\"name\":\"";
-    for (size_t at = 0; (at = all.find(key, at)) != all.npos;) {
-      auto end = all.find('"', at += key.size());
-      if (end == all.npos) break;
-      names += (names.empty() ? "" : ", ") + std::string(all.substr(at, end - at));
-    }
-    if (names.size() && names != last)
-      fprintf(stderr, "%s shows a 4-digit code. To let it in: laminar --pair CODE\n", names.c_str());
-    last = names;
-  }
-  // A paired device lets a new one in: onto the list on file, and only then yes.
-  static int letIn(const char *added) {
-    if (viewOnly || !file) return 0;
-    try {
-      auto one = file->lock();
-      Settings onFile{};
-      file->load(onFile);
-      if (live_add_viewer(&onFile, added) != 1) return 0;
-      file->save(onFile);
-      return 1;
-    } catch (const std::exception &e) {
-      fprintf(stderr, "A new device wasn't saved: %s\n", e.what());
-      return -1;
     }
   }
   int run(const char *addr, const Vault &vault, Settings &s, bool ownCode, bool av1) {
@@ -376,12 +311,9 @@ struct Host : Session<Host> {
     auto l = live;
     if (!viewOnly && !beside && live_clipboard(l, DisplayString(d)) < 0) fprintf(stderr, "No clipboard\n");
     if (!beside) live_recognizer(l, nullptr);
-    live_set_computer(l, computerName().c_str());
+    if (beside) live_set_computer(l, Reach::computer().c_str());
     live_screens(l, fixed ? 2 : 3); // a separate display, which is this screen at the viewer's size, or this screen as it is
-    if (lanToo) live_listen_lan(l, 1, nullptr);
-    // Once: it follows this host for as long as it runs.
-    if (page >= 0 && page < 65536) live_page(l, uint16_t(std::exchange(page, -1)));
-    if (!beside) share(l, vault);
+    if (!beside) Reach{lanToo}.listen(l, vault, page);
     // Only for tests: whoever reads the log has it.
     if (ownCode) live_show_code(l);
     live_pairing(
@@ -389,15 +321,14 @@ struct Host : Session<Host> {
         [](int event, const char *text, unsigned) {
           if (!event) return 1;
           if (beside) return 0;
-          if (event == 5) return asked(text), 1;
-          if (event == 6) return letIn(text);
+          if (event == 5) return Reach::asked(text, "laminar");
+          if (event == 6) return Reach::letIn(text);
           if (event == 1) fprintf(stderr, "Pair %s\n", text);
           if (event == 3) say(State::Ready, "Pairing", "too many attempts, locked for 30 s");
           return int(event != 2);
         },
         1);
     this->vault = &vault;
-    settings = &s;
     if (!beside) vault.refresh(s);
     if (static bool found = false; lanToo && !std::exchange(found, true)) live_announce(l, &s);
     const Settings before = s;
@@ -475,6 +406,7 @@ struct Host : Session<Host> {
       // Modes come in steps of 8 pixels; send the viewer's exact size from the top left.
       if (w >= s.width && h >= s.height && w - s.width < 8 && h - s.height < 8) w = s.width, h = s.height;
     }
+    auto control = [](void *) { return !viewOnly; };
     if (w != s.width || h != s.height) {
       // The size is agreed on for the whole session. End this one once the viewer
       // surely hears it: it dials again at once and gets the screen as it is.
@@ -482,7 +414,7 @@ struct Host : Session<Host> {
       if (!own) refused = !step && s.scale >= 2 && live_desktop_scale(l, -1) == 1 ? 1 : 2;
       input.w = w, input.h = h;
       auto alive = [](void *) { return beat(), true; };
-      live_host_run(l, this, alive, alive, [](void *, uint64_t, uint64_t ran) { return ran > 300'000'000 ? -1 : 500; });
+      live_host_run(l, this, alive, control, [](void *, uint64_t, uint64_t ran) { return ran > 300'000'000 ? -1 : 500; });
       live_end(l, 4);
       live_close(l);
       return 0;
@@ -510,11 +442,12 @@ struct Host : Session<Host> {
     live_surface(l, this, av1, &w, &h);
     capture.start(hz == 120 ? 120 : 60);
     say(State::Streaming, "viewer", std::to_string(w) + "×" + std::to_string(h) + " · " + std::to_string(hz == 120 ? 120 : 60) + " Hz");
-    auto yes = [](void *) { return true; };
     // While the core waits for a viewer whose link broke it doesn't call service.
-    auto running = [](void *) { return beat(), !stopping; };
-    live_host_run(l, this, running, yes,
+    Reach::streaming(&s);
+    auto running = [](void *p) { return beat(), !stopping && Reach::running(static_cast<Host *>(p)->live); };
+    live_host_run(l, this, running, control,
                   [](void *p, uint64_t t, uint64_t) { return static_cast<Host *>(p)->service(t); });
+    Reach::streaming(nullptr);
     // SIGTERM (an install or restart) or a new screen size: the viewer dials again at once.
     // A further monitor ends with the first one.
     if (stopping || failed) live_end(l, beside && stopping ? 2 : 4);
@@ -556,7 +489,7 @@ int main(int argc, char **argv) try {
     else if (a == "--page" && i + 1 < argc) page = atoi(argv[++i]);
     else if (a == "--pair-auto") automatic = true;
     else if (a == "--view-only") viewOnly = true;
-    else if (a == "--no-audio") noAudio = true;
+    else if (a == "--no-audio") Reach::noAudio = true;
     else if (a == "--beside" && i + 1 < argc) beside = argv[++i];
     else if (a == "--list-viewers") list = true;
     else if (a == "--remove-viewer" && i + 1 < argc) remove = argv[++i];
@@ -592,17 +525,12 @@ int main(int argc, char **argv) try {
       }
     }
   }).detach();
-  Vault vault(argv[1], addr, !viewOnly && !remove);
+  Vault vault(argv[1], addr, !viewOnly && !list && !remove);
   Settings settings{};
-  std::optional<Vault::Lock> removing;
-  if (remove) removing.emplace(vault.file);
-  if (!beside) vault.load(settings);
-  if (list || remove) {
-    if (remove && !vault.remove(settings, remove)) return 1;
-    char names[8192];
-    if (live_viewers(&settings, names) != 1) return 1;
-    fputs(names, stdout);
-    return 0;
+  if (!beside || list || remove) {
+    auto one = vault.lock();
+    vault.start(settings);
+    if (list || remove) return Reach::viewers(vault, settings, remove);
   }
   const bool plain = getenv("LAMINAR_NO_HARDWARE"); // the processor encodes, although there is a card
   int av1 = plain ? -1 : Video::av1();
@@ -650,7 +578,7 @@ int main(int argc, char **argv) try {
   }
   if (!beside) {
     Reach::wait(addr);
-    say(State::Ready, "Sharing " + computerName(), "listening on " + addr + (lanToo ? " and your home network" : ""));
+    say(State::Ready, "Sharing " + Reach::computer(), "listening on " + addr + (lanToo ? " and your home network" : ""));
     if (!viewOnly) Input{d}.clear(); // keys a killed session left down
   }
   // A connection of its own: core calls from other threads, and waits there.
@@ -659,7 +587,7 @@ int main(int argc, char **argv) try {
     app = new OneApp(own);
     Programs::share(app);
   }
-  Home home(d, vault.file + ".screen", app);
+  Home home(d, vault.screen, app);
   static Home *screen = &home;
   int ends[2];
   if (pipe2(ends, O_CLOEXEC)) return 1;

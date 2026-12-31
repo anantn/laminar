@@ -217,6 +217,13 @@ pub const ASKING: &str = crate::listed!("The computer may be asking for permissi
 pub const RETRY: &str = "host released its session";
 pub const PEER_ENDED: &str = "peer ended session";
 impl Vault {
+    pub(super) fn new(id: DtlsCert) -> Self {
+        Self { cert: id.certificate, key: id.private_key, current: Contact::default(), others: vec![], wake: vec![] }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn same_host(&self, saved: &[u8]) -> Result<bool> {
+        Ok(self.cert == serde_json::from_slice::<Self>(saved)?.cert)
+    }
     /// What is saved. The oldest link speeds go when the pairings need their
     /// room: they only help the start of a session.
     pub fn bytes(&mut self) -> Result<Vec<u8>> {
@@ -1316,13 +1323,7 @@ impl Pair {
                 Some(id) => id,
                 None => laminar_net::identity()?,
             };
-            Vault {
-                cert: id.certificate,
-                key: id.private_key,
-                current: Contact::default(),
-                others: Vec::new(),
-                wake: Vec::new(),
-            }
+            Vault::new(id)
         } else {
             serde_json::from_slice(saved)?
         };
@@ -2474,6 +2475,26 @@ mod tests {
         APPROVE.store(0, std::sync::atomic::Ordering::SeqCst);
         let (host, _) = run();
         assert!(host.is_err(), "a declined comparison must fail the pairing");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn listeners_pairing_from_the_same_empty_list_keep_both_viewers() -> Result<()> {
+        let mut settings = crate::tests::settings(320, 240);
+        assert_eq!(crate::ffi::live_host_identity(&mut settings), 1);
+        let initial = settings.credentials()?;
+        let (a, first) = attempt(initial, &[], "12345678");
+        let (b, second) = attempt(initial, &[], "12345678");
+        let (a, b, first, second) = (a?, b?, first?, second?);
+        let id = serde_json::from_slice::<Vault>(&b)?.viewer_id();
+        let both = Vault::settled(&a, &b, &[id], false)?;
+        assert_eq!(serde_json::from_slice::<Vault>(&both)?.cert, serde_json::from_slice::<Vault>(initial)?.cert);
+        for viewer in [first, second] {
+            let (host, connected) = attempt(&both, &viewer, "");
+            host?;
+            assert_eq!(connected?, viewer);
+        }
+        Ok(())
     }
 
     #[test]

@@ -20,6 +20,35 @@ pub const CORAL: Color = Color::RGB(0xFF, 0x7A, 0x6B);
 pub const OVERLAY: Color = Color::RGBA(5, 14, 38, 184);
 pub const OVERLAY_STRONG: Color = Color::RGBA(12, 24, 51, 235);
 
+thread_local! {
+    /// The desktop is light, and one of the app's own pages is drawn. What lies over a stream stays dark.
+    static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn light(on: bool) {
+    LIGHT.set(on);
+}
+
+/// The colour for a light desktop, where it differs.
+pub fn themed(c: Color) -> Color {
+    if !LIGHT.get() { return c; }
+    let to = match (c.r, c.g, c.b) {
+        (0x05, 0x0E, 0x26) => (0xF4, 0xF6, 0xFA), // ABYSS
+        (0x0C, 0x18, 0x33) => (0xFF, 0xFF, 0xFF), // SURFACE
+        (0x13, 0x21, 0x3F) => (0xE6, 0xEA, 0xF1), // RAISED
+        (0x22, 0x32, 0x5A) => (0xDC, 0xE1, 0xEA), // LINE
+        (0xE6, 0xEE, 0xF7) => (0x0C, 0x18, 0x33), // MIST
+        (0x93, 0xA3, 0xC2) => (0x56, 0x64, 0x7E), // HAZE
+        (0x3E, 0xE6, 0xDA) => (0x0B, 0x8C, 0x99), // FLOW
+        (0xF5, 0xB9, 0x4A) | (0xE0, 0xA3, 0x3A) => (0xB7, 0x79, 0x0F), // AMBER, ROUGH
+        (0xFF, 0x7A, 0x6B) => (0xD9, 0x48, 0x38), // CORAL
+        (0x3F, 0xB2, 0x7F) => (0x1F, 0x8A, 0x5B), // WELL
+        (0xE5, 0x60, 0x5A) => (0xC9, 0x2A, 0x1E), // TROUBLE
+        same => same,
+    };
+    Color::RGBA(to.0, to.1, to.2, c.a)
+}
+
 pub fn alpha(c: Color, a: f32) -> Color {
     Color::RGBA(c.r, c.g, c.b, (c.a as f32 * a) as u8)
 }
@@ -140,6 +169,8 @@ impl<'a> Painter<'a> {
         // machines without system fonts); nothing to draw means an empty string.
         let Some(key) = self.ensure(s, f)? else { return Ok(0.) };
         let (t, w, h) = self.cache.get_mut(&key).unwrap();
+        super::reader::text(FRect::new(x, y, *w, *h), s, f);
+        let color = themed(color);
         t.set_color_mod(color.r, color.g, color.b);
         t.set_alpha_mod(color.a);
         c.copy(t, None, FRect::new((x * k).round(), (y * k).round(), *w * k, *h * k))?;
@@ -162,7 +193,7 @@ impl<'a> Painter<'a> {
 
     pub fn fill(&self, c: &mut WindowCanvas, pts: &[(f32, f32)], color: Color) -> Result<()> {
         let k = self.k;
-        let fc: FColor = color.into();
+        let fc: FColor = themed(color).into();
         let (sx, sy) = pts.iter().fold((0., 0.), |a, p| (a.0 + p.0, a.1 + p.1));
         let n = pts.len() as f32;
         let mut v = vec![Vertex {
@@ -233,7 +264,7 @@ impl<'a> Painter<'a> {
         let outer = path(r, radius);
         let inner = path(FRect::new(r.x + width, r.y + width, r.w - 2. * width, r.h - 2. * width), radius - width);
         let k = self.k;
-        let fc: FColor = color.into();
+        let fc: FColor = themed(color).into();
         let vert = |p: &(f32, f32)| Vertex { position: FPoint::new(p.0 * k, p.1 * k), color: fc, tex_coord: FPoint::new(0., 0.) };
         let mut v: Vec<Vertex> = outer.iter().map(vert).collect();
         v.extend(inner.iter().map(vert));
@@ -474,6 +505,7 @@ impl<'a> Painter<'a> {
             self.shapes.insert(name, (t, x0, y0));
         }
         let (t, x0, y0) = self.shapes.get_mut(&name).unwrap();
+        let color = themed(color);
         t.set_color_mod(color.r, color.g, color.b);
         t.set_alpha_mod(color.a);
         let (w, h) = (t.width() as f32, t.height() as f32);
@@ -492,6 +524,7 @@ impl<'a> Painter<'a> {
             self.icons.insert((name, px), t);
         }
         let t = self.icons.get_mut(&(name, px)).unwrap();
+        let color = themed(color);
         t.set_color_mod(color.r, color.g, color.b);
         t.set_alpha_mod(color.a);
         let (cx, cy) = ((x * self.k).round(), (y * self.k).round());
@@ -574,6 +607,7 @@ fn mark_pixels(w: u32, h: u32, masks: &[Vec<u8>; 4], state: State, t: Option<f32
         State::Lost => CORAL,
         _ => FLOW,
     };
+    let solid = themed(solid);
     let dim = if state == State::Asleep { 0.5 } else { 1. };
     // Per-wave opacity: Adapting dims the bottom wave; Reconnecting breathes them in turn.
     let opacity: [f32; 4] = std::array::from_fn(|i| {

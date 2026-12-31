@@ -3,7 +3,7 @@
 mod common;
 use std::path::Path;
 
-const KNOWN: (u32, u64) = (1, 0x1c337b6e9e7d672c);
+const KNOWN: (u32, u64) = (1, 0x774ea89861a2db39);
 
 #[test]
 fn login_sources_match_the_package() {

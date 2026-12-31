@@ -61,7 +61,7 @@ grep -q "Device $(grep 'Test phone$' viewers | cut -c1-16) removed with --remove
 grep -q "Device $(grep 'Test TV' viewers | cut -c1-16) removed too, as that one let it in$" "$log"
 [ "$(grep -c 'Device .* removed' "$log")" = 2 ]
 echo "4. A list that can't be read is never written over"
-list=$(find "$HOME/.laminar" -name 'host-*' ! -name '*.lock' ! -name '*.screen' -type f)
+list="$HOME/.laminar/host-${at##*:}"
 cp "$list" kept && echo damaged >"$list" && cp "$list" damaged
 fails "$host" "$d" $at --remove-viewer "$(grep 'Test phone$' viewers | cut -c1-16)"
 "$new" again $at tv >>fails.log 2>&1 || true

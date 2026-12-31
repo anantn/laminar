@@ -17,6 +17,7 @@ mod front;
 mod gpu;
 /// Present, counting it where the display's own count is read back.
 fn present(c: &mut sdl3::render::WindowCanvas) -> bool {
+    ui::light(false); // Each of the app's own pages says it again.
     if let Some(out) = OVER.get() {
         let _ = c.read_pixels(None).and_then(|s| s.save_bmp(out));
     }
@@ -32,6 +33,8 @@ mod mic;
 mod options;
 mod panel;
 mod placement;
+mod reader;
+mod share;
 mod shell;
 mod stream;
 mod storage;
@@ -94,6 +97,7 @@ struct App {
     events: sdl3::EventPump,
     parent: front::Parent,
     streams: streams::List,
+    share: share::Share,
     pads: input::Pads,
     /// While a computer is shown.
     #[cfg(target_os = "linux")]
@@ -803,15 +807,17 @@ fn dial(
         // "Not responding"), shows pairing words, and can be closed.
         let (address, code) = (host.address.clone(), if host.saved.is_empty() { code } else { "" }.to_string());
         let mut saved = host.saved.clone();
-        let screen = if beside().is_some() { 1 } else { shell::screen_choice(&shell::settings(), &host.address) };
-        let start_in = shell::start_in(&shell::settings(), &host.address).to_owned();
-        let monitor = beside().unwrap_or_else(|| shell::monitor(&shell::settings(), &host.address).to_owned());
-        let speakers = beside().is_some() || flag("host-speakers", shell::settings().host_speakers.contains(&host.address));
+        let set = shell::settings();
+        let game_hz = set.game_hz(game_hz);
+        let screen = if beside().is_some() { 1 } else { shell::screen_choice(&set, &host.address) };
+        let start_in = shell::start_in(&set, &host.address).to_owned();
+        let monitor = beside().unwrap_or_else(|| shell::monitor(&set, &host.address).to_owned());
+        let speakers = beside().is_some() || flag("host-speakers", set.host_speakers.contains(&host.address));
         let max_bps = std::env::args()
             .find_map(|s| s.strip_prefix("--max-mbps=").and_then(|v| v.parse::<u32>().ok()))
             .map_or_else(
                 // Automatic (0) is automatic: the old presets no longer cap it.
-                || shell::limit(&shell::settings(), &host.address).saturating_mul(1_000_000),
+                || shell::limit(&set, &host.address).saturating_mul(1_000_000),
                 |m| m.saturating_mul(1_000_000),
             );
         #[cfg(windows)]
@@ -978,14 +984,19 @@ fn dial(
         // Also show in another window: not from one of those, nor on the Deck, which shows one.
         shell::can_show(if beside().is_some() || deck() { &[] } else { viewer.further() });
         // The bar's Screen entry: only with more than one choice offered.
-        let choices = shell::screen_values(&shell::settings(), &host.address).len();
+        let set = shell::settings();
+        let choices = shell::screen_values(&set, &host.address).len();
         shell::CURRENT_SCREENS.store(choices > 1 && beside().is_none(), std::sync::atomic::Ordering::Relaxed);
+        if !std::env::args().any(|s| s.starts_with("--title=")) {
+            ui.borrow_mut().v1_host = set.name(&host).to_owned();
+        }
         // The host offers a display for this one but couldn't make it.
         if viewer.screen_failed() {
-            ui.borrow_mut().v1_notice = Some(if viewer.mac_host() {
+            let mut app = ui.borrow_mut();
+            app.v1_notice = Some(if viewer.mac_host() {
                 tr!("Couldn’t set up a display for this device. Showing the Mac’s screen.").into()
             } else {
-                tr!("Couldn’t set up a display for this device. Showing {name}’s screen.", name = host.name)
+                tr!("Couldn’t set up a display for this device. Showing {name}’s screen.", name = app.v1_host)
             });
         }
         keep(&host, hosts, path)?;
@@ -999,9 +1010,6 @@ fn dial(
         }
         app.v1_signed = None;
         if session().is_some() {
-            if !host.name.is_empty() && !std::env::args().any(|s| s.starts_with("--title=")) {
-                app.v1_host.clone_from(&host.name);
-            }
             app.canvas.window().set_title(&app.v1_host)?;
         }
         if !connected {
@@ -1355,6 +1363,7 @@ fn run() -> Result<()> {
         events: sdl.event_pump()?,
         parent: front::Parent::new(),
         streams: streams::List::default(),
+        share: share::Share::new(),
         #[cfg(target_os = "linux")]
         owner,
         #[cfg(target_os = "linux")]
@@ -1549,9 +1558,11 @@ impl App {
 
     fn v1_connecting_mark(&mut self, p: &mut ui::Painter, w: f32, h: f32, host: &str) -> Result<()> {
         p.mark(&mut self.canvas, w / 2. - 30., h / 2. - 70., 45., ui::State::Connecting)?;
+        let title = if self.v1_waking { tr!("Waking {host}…", host = host) } else { tr!("Connecting to {host}…", host = host) };
+        let title = shell::fit(p, &title, ui::Font::Semi(17), w - 48.)?;
         p.center_text(
             &mut self.canvas,
-            &if self.v1_waking { tr!("Waking {host}…", host = host) } else { tr!("Connecting to {host}…", host = host) },
+            &title,
             w / 2.,
             h / 2.,
             ui::Font::Semi(17),
@@ -1605,12 +1616,13 @@ impl App {
         let creator = self.canvas.texture_creator();
         let mut p = ui::Painter::new(&creator, ui_scale(self.canvas.window()));
         let (w, h) = self.v1_frame(&mut p)?;
-        let host = shell::short(&self.v1_host);
+        let host = &self.v1_host;
         let Some(code) = &mut self.v1_code else { return Ok(()) };
         let c = &mut self.canvas;
         let mid = w / 2.;
         let mut y = ((h - if code.ssh { 460. } else { 300. }) / 2. - h * 0.04).max(24.);
-        p.center_text(c, &tr!("Pair with {host}", host = host), mid, y, ui::Font::Semi(28), ui::MIST)?;
+        let title = shell::fit(&mut p, &tr!("Pair with {host}", host = host), ui::Font::Semi(28), w - 48.)?;
+        p.center_text(c, &title, mid, y, ui::Font::Semi(28), ui::MIST)?;
         y += 46.;
         let (note, ink) = if code.again {
             (tr!("That code didn’t match. Type this new code.").to_owned(), ui::CORAL)
@@ -1618,6 +1630,7 @@ impl App {
             (tr!("Type this code in Laminar on {host}.", host = host), ui::HAZE)
         };
         for line in hud::wrap(&mut p, &note, ui::Font::Ui(14), w - 48., 3)? {
+            let line = shell::fit(&mut p, &line, ui::Font::Ui(14), w - 48.)?;
             p.center_text(c, &line, mid, y, ui::Font::Ui(14), ink)?;
             y += 20.;
         }
@@ -1708,6 +1721,7 @@ impl App {
         let shortcut = (page.open || self.v1_sheet.is_some()).then_some(LostPress::Reconnect);
         let press = self.v1_lost_events(p.k, Some(page), shortcut);
         if page.open {
+            page.name.clone_from(&self.v1_host);
             let (w, h) = self.canvas.output_size()?;
             self.v1_sheet = None;
             page.draw(&mut self.canvas, p, (w as f32 / p.k, h as f32 / p.k))?;
@@ -1730,7 +1744,6 @@ impl App {
         let mut p = ui::Painter::new(&creator, k);
         let since = *self.v1_since.get_or_insert_with(std::time::Instant::now);
         let start = std::time::Instant::now();
-        let host = self.v1_host.clone();
         // Another device took over: offer Reconnect and wait for the person,
         // or two viewers would take the session from each other forever.
         // A busy host likewise: retrying would never get in, and taking
@@ -1754,7 +1767,7 @@ impl App {
             }
             return Ok(true);
         }
-        let mut page = locked::Locked::new(&creator, &address, &host, self.v1_system);
+        let mut page = locked::Locked::new(&creator, &address, &self.v1_host, self.v1_system);
         let mut shown = false;
         while sign_in || !retry_due(start.elapsed(), delay, taken, page.open) {
             let offer = self.v1_look.as_mut().and_then(|l| l.shown(streamed && !lost(since)));
@@ -1779,6 +1792,8 @@ impl App {
             if self.quit {
                 return Ok(false);
             }
+            let host = self.v1_host.clone();
+            page.name.clone_from(&host);
             p.t = since.elapsed().as_secs_f32();
             let (w, h) = self.v1_frame(&mut p)?;
             if page.open {

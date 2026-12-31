@@ -2,7 +2,6 @@
 //! of their own (core/live/src/locked.rs).
 use super::{
     hud,
-    shell::short_name,
     ui::{ABYSS, FLOW, Font, HAZE, MIST, Painter, SURFACE, State, alpha},
 };
 use anyhow::{Context, Result, ensure};
@@ -388,7 +387,7 @@ fn a_prompt_belongs_to_its_own_connection() {
 pub struct Locked<'a> {
     creator: &'a TextureCreator<WindowContext>,
     address: String,
-    name: String,
+    pub name: String,
     system: System,
     allowed: bool,
     prompting: bool,
@@ -452,7 +451,7 @@ impl<'a> Locked<'a> {
         Locked {
             creator,
             address: address.into(),
-            name: short_name(name),
+            name: name.into(),
             system,
             paired: system.in_session() && matches!(Access::load(address, system, None, false), Access::Paired(_)),
             allowed: system.in_session() && matches!(Access::load(address, system, None, true), Access::Paired(_)),
@@ -1103,6 +1102,7 @@ impl<'a> Locked<'a> {
             return Ok(());
         }
         p.icon(c, "shield", 32., TOP / 2., 24., FLOW)?;
+        let title = super::shell::fit(p, &title, Font::Semi(15), w - 108.)?;
         let tall = p.measure(&title, Font::Semi(15))?.1;
         let y = if more.is_empty() { (TOP - tall) / 2. } else { TOP / 2. - tall - 0.5 };
         p.text(c, &title, 54., y, Font::Semi(15), MIST)?;
@@ -1133,6 +1133,7 @@ impl<'a> Locked<'a> {
             let count = self.password.0.chars().count().min(((bw - 74.) / 9.) as usize);
             if count == 0 {
                 let hint = if self.kind == KEYBOARD { tr!("Username or password").to_string() } else { tr!("Password for {name}", name = self.name) };
+                let hint = super::shell::fit(p, &hint, Font::Ui(14), bw - 68.)?;
                 let th = p.measure(&hint, Font::Ui(14))?.1;
                 p.text(c, &hint, b.x + 18., b.y + (40. - th) / 2., Font::Ui(14), HAZE)?;
             }

@@ -65,6 +65,9 @@ struct ShareStatus: Codable, Equatable {
   var news: [LetIn] = []
   var dictation = ShareDictation()
 
+  /// Nothing has paired yet, and a device could now.
+  var first: Bool { devices.isEmpty && requests.isEmpty && !addresses.isEmpty && allow_pairing }
+
   init() {}
   init(from decoder: Decoder) throws {
     // Missing fields keep their defaults, as serde(default) does.
@@ -743,6 +746,11 @@ struct SharePage: View {
         Group {
           now(status)
           if !share.missing.isEmpty { Section { ForEach(share.missing) { row($0) } } }
+          if status.first {
+            Section {} footer: {
+              Text(T("Open Laminar on another device, choose this Mac, and type its 4-digit code here."))
+            }
+          }
           reach(status)
         }.disabled(!share.sharing)  // nobody hears it while the engine restarts
       } else {
@@ -755,7 +763,7 @@ struct SharePage: View {
           ForEach(status.steps.filter { !$0.done && !share.missing.contains($0) }) { row($0) }
           dictation(status.dictation)
         }.disabled(!share.sharing)
-        devices(status).disabled(!share.sharing)  // always last
+        if !status.devices.isEmpty { devices(status).disabled(!share.sharing) }  // always last
       } else if login.on || login.shown {
         Section(T("This Mac")) { loginSwitch(nil) }
       } else if !login.error.isEmpty {
@@ -907,10 +915,6 @@ struct SharePage: View {
 
   @ViewBuilder private func devices(_ status: ShareStatus) -> some View {
     Section(T("Paired devices")) {
-      if status.devices.isEmpty {
-        Text(T("Open Laminar on another device and choose this Mac."))
-          .foregroundStyle(.secondary)
-      }
       ForEach(status.devices) { device in
         LabeledContent {
           HStack(spacing: 12) {

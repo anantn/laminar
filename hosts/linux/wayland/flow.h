@@ -23,25 +23,31 @@ struct Flow : Pages {
   } arrow;
 
   ~Flow() {
-    if (loop) pw_thread_loop_stop(loop);
-    going = false;
-    if (stream) pw_stream_destroy(stream);
-    if (core) pw_core_disconnect(core);
-    if (context) pw_context_destroy(context);
-    if (loop) pw_thread_loop_destroy(loop);
+    leave();
     drop();
     for (auto p : memory) ::free(p);
   }
-  // Connects, and waits for the size.
+  void leave() {
+    if (loop) pw_thread_loop_stop(loop);
+    going = false;
+    if (stream) pw_stream_destroy(std::exchange(stream, nullptr));
+    if (core) pw_core_disconnect(std::exchange(core, nullptr));
+    if (context) pw_context_destroy(std::exchange(context, nullptr));
+    if (loop) pw_thread_loop_destroy(std::exchange(loop, nullptr));
+    bad = false, format = {};
+  }
+  // Connects, directly without an `fd`, and waits for the size.
   bool open(int fd, uint32_t node, unsigned most, unsigned &w, unsigned &h) {
     static bool once = (pw_init(nullptr, nullptr), true);
     (void)once;
+    leave();
     loop = pw_thread_loop_new("laminar-capture", nullptr);
     if (loop) context = pw_context_new(pw_thread_loop_get_loop(loop), nullptr, 0);
-    if (!context || pw_thread_loop_start(loop) < 0) return close(fd), false;
+    if (!context || pw_thread_loop_start(loop) < 0) return fd >= 0 && close(fd), false;
     pw_thread_loop_lock(loop);
-    core = pw_context_connect_fd(context, fd, nullptr, 0); // which closes it
-    if (core) stream = pw_stream_new(core, "Laminar", pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr));
+    core = fd < 0 ? pw_context_connect(context, nullptr, 0) : pw_context_connect_fd(context, fd, nullptr, 0); // which closes it
+    if (core) stream = pw_stream_new(core, "Laminar", pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen",
+        PW_KEY_NODE_DONT_RECONNECT, "true", "node.dont-fallback", "true", nullptr)); // this screen or nothing, never a camera
     bool ok = stream;
     if (ok) {
       static const pw_stream_events events = [] {
@@ -75,7 +81,7 @@ struct Flow : Pages {
       for (int i = 0; ok && !format.size.width && !bad && i < 10; ++i) pw_thread_loop_timed_wait(loop, 1);
     }
     ok = ok && format.size.width && !bad;
-    w = format.size.width, h = format.size.height;
+    if (ok) w = format.size.width, h = format.size.height;
     pw_thread_loop_unlock(loop);
     if (!ok) fprintf(stderr, "The desktop's pictures don't come through PipeWire\n");
     return ok;

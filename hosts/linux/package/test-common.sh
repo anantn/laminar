@@ -2,6 +2,8 @@
 name=laminar-desktop
 lib=/usr/lib/laminar
 unit=/usr/lib/systemd/user/laminar.service
+menu=/usr/share/applications/com.dreambard.laminar
+icon=/usr/share/icons/hicolor/256x256/apps/com.dreambard.laminar
 tmp=$(mktemp -d)
 export HOME=$tmp/home
 enabled=$HOME/.config/systemd/user/graphical-session.target.wants/laminar.service
@@ -23,6 +25,12 @@ check_home() {
   [[ $(cat "$marker") == paired ]]
 }
 
+# The old packages also owned a launcher and icon for sharing.
+old_menu() {
+  install -Dm644 "$menu.desktop" "$1$menu.host.desktop"
+  install -Dm644 "$icon.png" "$1$icon.host.png"
+}
+
 # Check the same list after replacing the old packages as on a fresh install.
 check_files() {
   while IFS= read -r f; do
@@ -35,11 +43,13 @@ check_files() {
   laminar sign-in | grep 'off for this account'
   test "$(id -u laminar-hand)" != "$(id -u laminar-fetch)"
   grep -Fx 'disable laminar.service' /usr/lib/systemd/user-preset/50-laminar.preset
-  grep -Fx 'Name=Share this computer with Laminar' /usr/share/applications/com.dreambard.laminar.host.desktop
-  grep -Fx 'Terminal=true' /usr/share/applications/com.dreambard.laminar.host.desktop
-  grep -Fx 'Exec=/usr/bin/laminar' /usr/share/applications/com.dreambard.laminar.host.desktop
-  grep -Fx 'Name=Laminar' /usr/share/applications/com.dreambard.laminar.desktop
-  grep -Fx 'Exec=laminar-viewer' /usr/share/applications/com.dreambard.laminar.desktop
+  local entries=("$menu"*.desktop) icons=("$icon"*.png)
+  [[ ${entries[*]} == "$menu.desktop" && ${icons[*]} == "$icon.png" ]]
+  test -s "$icon.png"
+  grep -Fx 'Name=Laminar' "$menu.desktop"
+  grep -Fx 'Comment=Use your computers and share this one' "$menu.desktop"
+  grep -Fx 'Exec=laminar-viewer' "$menu.desktop"
+  grep -Fx 'Icon=com.dreambard.laminar' "$menu.desktop"
   test -s /usr/lib/udev/rules.d/60-laminar.rules
 }
 

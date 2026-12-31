@@ -32,6 +32,7 @@ fn run() -> Done {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let root = unsafe { libc::geteuid() } == 0;
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["possible"] => files::card().map(|_| ()),
         ["allow", action] if root => files::allow(action),
         ["keep"] if root => keep::run(),
         ["hand"] if !root => hand::run(),

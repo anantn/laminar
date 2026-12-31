@@ -3,6 +3,7 @@
 // session does. Only in the service, whose unit sets LAMINAR_SERVICE: in a terminal it would be gone.
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <csignal>
 #include <cstdio>
@@ -66,13 +67,18 @@ struct Renew {
   }
   // Five checks ten seconds apart: longer than a lost viewer is waited for.
   unsigned last = Idle, idle = 0;
+  // Until then a new device shows its code. A time, so that nothing can leave it set.
+  using Clock = std::chrono::steady_clock;
+  static inline std::atomic<Clock::rep> until{0};
+  static void asked(int seconds) { until = (Clock::now() + std::chrono::seconds(seconds)).time_since_epoch().count(); }
+  static bool asking() { return Clock::now().time_since_epoch().count() < until; }
   bool check(const std::string &path, auto busy, auto guests, auto starts) {
     unsigned now = state;
     if (now != last) last = now, idle = 0;
-    if (path.empty() || now < Idle || busy() || guests()) return idle = 0, false;
+    if (path.empty() || now < Idle || busy() || asking() || guests()) return idle = 0, false;
     if (++idle < 5) return false;
     idle = 0;
-    return starts(path) && !busy() && claim(now, Ending);
+    return starts(path) && !busy() && !asking() && claim(now, Ending);
   }
   static void watch(bool (*busy)() = [] { return false; }) {
     if (!service) return;

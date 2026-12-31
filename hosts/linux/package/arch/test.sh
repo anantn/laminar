@@ -28,6 +28,7 @@ stand_in() {
   mkdir -p "$dir/usr/bin"
   printf 'pkgname = %s\npkgver = 0-1\narch = x86_64\n' "$old" >"$dir/.PKGINFO"
   cp --parents "$@" "$dir"
+  if [[ $old != laminar-viewer ]]; then old_menu "$dir"; fi
   touch "$dir/usr/bin/$old.old"
   bsdtar -cf "$dir.pkg.tar" -C "$dir" .PKGINFO usr
 }

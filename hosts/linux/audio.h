@@ -1,4 +1,5 @@
 #include <pulse/pulseaudio.h>
+#include <atomic>
 
 // Record what the computer plays: the monitor of PULSE_SOURCE's sink, or of the
 // default one. Never fall back to a mic.
@@ -9,10 +10,10 @@ struct Monitor {
   const char *source = getenv("PULSE_SOURCE") ?: "@DEFAULT_MONITOR@";
   ~Monitor() {
     if (stream) pa_stream_unref(stream);
-    if (context) pa_context_unref(context);
+    if (context) pa_context_disconnect(context), pa_context_unref(context);
     if (loop) pa_mainloop_free(loop);
   }
-  bool pump(Live *live) {
+  bool pump(Live *live, const std::atomic<bool> *stop = nullptr) {
     if (!loop) {
       std::string_view name = source;
       if (name != "@DEFAULT_MONITOR@" && !name.ends_with(".monitor")) return false;
@@ -41,6 +42,7 @@ struct Monitor {
     // Preserve Pulse holes as silence so the Opus sample clock cannot slip.
     static const float silence[9600]{};
     for (int i = 0; i < 32; ++i) {
+      if (stop && *stop) return true;
       const void *data;
       size_t bytes;
       if (pa_stream_peek(stream, &data, &bytes) < 0) return false;
@@ -50,6 +52,7 @@ struct Monitor {
       for (size_t done = 0; done < bytes;) {
         auto n = data ? bytes - done : std::min(bytes - done, sizeof(silence));
         auto pcm = data ? reinterpret_cast<const float *>(static_cast<const char *>(data) + done) : silence;
+        if (stop && *stop) break;
         if (live_capture(live, pcm, n / 8) < 0) return false;
         done += n;
       }

@@ -407,7 +407,7 @@ private fun Computer(
         if (mac && LocalConfiguration.current.keyboard == Configuration.KEYBOARD_QWERTY)
             Switch(T("Ctrl as Command"), null, !c.optBoolean("control")) { set("control", !it) }
         Row({ naming = c.optString("nickname") }, T("Name")) { Value(name) }
-        LockedRow(address, name, c.optBoolean("windows")) { Value(it) }
+        LockedRow(address, name, c.optBoolean("windows"), mac) { Value(it) }
         Row(sessions, T("Sessions")) {
             val last by produceState("") {
                 val all = pasts(address)

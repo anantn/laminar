@@ -102,16 +102,19 @@ struct Polite : Way {
     auto it = extra ? all.begin() : std::find_if(all.begin(), all.end(), [&](auto &s) { return s.id == want; });
     if (it == all.end()) return fprintf(stderr, "No stream for %s\n", want.c_str()), false;
     portal.node = it->node;
-    int fd = portal.pictures();
-    if (fd < 0) return fprintf(stderr, "No PipeWire fd\n"), false;
-    if (!flow.open(fd, portal.node, most, w, h)) return false;
+    // Asked for its own connection, KDE's portal can wait for itself for 25 seconds and more.
+    if (!flow.open(-1, portal.node, most, w, h)) {
+      int fd = portal.pictures();
+      if (fd < 0) return fprintf(stderr, "No PipeWire fd\n"), false;
+      if (!flow.open(fd, portal.node, most, w, h)) return false;
+    }
     hands.width = extra || !it->width ? w : it->width;
     hands.height = extra || !it->height ? h : it->height;
     return true;
   }
   bool prepare() override { return flow.prepare(); }
   void start(int) override {
-    if (!beside) hands.wake();
+    if (!beside && !viewOnly) hands.wake();
     flow.start();
   }
   bool turn() override {
@@ -168,7 +171,7 @@ struct Host : Session<Host> {
   int service(uint64_t now) {
     way->hand().release(now * 1e-9);
     if (!way->turn()) return fprintf(stderr, "The desktop ended the sharing\n"), failed = true, -1;
-    return poll(way->screen(), now, !beside);
+    return poll(way->screen(), now);
   }
   int run(const char *addr, const Vault &vault, const Reach &reach, Settings &s, Screens &home, bool ownCode, int av1) {
     const auto &first = home.all.front();
@@ -189,17 +192,17 @@ struct Host : Session<Host> {
       auto &hand = me->way->hand();
       me->way->pointer(me->live, place, hand.w, hand.h);
     };
+    if (viewOnly) adapter.inject = nullptr;
     attach(adapter, beside);
     live_screens(live, choices);
     if (!beside) {
       live_recognizer(live, nullptr);
-      reach.listen(live, vault);
-      if (page >= 0) live_page(live, std::exchange(page, -1));
+      reach.listen(live, vault, page);
     }
     if (ownCode) live_show_code(live); // as in the X11 host: for tests
     if (!beside) live_pairing(live, [](int event, const char *text, unsigned) {
       if (!event || event == 4) return 1;
-      if (event == 5) return Reach::asked(text, "laminar-wayland"), 1;
+      if (event == 5) return Reach::asked(text, "laminar-wayland");
       if (event == 6) return Reach::letIn(text);
       if (event == 1) fprintf(stderr, "Pair %s\n", text);
       if (event == 3) say(State::Ready, "Pairing", "too many attempts, locked for 30 s");
@@ -275,13 +278,13 @@ struct Host : Session<Host> {
       exclusive = true;
     }
     if (home.direct) holder = home.restore.to;
-    if (s.phone_session && !home.direct && !static_cast<Polite &>(*way).hands.open(*home.extra)) return retry();
+    if (s.phone_session && !viewOnly && !home.direct && !static_cast<Polite &>(*way).hands.open(*home.extra)) return retry();
     if (!s.phone_session) hand.output(*home.desk->find(id));
     if (!video.setup(w, h) || !way->prepare()) return retry();
     if (home.apps) home.apps->screen(home.display);
     live_surface(live, this, av1, &w, &h);
     way->start(hz);
-    if (s.phone_session) {
+    if (s.phone_session && !viewOnly) {
       // Mutter can stop at an edge. Hyprland needs a move to focus
       // the window even if the pointer was already in the middle.
       hand.place(w / 2 - 1, h / 2 - 1);
@@ -289,11 +292,13 @@ struct Host : Session<Host> {
       hand.flush();
     }
     say(State::Streaming, "viewer", std::to_string(w) + "×" + std::to_string(h) + " · " + std::to_string(hz) + " Hz");
-    auto yes = [](void *) { return true; };
+    auto control = [](void *) { return !viewOnly; };
     // While the core waits for a viewer whose link broke it doesn't call service.
-    auto running = [](void *) { return !stopping; };
+    Reach::streaming(&s);
+    auto running = [](void *p) { return !stopping && Reach::running(static_cast<Host *>(p)->live); };
     Renew::state = Renew::Streaming;
-    live_host_run(live, this, running, yes, [](void *p, uint64_t t, uint64_t) { return static_cast<Host *>(p)->service(t); });
+    live_host_run(live, this, running, control, [](void *p, uint64_t t, uint64_t) { return static_cast<Host *>(p)->service(t); });
+    Reach::streaming(nullptr);
     Renew::state = Renew::Admitted;
     if (stopping || failed) live_end(live, beside && stopping ? 2 : 4);
     home.left(live);
@@ -339,7 +344,7 @@ int main(int argc, char **argv) try {
   }
   const bool given = argc > 1 && argv[1][0] != '-'; // an address, which --lan can do without
   const auto usage = [] {
-    return fprintf(stderr, "usage: laminar-wayland (--lan | IP[:PORT] [--lan]) [--output NAME] [--page PORT] [--portal] [--once] [--check] [--list-viewers | --remove-viewer ID]\n"
+    return fprintf(stderr, "usage: laminar-wayland (--lan | IP[:PORT] [--lan]) [--output NAME] [--page PORT] [--portal] [--once] [--check] [--view-only] [--no-audio] [--list-viewers | --remove-viewer ID]\n"
                            "       --lan shares on your home network, IP on this computer (127.0.0.1) or its Tailscale address\n"
                            "       laminar-wayland --ask   ask the desktop anew, save its answer and exit\n"
                            "       laminar-wayland --pair CODE [NUMBER]   the 4 digits that a new device shows\n"), 1;
@@ -352,6 +357,8 @@ int main(int argc, char **argv) try {
     std::string_view a = argv[i];
     if (a == "--output" && i + 1 < argc) output = argv[++i];
     else if (a == "--lan") reach.lan = true;
+    else if (a == "--view-only") viewOnly = true;
+    else if (a == "--no-audio") Reach::noAudio = true;
     else if (a == "--beside" && i + 1 < argc) beside = argv[++i];
     else if (a == "--page" && i + 1 < argc) {
       char *end;
@@ -376,12 +383,13 @@ int main(int argc, char **argv) try {
   }
   if (!given && !reach.lan) return usage();
   const std::string addr = Reach::address(given ? argv[1] : "", reach.lan, beside);
-  Vault vault("wayland", addr, !remove);
+  Vault vault("wayland", addr, !viewOnly && !list && !remove);
   Settings settings{};
-  std::optional<Vault::Lock> removing;
-  if (remove) removing.emplace(vault.file);
-  if (!beside) vault.load(settings);
-  if (list || remove) return Reach::viewers(vault, settings, remove);
+  if (!beside || list || remove) {
+    auto one = vault.lock();
+    vault.start(settings);
+    if (list || remove) return Reach::viewers(vault, settings, remove);
+  }
   int av1 = getenv("LAMINAR_NO_HARDWARE") ? -1 : Video::av1();
   if (av1 < 0) {
     av1 = 0, cuda = nullptr;
@@ -404,7 +412,10 @@ int main(int argc, char **argv) try {
     live_monitors(Screens::tell);
   }
   std::unique_ptr<Live, decltype(&live_free)> live{live_new(1), live_free};
-  if (!further(live.get(), settings, vault, beside, "%at\n--beside\n%monitor" + std::string(portal ? "\n--portal" : ""))) return 1;
+  std::string again = "%at\n--beside\n%monitor";
+  if (portal) again += "\n--portal";
+  if (viewOnly) again += "\n--view-only";
+  if (!further(live.get(), settings, vault, beside, again)) return 1;
   if (!beside) vault.watchLogin();
   int result = 1;
   do {

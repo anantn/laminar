@@ -70,7 +70,7 @@ struct Video {
       auto vendor = word(d.path() / "vendor");
       if (word(d.path() / "class").rfind("0x03", 0) || (vendor != "0x10de" && vendor != "0x1002" && vendor != "0x8086")) continue;
       auto driver = fs::read_symlink(d.path() / "driver", none).filename().string();
-      if (driver == "nvidia" && !never) return "The NVIDIA card's driver or encoder isn't ready";
+      if (driver == "nvidia" && !never) return "The NVIDIA driver isn’t responding. Restart this computer. If that doesn’t help, update the driver";
       if (driver.empty() && booting()) return "A graphics card's driver isn't loaded yet";
     }
     for (auto &d : fs::directory_iterator("/dev/dri", none)) {

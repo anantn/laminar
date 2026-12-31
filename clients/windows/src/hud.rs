@@ -1482,6 +1482,8 @@ pub fn chip(c: &mut WindowCanvas, p: &mut Painter, w: f32, h: f32, host: &str, s
     } else {
         (tr!("Reconnecting to {host}… {seconds} s", host = host, seconds = secs.max(0.) as u64), None)
     };
+    let text = super::shell::fit(p, &text, Font::Semi(14), w - 80.)?;
+    let more = more.map(|line| super::shell::fit(p, &line, Font::Ui(13), w - 80.)).transpose()?;
     let (tw, _) = p.measure(&text, Font::Semi(14))?;
     let (wide, tall) = match &more {
         Some(line) => (tw.max(p.measure(line, Font::Ui(13))?.0), 58.),
@@ -1549,9 +1551,9 @@ pub fn lost(
     let title = if asking {
         tr!("{name} is asking for permission", name = host)
     } else if mac {
-        tr!("No one is signed in to {name}", name = super::shell::short_name(host))
+        tr!("No one is signed in to {name}", name = host)
     } else if unlock {
-        tr!("{name} is locked", name = super::shell::short_name(host))
+        tr!("{name} is locked", name = host)
     } else if taken {
         tr!("Another device took over").to_owned()
     } else if disconnected {

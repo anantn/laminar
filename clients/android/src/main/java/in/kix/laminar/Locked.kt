@@ -954,7 +954,7 @@ private fun LockedPicture(link: LockedLink, picture: Bitmap, clearance: Int? = n
 }
 
 @Composable
-fun LockedRow(computer: String, title: String, windows: Boolean, end: @Composable (String) -> Unit) {
+fun LockedRow(computer: String, title: String, windows: Boolean, mac: Boolean, end: @Composable (String) -> Unit) {
     val context = LocalContext.current
     fun status(prompt: Boolean) = LockedCore.login(0, context.filesDir.path.utf8, computer.utf8, prompt, null, null)
     val login = status(false)
@@ -964,7 +964,9 @@ fun LockedRow(computer: String, title: String, windows: Boolean, end: @Composabl
         login == 1 && windows && prompts == -1 -> T("On") to F("Can’t answer permission prompts. Remove {name} here, pair again, and allow administrator access.", title)
         login == 1 && windows && prompts != 1 -> T("On") to F("Can’t answer permission prompts yet. Choose “Allow administrator access” on {name}.", title)
         login == 1 -> T("On") to null
-        else -> T("Off") to loginOff(title)
+        windows || mac -> T("Off") to loginOff(title)
+        // Only some Linux computers have the switch, and they don't say.
+        else -> T("Off") to F("If Laminar on {name} has this setting, turn it on there, then connect once.", title)
     }
     Row(null, T("Sign in remotely"), note) { end(value) }
 }

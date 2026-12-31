@@ -1491,6 +1491,29 @@ void live_stop_asking(void);
  */
 void live_show_code(struct Live *l);
 
+#if defined(__linux__)
+/**
+ * Linux starts every listener on a port with the same saved identity, even before pairing.
+ */
+int32_t live_host_identity(struct Settings *s);
+#endif
+
+#if defined(__linux__)
+/**
+ * A recreated 0.15 list at the same path can belong to another host.
+ */
+int32_t live_same_host(const struct Settings *a, const struct Settings *b);
+#endif
+
+#if defined(__linux__)
+/**
+ * Update the 0.15 copy without publishing its stale list to running sessions.
+ */
+int32_t live_remove_copy(struct Settings *s,
+                         const struct Settings *before,
+                         const struct Settings *after);
+#endif
+
 /**
  * Write viewer IDs and names only. Output must have room for 8192 bytes.
  */

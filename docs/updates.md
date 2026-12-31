@@ -7,7 +7,7 @@ How somebody who downloaded Laminar gets the next version. There is no server of
 | Mac | [Sparkle](https://sparkle-project.org) reads `appcast.xml`, loads `Laminar-VERSION.dmg` and replaces the app | `clients/apple/Updates.swift`, `ShareModel.renew` |
 | Windows | [WinSparkle](https://winsparkle.org) reads the same file and loads `Laminar-VERSION-Setup.exe`, which replaces the program folder | `clients/windows/app/Updates.cs`, `tools/installer/laminar.nsi` |
 | Steam Deck, Linux Flatpak | a Flatpak source at `https://laminardesktop.org/flatpak/`. The system updates it, on the Deck with Discover | `clients/deck/flatpak`, `tools/updates/flatpak.py`, `.github/workflows/flatpak.yml` |
-| Ubuntu, Debian and Arch | `laminar` and `laminar status` give a link. Install the new download with `sudo apt install ./FILE.deb` or `sudo pacman -U ./FILE.pkg.tar.zst` | `hosts/linux/package/laminar` |
+| Ubuntu, Debian and Arch | Settings in the app, `laminar` and `laminar status` lead to the download. Install the new download with `sudo apt install ./FILE.deb` or `sudo pacman -U ./FILE.pkg.tar.zst` | `hosts/linux/package/laminar` |
 | Android APK outside Google Play, only when built with `UPDATES=1` and the keystore | a note with a link | `Updates.kt` |
 | App Store, TestFlight, Google Play | they do it themselves | |
 

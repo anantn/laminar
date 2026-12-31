@@ -136,6 +136,7 @@ fn second_start_reaches_the_first_and_a_stale_socket_is_replaced() -> Result<()>
     let second = std::thread::spawn(move || {
         let mut launch = Launch::new();
         launch.code = Some("1234".into());
+        launch.this_computer = true;
         Owner::at(other, &launch).unwrap().is_none()
     });
     let start = std::time::Instant::now();
@@ -145,6 +146,7 @@ fn second_start_reaches_the_first_and_a_stale_socket_is_replaced() -> Result<()>
         std::thread::sleep(Duration::from_millis(5));
     };
     assert_eq!(request.code.as_deref(), Some("1234"));
+    assert!(request.this_computer);
     assert!(second.join().unwrap());
     drop(owner);
     assert!(Owner::at(path, &Launch::new())?.is_some());

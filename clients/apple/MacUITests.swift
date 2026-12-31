@@ -1584,12 +1584,14 @@ private final class OffscreenWindow: NSWindow {
     precondition(kept.settings.arguments.contains("192.168.1.20:49761") && kept.settings.lan)
     kept.settings.choose(lan: true, moved: true)
     precondition(kept.settings.arguments.contains("auto:49761"))
+    var first = waiting
+    first.devices = []
     let streaming = fixture
     var asked = waiting
     asked.requests = [AskRequest(id: 3, name: "Sam’s Apple TV", address: "192.168.1.77", via: "network", seconds: 170)]
     var news = waiting
     news.news = [LetIn(name: "Sam’s Apple TV", by: "Sam’s iPhone")]
-    for (name, status) in [("share-off", nil), ("share-ready", waiting), ("share-ask", asked), ("share-news", news), ("share-alone", alone), ("share-streaming", streaming)] as [(String, ShareStatus?)] {
+    for (name, status) in [("share-off", nil), ("share-first", first), ("share-ready", waiting), ("share-ask", asked), ("share-news", news), ("share-alone", alone), ("share-streaming", streaming)] as [(String, ShareStatus?)] {
       let model = ShareModel(files: profile, preview: status)
       let view = ComputerList(computers: computers, sessions: live, size: .constant(0),
                               scale: .constant(1), connect: { _, _, _ in preconditionFailure() },

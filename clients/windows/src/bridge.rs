@@ -44,6 +44,12 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
+pub fn probe(address: &str) -> (i32, u64) {
+    let start = Instant::now();
+    let up = Viewer::reachable(address);
+    (up, start.elapsed().as_millis().max(1) as u64)
+}
+
 fn send(reply: Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{reply}");
@@ -194,6 +200,8 @@ pub fn login(system: System, saved: &[u8], name: &str) -> (&'static str, String)
             Err(_) => (on.0, tr!("Can’t answer permission prompts. Remove {name} here, pair again, and allow administrator access.", name = name)),
             _ => (on.0, tr!("Can’t answer permission prompts yet. Choose “Allow administrator access” on {name}.", name = name)),
         },
+        // Only some Linux computers have the switch, and they don't say.
+        Ok(None) if system == System::Other => (off, tr!("If Laminar on {name} has this setting, turn it on there, then connect once.", name = name)),
         Ok(None) => (off, tr!("Turn on “Sign in remotely” on {name}, then connect once.", name = name)),
     }
 }
@@ -299,9 +307,7 @@ fn requests(invites: &Arc<Invites>) -> Result<()> {
             }
             Some("probe") => {
                 std::thread::spawn(move || {
-                    let start = Instant::now();
-                    let up = Viewer::reachable(&address);
-                    let ms = start.elapsed().as_millis().max(1) as u64;
+                    let (up, ms) = probe(&address);
                     send(json!({"op": "probe", "address": address, "up": up, "ms": ms}));
                 });
             }
@@ -513,7 +519,8 @@ fn sign_in_on_the_computers_page() {
     for system in [System::Windows, System::Greeter, System::Other] {
         if system != System::Windows { assert_eq!(row(system, &saved), on); }
         saved["login"]["off"] = true.into();
-        assert_eq!(row(system, &saved), off);
+        let maybe = ("Off", "If Laminar on desk has this setting, turn it on there, then connect once.".into()); // English
+        assert_eq!(row(system, &saved), if system == System::Other { maybe } else { off.clone() });
         saved["login"]["changed"] = true.into();
         assert_eq!(row(system, &saved), changed);
         saved["login"]["changed"] = false.into();

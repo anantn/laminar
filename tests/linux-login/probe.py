@@ -278,7 +278,7 @@ def test_remove_viewer(user):
     addr = '127.0.0.1:8790'
     for display, args in [(':82',['laminar-host',':82',addr,'--view-only']),
                           (':83',['laminar-host',':83',addr]), ('wayland',['laminar-wayland',addr])]:
-        vault = Path('/home/tester/.laminar',f'host-{display}-{addr}')
+        vault = Path('/home/tester/.laminar','host-8790')
         vault.write_text(json.dumps(dict(cert=[],key=[],pin='a',secret=[],id=1,login_key=key,
                                          others=[dict(pin='b',secret=[],id=2)])))
         vault.chmod(0o600)

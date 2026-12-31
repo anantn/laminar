@@ -19,6 +19,9 @@ pub struct Launch {
     connect: Vec<String>,
     named: Option<String>,
     pub code: Option<String>,
+    #[serde(default)]
+    pub this_computer: bool,
+    game_hz: Option<String>,
     token: Option<String>,
 }
 
@@ -34,6 +37,8 @@ impl Launch {
             connect: args.iter().filter_map(|s| s.strip_prefix("--connect=")).flat_map(|s| s.split(',').map(str::to_owned)).collect(),
             named,
             code: args.iter().find_map(|s| s.strip_prefix("--code=").map(str::to_owned)),
+            this_computer: args.iter().any(|s| s == "--this-computer"),
+            game_hz: args.iter().find_map(|s| s.strip_prefix("--game-hz=").map(str::to_owned)),
             token: std::env::var("XDG_ACTIVATION_TOKEN").ok(),
         }
     }
@@ -68,28 +73,41 @@ pub enum State {
     Connecting,
     Waking,
     Streaming,
-    Reconnecting,
     Code(String, Instant),
+    Checking,
+    Ready(u64),
+    Unreachable,
 }
 
 impl State {
-    pub fn word(&self) -> &str {
+    pub fn word(&self, seconds_since_use: Option<u64>) -> String {
         match self {
+            Self::Checking => tr!("Checking…"),
+            Self::Ready(ms) => return tr!("Ready · {ms} ms", ms = ms),
+            Self::Unreachable => {
+                let Some(s) = seconds_since_use else { return tr!("Unreachable").into() };
+                let ago = match s {
+                    0..60 => tr!("{s}s ago", s = s),
+                    60..3600 => tr!("{m}m ago", m = s / 60),
+                    3600..86400 => tr!("{h}h ago", h = s / 3600),
+                    _ => tr!("{d}d ago", d = s / 86400),
+                };
+                return tr!("Unreachable · seen {narrow}", narrow = ago);
+            }
             Self::Connecting => tr!("Connecting…"),
             Self::Waking => tr!("Waking up… This may take a minute."),
             Self::Streaming => tr!("Connected"),
-            Self::Reconnecting => tr!("Reconnecting…"),
             Self::Code(code, until) if *until > Instant::now() => code,
             Self::Code(..) => tr!("Connecting…"),
-        }
+        }.to_owned()
     }
 
     pub fn button(&self) -> &'static str {
         match self {
             Self::Streaming | Self::Code(..) => tr!("Show session"),
             Self::Waking => tr!("Stop"),
-            Self::Reconnecting => tr!("Reconnecting…"),
             Self::Connecting => tr!("Connecting…"),
+            _ => tr!("Connect"),
         }
     }
 }
@@ -134,6 +152,8 @@ pub enum Change {
 
 pub struct List {
     live: HashMap<String, Live>,
+    probes: HashMap<String, State>,
+    pending: HashMap<String, Receiver<State>>,
     order: Order,
     releasing: Option<String>,
     tx: Sender<News>,
@@ -144,7 +164,10 @@ pub struct List {
 impl Default for List {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { live: HashMap::new(), order: Order::default(), releasing: None, tx, rx, errors: HashMap::new() }
+        Self {
+            live: HashMap::new(), probes: HashMap::new(), pending: HashMap::new(),
+            order: Order::default(), releasing: None, tx, rx, errors: HashMap::new(),
+        }
     }
 }
 
@@ -189,16 +212,16 @@ impl App {
         for name in &launch.connect {
             if let Some(i) = hosts.iter().position(|h| &h.address == name) {
                 *selected = i;
-                self.open(hosts, name, None);
+                self.open(hosts, name, None, launch.game_hz.as_deref());
             }
         }
         if let Some(address) = launch.address(hosts) {
-            self.open(hosts, &address, launch.code.as_deref());
+            self.open(hosts, &address, launch.code.as_deref(), launch.game_hz.as_deref());
             *selected = hosts.iter().position(|h| h.address == address).unwrap_or(0);
         }
     }
 
-    pub fn open(&mut self, hosts: &mut Vec<Computer>, address: &str, mut code: Option<&str>) {
+    pub fn open(&mut self, hosts: &mut Vec<Computer>, address: &str, mut code: Option<&str>, game_hz: Option<&str>) {
         #[cfg(target_os = "linux")]
         if super::instance::stopping() { return; }
         if !hosts.iter().any(|h| h.address == address) {
@@ -209,15 +232,40 @@ impl App {
         let token = self.activation.as_mut().and_then(|d| d.token());
         #[cfg(not(target_os = "linux"))]
         let token = None;
-        if let Err(message) = self.streams.open(address, code, token) {
+        if let Err(message) = self.streams.open(address, code, token, game_hz) {
             self.streams.errors.insert(address.into(), tr!("Couldn’t connect: {message}", message = message));
         }
     }
 }
 
 impl List {
-    pub fn state(&self, address: &str) -> Option<&State> {
-        Some(&self.live.get(address)?.state)
+    pub fn state(&self, address: &str) -> &State {
+        self.live.get(address).map(|l| &l.state).or_else(|| self.probes.get(address)).unwrap_or(&State::Checking)
+    }
+
+    pub fn probe(&mut self, hosts: &[Computer], due: bool) {
+        self.pending.retain(|address, rx| match rx.try_recv() {
+            Ok(state) => {
+                if !self.live.contains_key(address) { self.probes.insert(address.clone(), state); }
+                false
+            }
+            Err(e) => e == mpsc::TryRecvError::Empty,
+        });
+        if !due { return; }
+        for h in hosts {
+            if self.live.contains_key(&h.address) || self.pending.contains_key(&h.address) { continue; }
+            let address = h.address.clone();
+            let (tx, rx) = mpsc::channel();
+            self.pending.insert(address.clone(), rx);
+            std::thread::spawn(move || {
+                let (up, ms) = super::bridge::probe(&address);
+                let _ = tx.send(if up == 1 { State::Ready(ms) } else { State::Unreachable });
+            });
+        }
+    }
+
+    pub fn renamed(&self, address: &str) {
+        if let Some(live) = self.live.get(address) { let _ = live.send.send("rename".into()); }
     }
 
     pub fn find(&self, typed: String) {
@@ -225,7 +273,7 @@ impl List {
         std::thread::spawn(move || { let _ = tx.send(News::Found(laminar_live::viewer::find(&typed))); });
     }
 
-    fn open(&mut self, address: &str, code: Option<&str>, token: Option<String>) -> Result<()> {
+    fn open(&mut self, address: &str, code: Option<&str>, token: Option<String>, game_hz: Option<&str>) -> Result<()> {
         if let Some(live) = self.live.get(address) {
             let line = match live.state {
                 State::Waking => "close".into(),
@@ -235,9 +283,12 @@ impl List {
             return Ok(());
         }
         self.errors.remove(address);
-        let mut cmd = Command::new(std::env::current_exe()?);
+        let mut cmd = Command::new(program()?);
         cmd.arg(format!("--session={address}")).env("LAMINAR_LIST", "1");
+        // A second launch can ask the running list for a different rate.
+        if let Some(hz) = game_hz { cmd.arg(format!("--game-hz={hz}")); }
         cmd.args(std::env::args().skip(1).filter(|a| {
+            if game_hz.is_some() && a.starts_with("--game-hz=") { return false; }
             !matches!(a.as_str(), "--computer" | "--studio") && !["--computer=", "--studio=", "--connect=", "--code="].iter().any(|o| a.starts_with(o))
         }));
         if let Some(code) = code {
@@ -262,6 +313,7 @@ impl List {
             }
         });
         let child = Arc::new(Mutex::new(child));
+        self.probes.remove(address);
         self.live.insert(address.into(), Live { state: State::Connecting, send, pairing, child: Some(child.clone()) });
         let (tx, address) = (self.tx.clone(), address.to_owned());
         std::thread::spawn(move || {
@@ -351,8 +403,7 @@ impl List {
                 live.state = match other {
                     Report::Connecting | Report::Reconnecting if live.state == State::Waking => State::Waking,
                     // The greeter answered. The computer is already awake.
-                    Report::Connecting | Report::SignedIn => State::Connecting,
-                    Report::Reconnecting => State::Reconnecting,
+                    Report::Connecting | Report::Reconnecting | Report::SignedIn => State::Connecting,
                     Report::Waking => State::Waking,
                     Report::Code { code, seconds } => State::Code(code, Instant::now() + Duration::from_secs(seconds.into())),
                     Report::Connected => {
@@ -394,6 +445,11 @@ impl List {
 
     pub fn preview(&mut self, hosts: &[Computer], screen: &str) {
         for (i, h) in hosts.iter().enumerate() {
+            match h.name.as_str() {
+                "Workshop" => { self.probes.insert(h.address.clone(), State::Ready(9)); } // English
+                "Office PC" => { self.probes.insert(h.address.clone(), State::Unreachable); } // English
+                _ => {}
+            }
             let state = match (screen, i) {
                 ("streaming", 0 | 1) => State::Streaming,
                 ("connecting", 0) => State::Connecting,
@@ -444,7 +500,7 @@ fn focus_and_retries_follow_the_lines_from_each_process() {
     let (a, b, c) = (add("a"), add("b"), add("c"));
     let mut line = |a: &str, text: &str| {
         list.line(a.into(), serde_json::from_str(text).unwrap());
-        list.state(a).map(|s| s.word().to_owned()).unwrap_or_default()
+        list.state(a).word(None)
     };
     assert_eq!(line("a", r#"{"event":"code","code":"0123","seconds":180,"ssh":{}}"#), "0123");
     line("a", r#"{"event":"connecting"}"#);
@@ -471,10 +527,10 @@ fn showing_or_stopping_a_stream_never_opens_another() {
     let mut list = List::default();
     let (send, rx) = mpsc::channel();
     list.live.insert("one".into(), Live { send, state: State::Streaming, pairing: false, child: None });
-    list.open("one", None, Some("token".into())).unwrap();
-    list.open("one", None, None).unwrap();
+    list.open("one", None, Some("token".into()), None).unwrap();
+    list.open("one", None, None, None).unwrap();
     list.line("one".into(), Report::Waking);
-    list.open("one", None, None).unwrap();
+    list.open("one", None, None, None).unwrap();
     assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["show token", "show", "close"]);
     assert_eq!(list.live.len(), 1);
     let end = serde_json::from_str(r#"{"event":"ended","pair":true,"error":"forgotten"}"#).unwrap();
@@ -501,4 +557,40 @@ fn only_the_latest_window_gets_the_mic_after_release_or_exit() {
     assert!(b.try_recv().is_err());
     list.line("c".into(), Report::Ended { error: None, pair: false });
     assert_eq!(b.try_recv().unwrap(), "front");
+}
+
+/// This program's file. After an update it is the new one at the same place,
+/// which Linux calls "… (deleted)" for a program that was started before.
+pub fn program() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(exe.to_str().and_then(|e| e.strip_suffix(" (deleted)")).map(Into::into).unwrap_or(exe))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_shows_the_session_before_any_probe() {
+        let mut list = List::default();
+        let hosts = ["Workshop", "Office PC", "Living room"].map(|name| Computer {
+            address: name.into(), name: name.into(), ..Default::default()
+        });
+        list.preview(&hosts, "");
+        assert_eq!(list.state("Workshop").word(None), "Ready · 9 ms");
+        assert_eq!(list.state("Office PC").word(None), "Unreachable");
+        for (seconds, ago) in [(59, "59s"), (60, "1m"), (7200, "2h"), (86400, "1d")] {
+            assert_eq!(list.state("Office PC").word(Some(seconds)), format!("Unreachable · seen {ago} ago"));
+        }
+        assert_eq!(list.state("Living room").word(None), "Checking…");
+        let (tx, rx) = mpsc::channel();
+        list.pending.insert("Workshop".into(), rx);
+        list.preview(&hosts, "connecting");
+        assert_eq!(list.state("Workshop").word(None), "Connecting…");
+        tx.send(State::Unreachable).unwrap();
+        list.probe(&[], false);
+        list.line("Workshop".into(), Report::Connected);
+        assert_eq!(list.state("Workshop").word(None), "Connected");
+        assert_eq!(list.probes["Workshop"], State::Ready(9));
+    }
 }

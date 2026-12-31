@@ -44,15 +44,14 @@ Conflicts: laminar-host
 Replaces: laminar-host
 Provides: laminar-host
 Depends: $needs, systemd, pkexec, sudo, xkb-data, x11-xserver-utils, pulseaudio-utils, curl
-Recommends: libopenh264-8 | libopenh264-7, xcvt, iproute2, libva-drm2, libdecor-0-0, libgles2, libasound2t64 | libasound2, libdbus-1-3, libudev1
+Recommends: libopenh264-8 | libopenh264-7, xcvt, iproute2, libva-drm2, libdecor-0-0, libdecor-0-plugin-1-gtk, libgles2, libasound2t64 | libasound2, libdbus-1-3, libudev1
 Suggests: nvidia-settings
 Section: net
 Priority: optional
 Homepage: https://github.com/anantn/laminar
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Description: Use another computer or share this desktop with your own devices
- Open Laminar to use another computer. Run "laminar" in a terminal
- to share this computer's screen on X11 or Wayland.
+ Open Laminar to use another computer or share this one.
 T
 cat >"$root/DEBIAN/postinst" <<'T'
 #!/bin/sh
@@ -71,8 +70,7 @@ if [ -d /run/udev ]; then
   udevadm trigger --subsystem-match=misc || true
 fi
 if [ -z "$2" ]; then
-  echo "Open Laminar or run laminar-viewer to use another computer."
-  echo "To share this computer, run laminar in a terminal."
+  echo "Open Laminar to use another computer or share this one."
 fi
 echo "If sharing is on, Laminar usually switches to the new version automatically when no device is connected. To switch now, run laminar."
 T

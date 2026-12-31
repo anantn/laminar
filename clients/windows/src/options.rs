@@ -6,7 +6,7 @@
 /// Options without a value, then those that take one (`--name=value`).
 const PLAIN: &[&str] = &[
     "bridge", "computer", "cpu-video", "ctrl-cmd", "deck", "fullscreen", "paced", "probe-video",
-    "reduce-motion", "strict", "studio", "ui-admin", "ui-closed", "ui-linux", "ui-mac", "ui-marks", "ui-mic-none", "ui-mic-on", "ui-mic-waits", "ui-more", "ui-pad",
+    "reduce-motion", "strict", "studio", "this-computer", "ui-admin", "ui-closed", "ui-light", "ui-linux", "ui-mac", "ui-marks", "ui-mic-none", "ui-mic-on", "ui-mic-waits", "ui-more", "ui-pad",
     "ui-toast", "vsync", "win-cmd", "windowed",
 ];
 const VALUED: &[&str] = &[
@@ -65,8 +65,8 @@ mod tests {
                 let rest = &text[i + 3..];
                 let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(rest.len());
                 let name = &rest[..end];
-                // The bridge gives the host an option of its own.
-                if name.is_empty() || name == "{name" || text[..i].ends_with("host.arg(") {
+                // Options passed to the host and systemctl.
+                if name.is_empty() || name == "{name" || text[..i].ends_with("host.arg(") || (path.ends_with("share.rs") && matches!(name, "user" | "newer" | "choices")) {
                     continue;
                 }
                 if rest[end..].starts_with('=') { valued.insert(name.to_owned()) } else { plain.insert(name.to_owned()) };

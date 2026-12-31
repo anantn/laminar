@@ -20,9 +20,7 @@ fi
 install -Dm644 $here/laminar.service "$root/usr/lib/systemd/user/laminar.service"
 install -Dm644 $here/50-laminar.preset "$root/usr/lib/systemd/user-preset/50-laminar.preset"
 install -Dm644 $here/60-laminar.rules "$root/usr/lib/udev/rules.d/60-laminar.rules"
-install -Dm644 $here/com.dreambard.laminar.host.desktop "$root/usr/share/applications/com.dreambard.laminar.host.desktop"
-install -Dm644 clients/deck/flatpak/icon-256.png "$root/usr/share/icons/hicolor/256x256/apps/com.dreambard.laminar.host.png"
-sed 's/^Exec=.*/Exec=laminar-viewer/' clients/deck/flatpak/com.dreambard.laminar.desktop |
+sed 's/^Exec=.*/Exec=laminar-viewer/; s/^Comment=.*/Comment=Use your computers and share this one/' clients/deck/flatpak/com.dreambard.laminar.desktop |
   install -Dm644 /dev/stdin "$root/usr/share/applications/com.dreambard.laminar.desktop"
 install -Dm644 clients/deck/flatpak/icon-256.png "$root/usr/share/icons/hicolor/256x256/apps/com.dreambard.laminar.png"
 tools/speech.sh linux "$root/usr/lib/laminar/speech-0.6.0"

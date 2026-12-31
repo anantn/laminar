@@ -20,6 +20,15 @@ int main() {
     return true;
   }));
 
+  // Nor may it end while a new device shows its code.
+  wait(r);
+  Renew::asked(180);
+  assert(!r.check("new", no, no, starts));
+  Renew::asked(0);
+  wait(r);
+  assert(!r.check("new", no, no, [](const auto &) { return Renew::asked(180), true; }));
+  Renew::asked(0);
+
   std::barrier line(2);
   auto meet = [&] { line.arrive_and_wait(); };
   int sessions = 0, restarts = 0;

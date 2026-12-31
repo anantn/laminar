@@ -1197,7 +1197,7 @@ public sealed partial class MainWindow : Window
             status.Devices[0].LastSeen = (ulong)DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds();
             status.Devices[1].LastSeen = (ulong)DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds();
         }
-        if (screen is "share-ready" or "share-login-on" or "share-login-update" or "share-ask" or "share-ask-admin" or "share-pending" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
+        if (screen is "share-ready" or "share-first" or "share-login-on" or "share-login-update" or "share-ask" or "share-ask-admin" or "share-pending" or "share-more" or "share-needs") status.Dictation = new() { Total = status.Dictation.Total };
         if (screen == "share-dictation-ready") (status.Dictation.State, status.Dictation.Have) = ("ready", status.Dictation.Total);
         if (screen == "share-dictation-failed") (status.Dictation.State, status.Dictation.Why) = ("failed", "Connection lost."); // English
         status.LoginPossible = true;
@@ -1206,6 +1206,7 @@ public sealed partial class MainWindow : Window
         if (screen == "share-more") status.Login.Keys[status.Devices[1].Id] = "preview";
         if (screen == "share-news") status.News = [new() { By = "Sam’s iPhone", Name = "Sam’s Apple TV" }];
         if (screen is "share-ask" or "share-ask-admin") status.Requests = [new() { Id = 3, Name = "Sam’s Apple TV", Address = "192.168.1.77", Via = "network" }];
+        if (screen == "share-first") status.Devices.Clear();
         if (screen == "share-alone") (status.Addresses, status.Waiting) = ([], "tailscale"); // nobody can reach this PC yet
         // Reachable, but not at the address it kept, or not on this network.
         if (screen is "share-moved" or "share-public") status.Waiting = screen == "share-moved" ? "address" : "public";
@@ -1406,8 +1407,9 @@ public sealed partial class MainWindow : Window
         SoundSwitch.IsOn = st.Audio;
         loading = false;
         DeviceList.Children.Clear();
-        if (st.Devices.Count == 0)
-            DeviceList.Children.Add(Row("\uE8EA", T("Open Laminar on another device and choose this PC."), "", null, false));
+        DeviceHead.Visibility = DeviceCard.Visibility = Shown(st.Devices.Count > 0);
+        // Nothing has paired yet, and a device could now.
+        FirstNote.Visibility = Shown(st.Devices.Count == 0 && st.Requests.Count == 0 && st.Addresses.Count > 0 && st.AllowPairing);
         var login = LetIn.Paired;
         foreach (var d in st.Devices)
         {

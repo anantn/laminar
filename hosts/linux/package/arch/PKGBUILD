@@ -13,7 +13,7 @@ makedepends=(git cargo python cmake ninja pkgconf ffmpeg ffnvcodec-headers libdr
 depends=(libdrm polkit sudo xkeyboard-config glibc gcc-libs libx11 libxext libxfixes libxtst libxdamage libxres libpulse libva libglvnd
   libxkbcommon libpipewire libei systemd-libs wayland vulkan-icd-loader hicolor-icon-theme
   bash coreutils gawk grep sed tar gzip util-linux systemd iproute2 curl xorg-xrandr libxcvt
-  'sdl3>=3.4' libavcodec.so libavutil.so libswscale.so libxcb)
+  'sdl3>=3.4' libdecor libavcodec.so libavutil.so libswscale.so libxcb)
 optdepends=('nvidia-utils: encode and decode on an NVIDIA card'
   'nvidia-settings: X11 on an NVIDIA card, to see pages that are flipped'
   'mesa: encode and decode on an AMD card' 'intel-media-driver: encode and decode on an Intel card'

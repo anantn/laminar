@@ -1,7 +1,7 @@
 //! One computer's sessions on Linux and the Deck: a list, and a closer look at
 //! one of them. The order and words are the same on every viewer. All of it works from a controller, a keyboard, a
 //! mouse or fingers.
-use super::{Key, past::Gist, past::Past, ui::*};
+use super::{Key, past::Gist, past::Past, shell::fit, ui::*};
 use anyhow::Result;
 use laminar_live::texts::number;
 use laminar_live::history::{Column, Session, Verdict, bound};
@@ -274,6 +274,10 @@ impl Sessions {
         false
     }
 
+    pub fn asking(&self) -> bool {
+        self.ask != Ask::Nothing
+    }
+
     /// The list shows, and asks nothing.
     pub fn listing(&self) -> bool {
         self.open.is_none() && self.ask == Ask::Nothing
@@ -457,26 +461,33 @@ impl Sessions {
         let (x, w) = (left + 24., w - left - 48.);
         hits.push((FRect::new(left + 8., 8., 160., 36.), Tap::Back));
         p.text(c, "‹", x, 11., Font::Semi(18), HAZE)?;
-        let wide = p.text(c, &self.name, x + 20., 14., Font::Semi(15), MIST)?;
-        p.text(c, &format!(" / {}", tr!("Sessions")), x + 20. + wide, 14., Font::Ui(15), HAZE)?;
+        let tail = fit(p, &format!(" / {}", tr!("Sessions")), Font::Ui(15), w / 2.)?;
+        let room = w - 20. - p.measure(&tail, Font::Ui(15))?.0;
+        let name = fit(p, &self.name, Font::Semi(15), room)?;
+        let wide = p.text(c, &name, x + 20., 14., Font::Semi(15), MIST)?;
+        p.text(c, &tail, x + 20. + wide, 14., Font::Ui(15), HAZE)?;
         match &self.open {
             Some(o) => self.session(c, p, o, x, w, h, pad, hits),
             None => self.list(c, p, x, w, h, hits),
         }
     }
     fn list(&self, c: &mut WindowCanvas, p: &mut Painter, left: f32, w: f32, h: f32, hits: &mut Vec<(FRect, Tap)>) -> Result<()> {
-        p.text(c, &tr!("Sessions with {name}", name = self.name), left, 48., Font::Semi(20), MIST)?;
+        let title = fit(p, &tr!("Sessions with {name}", name = self.name), Font::Semi(20), w)?;
+        p.text(c, &title, left, 48., Font::Semi(20), MIST)?;
         let on = laminar_live::logs();
         let text = if on { tr!("Keep session logs: on") } else { tr!("Keep session logs: off") };
-        let (tw, _) = p.measure(text, Font::Ui(13))?;
-        p.text(c, text, left + w - tw, 54., Font::Ui(13), if on { HAZE } else { AMBER })?;
-        hits.push((FRect::new(left + w - tw - 12., 42., tw + 24., 40.), Tap::Logs));
+        let text = fit(p, text, Font::Ui(13), w)?;
+        let tw = p.measure(&text, Font::Ui(13))?.0;
+        let y = if p.measure(&title, Font::Semi(20))?.0 + tw + 24. > w { 76. } else { 54. };
+        p.text(c, &text, left + w - tw, y, Font::Ui(13), if on { HAZE } else { AMBER })?;
+        hits.push((FRect::new(left + w - tw - 12., y - 12., tw + 24., 40.), Tap::Logs));
         if !self.problem.is_empty() {
             p.text(c, &self.problem, left, h - 26., Font::Ui(13), CORAL)?;
         }
         if self.all.is_empty() {
             p.center_text(c, tr!("No sessions yet"), left + w / 2., h * 0.4, Font::Semi(20), MIST)?;
             let text = tr!("Connect to {name} to see your sessions here.", name = self.name);
+            let text = fit(p, &text, Font::Ui(14), w)?;
             return p.center_text(c, &text, left + w / 2., h * 0.4 + 34., Font::Ui(14), HAZE);
         }
         let (tall, top) = (60., 104.);
@@ -745,6 +756,7 @@ impl Sessions {
         let mut end = top;
         for (i, (name, host)) in [(tr!("{name} (sending)", name = self.name), true), (tr!("This device (receiving)").into(), false)].into_iter().enumerate() {
             let x = left + i as f32 * half;
+            let name = fit(p, &name, Font::Semi(14), half - 12.)?;
             p.text(c, &name, x, top + 6., Font::Semi(14), MIST)?;
             let mut facts: Vec<(String, String)> = s.ran_on(host).iter().map(|f| (f.0.to_string(), f.1.to_string())).collect();
             let (cpu, gpu, app) = if host { (sum.host_cpu, sum.host_gpu, sum.host_app) } else { (sum.cpu, sum.gpu, sum.app) };
@@ -895,7 +907,7 @@ fn short(v: f32) -> String {
 fn bar(c: &mut WindowCanvas, k: f32, x: f32, y: f32, w: f32, h: f32, ink: Color) {
     if w > 0. && h > 0. {
         c.set_blend_mode(BlendMode::Blend);
-        c.set_draw_color(ink);
+        c.set_draw_color(themed(ink));
         let _ = c.fill_rect(FRect::new(x * k, y * k, w * k, h * k));
     }
 }
@@ -924,7 +936,7 @@ fn trace(c: &mut WindowCanvas, k: f32, r: FRect, all: &[Column], value: impl Fn(
     }
     let areas = area.map(|ink| (areas, ink));
     for (quads, ink) in areas.into_iter().chain([(lines, ink)]) {
-        let color: FColor = ink.into();
+        let color: FColor = themed(ink).into();
         let points = quads.iter().flatten().map(|p| Vertex {
             position: FPoint::new(p.0 * k, p.1 * k),
             color,

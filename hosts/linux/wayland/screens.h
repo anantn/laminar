@@ -1,12 +1,14 @@
 // Which monitors the viewer can choose, and the one that belongs to the session.
 #pragma once
 #include "../monitors.h"
+#include "../reach.h"
 #include "../screens.h"
 #include "apps.h"
 #include "layout.h"
 #include "beside.h"
 
 static const char *beside = nullptr;
+static bool viewOnly = false;
 
 struct Screens : Return, Layout {
   StartIn *apps = nullptr;
@@ -128,12 +130,13 @@ struct Screens : Return, Layout {
           for (auto &o : desk->outputs)
             if (s.x == o->x && s.y == o->y) { s.id = o->id; break; }
       if (!beside && !Beside::offer(*own)) return false;
-      if (!beside && !managed) {
+      if (!beside && !viewOnly && !managed) {
         own->clip = live_clip_portal(live, own->enabled);
         own->listen();
       }
     }
-    if (!previous && !beside && (direct || managed) && live_clipboard(live, getenv("WAYLAND_DISPLAY") ?: "wayland-0") < 0)
+    Reach::watchOnly = !direct && !beside && !viewOnly && own->watchOnly;
+    if (!previous && !beside && !viewOnly && (direct || managed) && live_clipboard(live, getenv("WAYLAND_DISPLAY") ?: "wayland-0") < 0)
       fprintf(stderr, "No clipboard\n");
     std::lock_guard lock(mutex);
     allowed.clear();

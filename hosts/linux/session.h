@@ -1,6 +1,7 @@
 // One viewer on a Linux desktop. The host supplies its mouse, keyboard and pointer.
 #pragma once
 #include "Feel.h"
+#include "reach.h"
 #include "audio.h"
 #include "mic.h"
 #include "pad.h"
@@ -11,7 +12,7 @@ template <class Host> struct Session {
   explicit Session(Live *l) : live(l) {}
   Live *live;
   Pads pads;
-  Monitor audio;
+  std::optional<Monitor> audio;
   Microphone mic;
   Listeners apps;
   DefaultSource source;
@@ -42,19 +43,26 @@ template <class Host> struct Session {
     live_microphone(live, !beside && mic.ready() ? 2 : 0);
   }
 
-  int poll(Capture &capture, uint64_t now, bool sound = true) {
+  int poll(Capture &capture, uint64_t now) {
     auto clock = Clock::now();
     if (clock - checked > std::chrono::seconds(1)) {
       checked = clock;
       static_cast<Host *>(this)->check();
       pads.expire(clock);
     }
-    // Sound is optional: on a Pulse error, keep the picture and reconnect.
-    if (sound && clock >= soundRetry && !audio.pump(live)) {
-      if (soundRetry == Clock::time_point{}) fprintf(stderr, "No sound: Pulse monitor unavailable, trying again every second\n");
-      audio.~Monitor();
-      new (&audio) Monitor();
-      soundRetry = clock + std::chrono::seconds(1);
+    // Even if sound came back on between polls, discard what Pulse kept.
+    if (Reach::discardAudio) {
+      audio.reset();
+      soundRetry = {};
+      Reach::discardAudio = false;
+    }
+    if (Reach::audio && clock >= soundRetry) {
+      if (!audio) audio.emplace();
+      if (!audio->pump(live, &Reach::discardAudio)) {
+        if (soundRetry == Clock::time_point{}) fprintf(stderr, "No sound: Pulse monitor unavailable, trying again every second\n");
+        audio.reset();
+        soundRetry = clock + std::chrono::seconds(1);
+      }
     }
     mic.pump(live, now);
     if (live_mic_use(live, -1) >= 0) live_mic_use(live, apps.now(now)), source.follow(live_mic_wanted(live) == 1, apps.name);

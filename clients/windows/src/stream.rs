@@ -845,6 +845,11 @@ impl App {
             viewer.mic_switch(self.voice && self.parent.front);
             // An app there began or stopped listening: open or close at once.
             let listening = Self::listening(viewer, input.focused);
+            if locked.name != self.v1_host {
+                locked.name.clone_from(&self.v1_host);
+                self.title(&hud);
+                input.dirty = true;
+            }
             let changed = std::mem::take(&mut self.parent.changed);
             if listening != used || changed {
                 if changed && !self.parent.front { locked.leave_windows(); }

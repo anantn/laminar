@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+accesskit = "0.25"
 anyhow = "1"
 laminar-live = { path = "../../core/live" }
 sdl3 = { version = "0.23", features = ["hidapi"] } # controllers' motion sensors
@@ -24,6 +25,7 @@ sdl3 = { version = "0.23", features = ["static-link"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_Security_Cryptography", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+accesskit_unix = "0.24"
 libc = "0.2"
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }

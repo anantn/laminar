@@ -7,6 +7,7 @@ use std::{io::BufRead, sync::mpsc::{self, Receiver}};
 enum Command {
     Front(bool),
     Show(String),
+    Rename,
     Close,
 }
 
@@ -16,6 +17,7 @@ fn read(lines: impl BufRead, extra: bool, mut send: impl FnMut(Command)) {
             "close" => return send(Command::Close),
             "front" if !extra => send(Command::Front(true)),
             "behind" if !extra => send(Command::Front(false)),
+            "rename" => send(Command::Rename),
             "show" => send(Command::Show(String::new())),
             _ if line.starts_with("show ") => send(Command::Show(line[5..].to_owned())),
             _ => {}
@@ -80,6 +82,11 @@ impl App {
                         #[cfg(target_os = "linux")]
                         emit(json!({"event":"behind"}));
                     }
+                }
+                Command::Rename => {
+                    super::shell::renamed(&self.v1_address);
+                    self.v1_host = super::shell::short(&self.v1_address);
+                    let _ = self.canvas.window().set_title(&self.v1_host);
                 }
                 Command::Show(token) => {
                     let window = self.canvas.window_mut();

@@ -30,7 +30,10 @@ fi
 g++ -std=c++20 -O3 ${CPPFLAGS:-} -I"$dir" -Icore/live/include -I. tests/conform/linux_capture.cpp \
   -lX11 -lXext -ldl -pthread -o "$dir/capture" && "$dir/capture" & check=$!
 cargo build --release --locked -p laminar-live --lib
+# The packages have libsystemd for Wayland. X11 can also build without it.
+bus=()
+if pkg-config --exists libsystemd; then bus=(-DLAMINAR_NOTIFICATIONS -lsystemd); fi
 g++ -std=c++20 -O3 -Wall -Wextra ${CPPFLAGS:-} -I"$dir" -Icore/live/include hosts/linux/main.cpp \
   target/release/liblaminar_live.a -lX11 -lXext -l:libXtst.so.6 -l:libXfixes.so.3 \
-  -l:libpulse.so.0 -ldl -pthread -o "$dir/laminar"
+  -l:libpulse.so.0 "${bus[@]}" -ldl -pthread -o "$dir/laminar"
 wait $check

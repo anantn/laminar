@@ -45,7 +45,7 @@ esac'''),  # Stop before the wrapper waits for the service.
         calls = Path(home, "calls").read_text().splitlines()
         assert (question in said) == ask, said
         if ask:
-            assert 0 <= said.find("laminar-viewer") < said.index(question), said
+            assert 0 <= said.find("Open Laminar to use another computer") < said.index(question), said
         if start:
             assert run.returncode == 42 and "--user enable --quiet laminar.service" in calls, calls
         else:

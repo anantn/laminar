@@ -24,6 +24,7 @@ struct Portal {
   uint32_t node = 0; // where absolute motion lands
   bool over = false;          // the person or the desktop ended it
   bool refused = false;       // the person said no
+  bool watchOnly = false;     // the desktop withheld the mouse or keyboard
   bool shared = false;        // another viewer window uses this connection
   unsigned asked = 0;
 
@@ -231,7 +232,8 @@ struct Portal {
     if (!started) return false;
     std::erase_if(screens, [=](auto &s) { return s.type != type && (extra || s.type); });
     if (screens.empty() || (extra && (screens.front().id.empty() || !(allowed & 2)))) return false;
-    if (allowed != (allowed | 3)) fprintf(stderr, "The desktop lets Laminar show the screen, but not use %s\n", allowed & 1 ? "the mouse" : allowed & 2 ? "the keyboard" : "mouse and keyboard");
+    watchOnly = (allowed & 3) != 3;
+    if (watchOnly) fprintf(stderr, "The desktop lets Laminar show the screen, but not use %s\n", allowed & 1 ? "the mouse" : allowed & 2 ? "the keyboard" : "mouse and keyboard");
     if (!extra && !managed && !enabled) fprintf(stderr, "Sharing without the clipboard. To ask for it, run laminar ask or laminar-wayland --ask at this computer.\n");
     // Each token is good once. Keep the old file until a new yes is on disk.
     bool saved = false;

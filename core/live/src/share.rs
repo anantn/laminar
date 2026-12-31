@@ -86,6 +86,12 @@ pub struct Status {
     pub news: Vec<crate::gate::News>,
     pub allow_pairing: bool,
     pub audio: bool,
+    /// A host started without sound, whose switch would do nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_audio: bool,
+    /// The desktop granted screen sharing without full mouse and keyboard access.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub watch_only: bool,
     pub devices: Vec<Device>,
     /// What sharing needs from this computer, in the order it is asked for.
     pub steps: Vec<Step>,
@@ -1259,6 +1265,16 @@ mod tests {
             dictation: Dictation { state: "downloading".into(), have: 135_198_816, total: 540_795_264, why: String::new() },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn watch_only_is_sent_only_when_true() {
+        let old: Status = serde_json::from_str("{}").unwrap();
+        assert!(!old.watch_only);
+        assert!(serde_json::to_value(old).unwrap().get("watch_only").is_none());
+        let st: Status = serde_json::from_str(r#"{"watch_only":true}"#).unwrap();
+        assert!(st.watch_only);
+        assert_eq!(serde_json::to_value(st).unwrap()["watch_only"], true);
     }
 
     #[test]

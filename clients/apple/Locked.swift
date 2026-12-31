@@ -174,7 +174,11 @@ extension Computer {
   var loginChanged: String {
     T("\(title) looks like a different computer. Remove it here and pair again.")
   }
-  var loginOff: String { T("Turn on “Sign in remotely” on \(title), then connect once.") }
+  /// Only some Linux computers have the switch, and they don't say.
+  var loginOff: String {
+    canSignIn ? T("Turn on “Sign in remotely” on \(title), then connect once.")
+      : T("If Laminar on \(title) has this setting, turn it on there, then connect once.")
+  }
 
   /// An address without its port, as the second connection has its own.
   static func bare(_ address: String) -> String {

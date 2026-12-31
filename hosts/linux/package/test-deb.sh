@@ -28,24 +28,36 @@ for so in X11 X11-xcb Xcursor Xext Xfixes Xi Xrandr Xss Xtst wayland-client wayl
   grep -Fm1 "lib$so.so." "$tmp/cache"
 done
 
+# The release test needs no download from a previous release.
+stand_in() {
+  local dir=$tmp/$1
+  mkdir -p "$dir/DEBIAN"
+  cp --parents /usr/bin/laminar "$lib"/laminar-* "$unit" "$dir"
+  old_menu "$dir"
+  touch "$dir/usr/bin/$1.old"
+  cat >"$dir/DEBIAN/control" <<T
+Package: $1
+Version: 0.13
+Architecture: amd64
+Maintainer: The Laminar authors <hello@laminardesktop.org>
+Description: Previous package for the installation test
+T
+  dpkg-deb -b "$dir" "$dir.deb"
+}
+stand_in "$name"
 if [[ -n ${2:-} ]]; then
   old=$(realpath "$2")
   [[ $(dpkg-deb -f "$old" Package) == laminar-host ]]
 else
-  # The release test needs no download from a previous release.
-  mkdir -p "$tmp/old/DEBIAN"
-  cp --parents /usr/bin/laminar "$lib"/laminar-* "$unit" "$tmp/old"
-  touch "$tmp/old/usr/bin/laminar-host.old"
-  cat >"$tmp/old/DEBIAN/control" <<'T'
-Package: laminar-host
-Version: 0.13
-Architecture: amd64
-Maintainer: The Laminar authors <hello@laminardesktop.org>
-Description: Previous host for the installation test
-T
-  old=$tmp/host.deb
-  dpkg-deb -b "$tmp/old" "$old"
+  stand_in laminar-host
+  old=$tmp/laminar-host.deb
 fi
+apt-get purge -qy "$name"
+check_removed
+install_deb "$tmp/$name.deb"
+install_deb "$deb"
+[[ ! -e /usr/bin/$name.old ]]
+check_files
 apt-get purge -qy "$name"
 check_removed
 install_deb "$old"

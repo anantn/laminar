@@ -618,6 +618,39 @@ pub(super) extern "C" fn live_stop_asking() {
 pub(super) extern "C" fn live_show_code(l: &mut Live) {
     l.gate.requested = l.host;
 }
+/// Linux starts every listener on a port with the same saved identity, even before pairing.
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+pub extern "C" fn live_host_identity(s: &mut Settings) -> i32 {
+    status(|| {
+        ensure!(s.length == 0);
+        s.store(&pair::Vault::new(laminar_net::identity()?).bytes()?)?;
+        Ok(1)
+    })
+}
+/// A recreated 0.15 list at the same path can belong to another host.
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+pub extern "C" fn live_same_host(a: &Settings, b: &Settings) -> i32 {
+    status(|| {
+        let host: pair::Vault = serde_json::from_slice(a.credentials()?)?;
+        Ok(host.same_host(b.credentials()?)? as i32)
+    })
+}
+/// Update the 0.15 copy without publishing its stale list to running sessions.
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+pub extern "C" fn live_remove_copy(s: &mut Settings, before: &Settings, after: &Settings) -> i32 {
+    status(|| {
+        let was: pair::Vault = serde_json::from_slice(before.credentials()?)?;
+        if !was.same_host(s.credentials()?)? { return Ok(0); }
+        let now: pair::Vault = serde_json::from_slice(after.credentials()?)?;
+        let ids: Vec<_> = was.contacts().map(|c| c.id).filter(|id| !now.has(*id)).collect();
+        let Some(saved) = pair::Vault::without(s.credentials()?, &ids)? else { return Ok(0) };
+        s.store(&saved)?;
+        Ok(1)
+    })
+}
 /// Write viewer IDs and names only. Output must have room for 8192 bytes.
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn live_viewers(s: &Settings, out: *mut c_char) -> i32 {
