@@ -44,9 +44,11 @@ struct Software {
     put(0, 0);
     for (unsigned x = 1; x < w / 2; ++x) put(x, 4);
   }
+#if defined(__x86_64__) || defined(__i386__)
   __attribute__((target("avx2"))) static void fast(const uint8_t *a, const uint8_t *b, uint8_t *y, uint8_t *z, uint8_t *u, uint8_t *v, unsigned w, bool pairs) {
     pairs ? two(a, b, y, z, u, v, w, true) : two(a, b, y, z, u, v, w, false);
   }
+#endif
   static void slow(const uint8_t *a, const uint8_t *b, uint8_t *y, uint8_t *z, uint8_t *u, uint8_t *v, unsigned w, bool pairs) {
     two(a, b, y, z, u, v, w, pairs);
   }
@@ -62,7 +64,11 @@ struct Software {
       }
       pixels = small.data(), stride = size_t(w) * 4;
     }
+#if defined(__x86_64__) || defined(__i386__)
     static const auto rows = __builtin_cpu_supports("avx2") ? fast : slow;
+#else
+    static const auto rows = slow;
+#endif
     auto y = planes.data(), u = y + size_t(w) * h, v = u + size_t(w) * h / 4;
     const unsigned across = pairs ? w : w / 2;
     for (unsigned i = 0; i < h; i += 2, pixels += 2 * stride)
