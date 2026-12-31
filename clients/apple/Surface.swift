@@ -78,41 +78,67 @@ private let shader = """
       return picture((v.uv-0.5)/view.zw+view.xy, canvas, movie, chroma, matrix, shift, over);
   }
 
-  struct Edge { float4 position [[position]]; float3 colour; float3 seam; };
+  struct Edge { float4 position [[position]]; float3 colour; float4 seam; };
   vertex Edge edge(uint i [[vertex_id]], uint bottom [[instance_id]],
                    texture2d<float> canvas [[texture(0)]], texture2d<float> movie [[texture(1)]],
                    texture2d<float> chroma [[texture(2)]], constant float4 &view [[buffer(0)]],
                    constant uint &matrix [[buffer(1)]], constant float2 &shift [[buffer(2)]],
-                   constant bool &over [[buffer(3)]], constant float3 &rows [[buffer(4)]]) {
+                   constant bool &over [[buffer(3)]], constant float4 &rows [[buffer(4)]]) {
       // First and last visible pixel centres, through the picture's own filter.
       float y = 0.5 / (rows.y - rows.x);
       float v = ((bottom ? 1 - y : y) - 0.5) / view.w + view.y;
       float4 sum = 0;
+      // A pair of vertices per column. Truncate the Gaussian at the visible sides.
+      float x = float(i >> 1) / 64;
+      float3 peak = 0, second = 0;
       const int taps = 32;
+      // Wide enough that rocks or icons become soft light. Calmer under the camera.
+      const float stride = rows.w * (bottom ? 0.0075 : 0.0165);
       for (int k = 0; k < taps; ++k) {
-          float u = ((k + 0.5) / taps - 0.5) / view.z + view.x;
+          float t = k + 0.5 - taps * 0.5;
+          // Sample pixel centres, staggering the stride across fine stripes.
+          float at = (floor(x * rows.w + stride * (t + fract(k * 0.618) - 0.5)) + 0.5) / rows.w;
+          if (at < 0 || at > 1) continue;
+          float u = (at - 0.5) / view.z + view.x;
           float3 c = picture(float2(u,v), canvas, movie, chroma, matrix, shift, over).rgb;
-          // Average in linear light. Limit the influence of isolated highlights.
+          // A single bright tap must not light up a whole column.
+          second = max(second, min(peak, c));
+          peak = max(peak, c);
+          // Average in linear light. Neither a highlight nor a dark pointer may take over.
           float3 light = select(c / 12.92, pow((c + 0.055) / 1.055, 2.4), c > 0.04045);
-          float weight = 1 / (0.05 + dot(light, float3(0.2126, 0.7152, 0.0722)));
+          float weight = exp(-0.5 * t * t / 36) / (0.3 + dot(light, float3(0.2126, 0.7152, 0.0722)));
           sum += weight * float4(light, 1);
       }
       float3 mean = sum.rgb / sum.a;
       float3 rgb = select(12.92 * mean, 1.055 * pow(mean, 1.0 / 2.4) - 0.055, mean > 0.0031308);
-      float row = bottom ? (i < 2 ? rows.y : rows.z) : (i < 2 ? 0 : rows.x);
-      float x = (i & 1) ? 1 : -1;
-      float distance = abs(row - (bottom ? rows.y : rows.x));
-      return {float4(x, 1 - 2 * row / rows.z, 0, 1), rgb, float3(view.x + x * 0.5 / view.z, v, distance)};
+      float height = bottom ? rows.z - rows.y : rows.x;
+      float d = (i & 1) ? height : 0;
+      float row = bottom ? rows.y + d : rows.x - d;
+      // As zoom consumes the foot, don't squeeze a dark line into the last few pixels.
+      float fade = bottom ? (d - 0.5) / max(height - 1, 44.0) : 0;
+      return {float4(2 * x - 1, 1 - 2 * row / rows.z, 0, 1), min(rgb, second),
+              float4((x - 0.5) / view.z + view.x, v, d, fade)};
   }
   fragment float4 strip(Edge e [[stage_in]], texture2d<float> canvas [[texture(0)]],
                         texture2d<float> movie [[texture(1)]], texture2d<float> chroma [[texture(2)]],
                         constant uint &matrix [[buffer(1)]], constant float2 &shift [[buffer(2)]],
                         constant bool &over [[buffer(3)]]) {
-      // Soften just the join. Never stretch a bright speck into a streak.
-      if (e.seam.z >= 9) return float4(e.colour, 1);
-      float3 c = picture(e.seam.xy, canvas, movie, chroma, matrix, shift, over).rgb;
-      float3 delta = clamp(c - e.colour, -0.12, 0.12);
-      return float4(e.colour + delta * (1 - smoothstep(0.0, 9.0, e.seam.z)), 1);
+      float3 rgb = e.colour;
+      float d = e.seam.z - 0.5;
+      float2 dx = dfdx(e.seam.xy) * clamp(0.4 * d, 1.0, 2.5);
+      if (d < 14) {
+          float3 c = picture(e.seam.xy, canvas, movie, chroma, matrix, shift, over).rgb;
+          // Match the seam exactly, but let a lone highlight die within two pixels.
+          float3 l = picture(saturate(e.seam.xy - dx), canvas, movie, chroma, matrix, shift, over).rgb;
+          float3 r = picture(saturate(e.seam.xy + dx), canvas, movie, chroma, matrix, shift, over).rgb;
+          float3 median = clamp(c, min(l, r), max(l, r));
+          float3 soft = clamp((l + 2 * c + r) / 4, min(median, rgb), max(median, rgb));
+          c = mix(c, soft, smoothstep(0.0, 2.0, d));
+          rgb = mix(c, rgb, smoothstep(0.0, 14.0, d));
+      }
+      // Stationary, achromatic dither breaks up 8-bit bands, even near black.
+      float noise = fract(52.982 * fract(dot(e.position.xy, float2(0.06711056, 0.00583715))));
+      return float4(rgb * (1 - smoothstep(0.0, 1.0, e.seam.w)) + (noise - 0.5) / 256, 1);
   }
   """
 /// Trial of how many pictures may be on their way to the glass, alternating
@@ -802,7 +828,8 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
       encoder.setFragmentBytes(&over, length: 1, index: 3)
       #if os(iOS)
       if let viewport, viewport.lowerBound > 0 || (foot == 0 && viewport.upperBound < drawable.texture.height) {
-        var limits = SIMD3<Float>(Float(viewport.lowerBound), Float(viewport.upperBound), Float(drawable.texture.height))
+        var limits = SIMD4<Float>(Float(viewport.lowerBound), Float(viewport.upperBound),
+                                  Float(drawable.texture.height), Float(drawable.texture.width))
         encoder.setRenderPipelineState(edgePipeline)
         encoder.setVertexTexture(canvas, index: 0)
         encoder.setVertexTexture(overlay, index: 1)
@@ -812,7 +839,7 @@ final class Surface: MTKView, CAMetalDisplayLinkDelegate, MTKViewDelegate {
         encoder.setVertexBytes(&shift, length: 8, index: 2)
         encoder.setVertexBytes(&over, length: 1, index: 3)
         encoder.setVertexBytes(&limits, length: 16, index: 4)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: foot > 0 ? 1 : 2)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 2 * 65, instanceCount: foot > 0 ? 1 : 2)
       }
       if let viewport, viewport.count != drawable.texture.height {
         encoder.setViewport(MTLViewport(originX: 0, originY: Double(viewport.lowerBound), width: Double(drawable.texture.width),
