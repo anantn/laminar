@@ -87,6 +87,9 @@ struct Code {
     buttons: Vec<FRect>,
 }
 
+// The window can change size while an automatic dial is in flight.
+type Connection = (laminar_live::viewer::Dialed, Vec<u8>, [u32; 3]);
+
 struct App {
     sdl: sdl3::Sdl,
     #[cfg(target_os = "linux")]
@@ -107,8 +110,8 @@ struct App {
     /// While streaming: a dial again beside a silent or stuck session (the
     /// core's viewer::Redial, the same rule on every viewer), and a session
     /// it connected, which the next pass streams instead.
-    redial: Option<laminar_live::viewer::Redial<(laminar_live::viewer::Dialed, Vec<u8>)>>,
-    switch: Option<std::sync::mpsc::Receiver<Result<(laminar_live::viewer::Dialed, Vec<u8>)>>>,
+    redial: Option<laminar_live::viewer::Redial<Connection>>,
+    switch: Option<std::sync::mpsc::Receiver<Result<Connection>>>,
     quit: bool,
     /// Files dropped on the window, and whether the host got the click.
     dropped: (Vec<std::path::PathBuf>, bool),
@@ -391,8 +394,10 @@ impl App {
                 self.quit = true
             }
             Event::Window { win_event: WindowEvent::Moved(..) | WindowEvent::Resized(..)
-                | WindowEvent::DisplayChanged(_) | WindowEvent::Restored | WindowEvent::Shown, .. } => self.moved(),
-            Event::Window { win_event: WindowEvent::EnterFullscreen | WindowEvent::LeaveFullscreen, .. } => self.remember(true),
+                | WindowEvent::DisplayChanged(_) | WindowEvent::Restored | WindowEvent::Maximized
+                | WindowEvent::EnterFullscreen | WindowEvent::LeaveFullscreen, .. } => self.moved(false),
+            Event::Display { .. } => self.screens_changed(),
+            Event::Window { win_event: WindowEvent::Shown, .. } => self.placed(),
             Event::Window { win_event: WindowEvent::FocusGained, .. } => self.parent.focused(),
             Event::DropBegin { .. } => self.dropped = Default::default(),
             Event::DropFile { ref filename, .. } => self.dropped.0.push(filename.into()),
@@ -700,14 +705,15 @@ fn connect(
 ) -> Result<()> {
     ui.borrow_mut().v1_address = host.address.clone();
     ui.borrow_mut().v1_system = shell::settings().system(&host.address).with_login(&host.saved);
-    let full = ui.borrow_mut().place(Some(&host.address));
+    let opening = ui.borrow_mut().place(Some(&host.address));
     // A direct launch also needs the window to show a placement error.
     if cfg!(windows) && session().is_none() && !screenshot() {
         let mut app = ui.borrow_mut();
         app.canvas.window_mut().show();
         app.canvas.window().sync();
+        app.placed();
     }
-    let result = dial(ui, host, code, hosts, path, full?);
+    let result = dial(ui, host, code, hosts, path, opening?);
     let mut app = ui.borrow_mut();
     app.remember(true);
     app.v1_look = None;
@@ -721,7 +727,7 @@ fn dial(
     code: &str,
     hosts: &mut Vec<Computer>,
     path: &std::path::Path,
-    full: Option<sdl3::video::Display>,
+    opening: Option<placement::Opening>,
 ) -> Result<()> {
     let game_hz = std::env::args()
         .find_map(|s| s.strip_prefix("--game-hz=").map(str::parse::<u32>))
@@ -809,10 +815,10 @@ fn dial(
         // A fixed picture size chosen for this computer, or the window's.
         let chosen = shell::size(&shell::settings(), &host.address);
         *shell::CURRENT.lock().unwrap() = host.address.clone();
-        let display = if chosen > 0 {
+        let mut display = if chosen > 0 {
             [chosen, shell::size_height(chosen), 1]
         } else {
-            placement::display(ui.borrow().canvas.window(), full)?
+            placement::display(ui.borrow().canvas.window(), opening.as_ref())?
         };
         #[cfg(windows)]
         let gpu = Some(gpu::Decoder::new(&ui.borrow().canvas)?);
@@ -856,14 +862,14 @@ fn dial(
         let shown = monitor.clone();
         let updated = std::sync::Arc::new(std::sync::Mutex::new(None::<Vec<u8>>));
         let verified = updated.clone();
-        let make_redial = move |saved: Vec<u8>| {
+        let make_redial = move |saved: Vec<u8>, display| {
             let verified = verified.clone();
             let (address, shown) = (redial_to.clone(), shown.clone());
             laminar_live::viewer::Redial::new(move || {
                 let mut saved = verified.lock().unwrap().clone().unwrap_or_else(|| saved.clone());
                 with_nearby(&address, &mut saved, std::env::var("LAMINAR_NEARBY").ok().as_deref(), |at, saved| {
                     Viewer::dial(&dial_at(at, saved)?, "", saved, Some(display), screen, speakers, max_bps, game_hz, false, "", &shown, compare, av1)
-                }).map(|d| (d, saved))
+                }).map(|d| (d, saved, display))
             })
         };
         let (words, heard) = std::sync::mpsc::channel();
@@ -885,7 +891,7 @@ fn dial(
                 if dialed.is_err() {
                     *new.lock().unwrap() = saved.clone();
                 }
-                let _ = done.send(dialed.map(|d| (d, saved)));
+                let _ = done.send(dialed.map(|d| (d, saved, display)));
             })?;
             result
         };
@@ -950,7 +956,8 @@ fn dial(
         };
         *WORDS.lock().unwrap() = None;
         ui.borrow_mut().v1_code = None;
-        let attempt = attempt.map(|(dialed, saved): (laminar_live::viewer::Dialed, Vec<u8>)| {
+        let attempt = attempt.map(|(dialed, saved, requested): Connection| {
+            display = requested;
             if host.saved != saved { page.verified(); }
             host.saved = saved;
             // This very dial can be the one that heard of the PC's new service.
@@ -974,7 +981,7 @@ fn dial(
                 restarting = None;
                 resized = None;
                 // An old pairing may just have acquired or pinned a login key.
-                ui.borrow_mut().redial = (!host.saved.is_empty()).then(|| make_redial(host.saved.clone()));
+                ui.borrow_mut().redial = (!host.saved.is_empty()).then(|| make_redial(host.saved.clone(), display));
                 viewer
             }
             // The computer said no: the first window's session is over, or the monitor is gone.
@@ -1037,6 +1044,7 @@ fn dial(
             if session().is_some() && !screenshot() {
                 app.canvas.window_mut().show();
                 app.canvas.window().sync();
+                app.placed();
             }
             app.remember(true);
         }

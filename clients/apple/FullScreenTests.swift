@@ -187,6 +187,7 @@ import SwiftUI
   }
   /// Displays with a camera and without one, in turn. The virtual Mac has one display, which only says so.
   static func displays() async {
+    places()
     let made = strip, away: NSApplication.PresentationOptions = [.hideMenuBar, .hideDock]
     connect(); await wait(2); if !full { toggle() }
     await check("full screen", full: true)
@@ -323,6 +324,233 @@ import SwiftUI
     finish()
   }
 
+  /// The four-second return can land between willExit and didExit in a native Space.
+  static func deadline() async {
+    let id = CGMainDisplayID(), was = CGDisplayCopyDisplayMode(id)!
+    guard let other = (CGDisplayCopyAllDisplayModes(id, nil) as? [CGDisplayMode])?.first(where: {
+      $0.width < was.width && $0.width >= 1000
+    }) else { expect("a second display mode", false); finish() }
+    let frame = NSRect(x: 220, y: 120, width: 850, height: 550)
+    let home = Computer.WindowPlace(screens: WindowPlaces.screens, frame: NSStringFromRect(frame), full: true)
+    CGDisplaySetDisplayMode(id, other, nil)
+    await wait(1)
+    let away = Computer.WindowPlace(screens: WindowPlaces.screens,
+      frame: NSStringFromRect(NSRect(x: 70, y: 60, width: 800, height: 500)), full: true)
+    saved = Computer(id: "deadline", address: "deadline", fullScreen: true, fullScreenStyle: .macOS,
+                     frame: away.frame, windowPlaces: [home, away])
+    connect()
+    await check("native Space on the smaller display", full: true)
+    // Changing modes can itself block for part of the four seconds.
+    var began: TimeInterval?
+    let waiting = link.objectWillChange.sink {
+      if link.waitingForPlace && began == nil { began = ProcessInfo.processInfo.systemUptime }
+    }
+    CGDisplaySetDisplayMode(id, was, nil)
+    for _ in 0..<100 where began == nil { await wait(0.01) }
+    waiting.cancel()
+    guard let began else { expect("return began", false); finish() }
+    await wait(began + 3.75 - ProcessInfo.processInfo.systemUptime)
+    var exited = false
+    let done = NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification, object: window)
+      .first().sink { _ in exited = true }
+    expect("still waiting at the start of exit", link.waitingForPlace)
+    toggle()
+    for _ in 0..<100 where link.waitingForPlace { await wait(0.01) }
+    expect("timer fired before didExit", !link.waitingForPlace && !exited)
+    await wait(1.5)
+    done.cancel()
+    say("visible \(window?.frame ?? .zero), saved \(saved.frame ?? "none")")
+    expect("exit kept the returning frame", exited && !full && window?.frame == frame &&
+      saved.frame == home.frame && saved.fullScreen != true && saved.windowPlaces?.contains(away) == true)
+    link.disconnect()
+    saved = Computer(id: "place", address: "place")
+    finish()
+  }
+
+  static func placement() async {
+    let frame = NSRect(x: 520, y: 180, width: 850, height: 550)
+    saved = Computer(id: "place", address: "place", frame: NSStringFromRect(frame))
+    connect()
+    await check("legacy window", full: false)
+    guard let w = window else { finish() }
+    let original = w.frame
+    expect("launch on the saved frame without writing it", original == frame && saved.windowPlaces == nil)
+    let id = CGMainDisplayID(), was = CGDisplayCopyDisplayMode(id)!
+    let other = (CGDisplayCopyAllDisplayModes(id, nil) as? [CGDisplayMode])?.first { $0.width < was.width && $0.width >= 1000 }
+    if let other {
+      CGDisplaySetDisplayMode(id, other, nil)
+      await wait(1)
+      w.setFrameOrigin(NSPoint(x: 40, y: 30))
+      await wait(4)
+      expect("a displaced window stays unsaved", saved.windowPlaces == nil && w.frame != original)
+      CGDisplaySetDisplayMode(id, was, nil)
+      await wait(2)
+      w.setFrameOrigin(NSPoint(x: 80, y: 60))
+      await wait(3)
+      expect("restored after the late system move", w.frame == original && saved.windowPlaces == nil)
+    }
+    w.setFrameOrigin(NSPoint(x: 200, y: 100))
+    await wait(0.5)
+    expect("move saved", saved.windowPlaces?.last?.frame == NSStringFromRect(w.frame))
+    w.zoom(nil)
+    await wait(1)
+    expect("zoom saved", saved.windowPlaces?.last?.zoomed == true)
+    link.disconnect()
+    await wait(1)
+    link.resize(Link.streamSize(saved), Link.streamScreen(saved)?.backingScaleFactor ?? 2)
+    let calls = link.connects
+    connect()
+    link.mirror = false
+    await check("zoomed window", full: false)
+    expect("zoom needs no resize dial", link.connects == calls)
+    link.mirror = true
+    expect("zoom restored", window?.isZoomed == true)
+    expect("first zoomed picture fits the window", Link.streamSize(saved) == picture)
+    if let w = window, let other {
+      w.zoom(nil)
+      await wait(1)
+      w.setFrame(frame, display: true)
+      toggle()
+      await wait(1)
+      CGDisplaySetDisplayMode(id, other, nil)
+      await wait(5)
+      toggle()
+      await wait(1)
+      let second = NSRect(x: 70, y: 60, width: 800, height: 500)
+      w.setFrame(second, display: true)
+      NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: w)
+      toggle()
+      await wait(1)
+      expect("second frame saved under full screen", saved.frame == NSStringFromRect(second))
+      CGDisplaySetDisplayMode(id, was, nil)
+      await wait(5)
+      expect("already full after return", full)
+      toggle()
+      await wait(1)
+      expect("leave full screen at the first frame", w.frame == frame && saved.frame == NSStringFromRect(frame))
+      CGDisplaySetDisplayMode(id, other, nil)
+      await wait(1)
+      CGDisplaySetDisplayMode(id, was, nil)
+      await wait(1)
+      toggle()
+      await wait(4)
+      expect("a full-screen command wins while displays settle", full && saved.fullScreen == true)
+      CGDisplaySetDisplayMode(id, other, nil)
+      await wait(1)
+      toggle()
+      await wait(4)
+      expect("leaving during the wait wins too", !full && saved.fullScreen != true)
+      expect("early exit restores the second frame", w.frame == second && saved.frame == NSStringFromRect(second))
+      link.disconnect()
+      saved = Computer(id: "place", address: "place")
+      CGDisplaySetDisplayMode(id, was, nil)
+    }
+    finish()
+  }
+
+  static func placementOrders() {
+    let primary = Computer.WindowScreen(name: "main", bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+    let left = Computer.WindowScreen(name: "left", bounds: CGRect(x: -1600, y: 0, width: 1600, height: 900))
+    let a = Computer.WindowPlace(screens: [left, primary], frame: "{{220, 120}, {850, 550}}", full: true)
+    let b = Computer.WindowPlace(screens: [primary], frame: "{{70, 60}, {800, 500}}", full: true)
+    let computer = Computer(id: "places", address: "places", windowPlaces: [a, b])
+    func check(_ order: String, _ start: Int) -> Bool {
+      var want = [a, b], here = start, actual = want[start], now = 0.0
+      var memory = WindowPlaces(computer, actual.screens)
+      for event in order {
+        switch event {
+        case "A", "B":
+          here = event == "A" ? 0 : 1
+          actual.screens = want[here].screens
+          memory.changed(actual.screens, now: now)
+        case "T":
+          now += 5
+          if let target = memory.settled(now: now) {
+            if actual.full && target.full { memory.exitPlace = target } else { actual = target }
+          }
+        default:
+          if actual.full {
+            memory.beginExit()
+            if let target = memory.exitPlace { actual = target; memory.exitPlace = nil }
+            actual.full = false
+            want[here].full = false
+            _ = memory.save(actual, personal: true)
+          }
+          if event == "M" {
+            actual.frame = "{{95, 80}, {900, 600}}"
+            want[here].full = false
+            want[here].frame = actual.frame
+            _ = memory.save(actual, personal: true)
+          }
+        }
+        if !want.allSatisfy(memory.entries.contains) { return false }
+      }
+      return true
+    }
+    func visit(_ order: String) -> Bool {
+      if order.count == 5 {
+        for start in 0...1 where !check(order, start) { say("start \(start), \(order)"); return false }
+        return true
+      }
+      return "ABTEM".filter { !order.contains($0) }.allSatisfy { visit(order + String($0)) }
+    }
+    expect("only personal moves and exits change either place in all 240 sequences", visit(""))
+  }
+
+  static func places() {
+    placementOrders()
+    typealias Screen = Computer.WindowScreen
+    let left = Screen(name: "ASUS VE278", bounds: CGRect(x: -1920, y: 0, width: 1920, height: 1080))
+    let edge = CGRect(x: -200, y: 100, width: 1000, height: 700)
+    expect("normal frame follows a full panel to a narrower screen",
+      left.bounds.contains(WindowPlaces.onScreen(edge, left.bounds, left.bounds)))
+    let right = Screen(name: left.name, bounds: CGRect(x: 3440, y: 0, width: 1920, height: 1080))
+    let three = [left, right, Screen(name: "Dell AW3418DW", bounds: CGRect(x: 0, y: 0, width: 3440, height: 1440))]
+    let first = [Screen(name: "Virtual", bounds: CGRect(x: 0, y: 0, width: 1536, height: 2048))]
+    let other = [Screen(name: "Virtual", bounds: CGRect(x: 0, y: 0, width: 2560, height: 1600))]
+    let frame = NSStringFromRect(CGRect(x: -1810, y: 55, width: 1200, height: 800))
+    var computer = Computer(id: "studio", address: "studio", fullScreen: true, frame: frame)
+    var memory = WindowPlaces(computer, three)
+    let home = memory.target
+    expect("old frame on the left ASUS", home?.frame == frame && home?.full == true)
+    memory.changed(first, now: 11)
+    memory.changed(other, now: 13)
+    let moved = Computer.WindowPlace(screens: other, frame: NSStringFromRect(CGRect(x: 100, y: 20, width: 850, height: 600)), full: false, zoomed: true)
+    expect("the second change starts another four seconds", memory.settled(now: 15) == nil && memory.until != nil)
+    expect("system move ignored", !memory.save(moved))
+    expect("no entry on the virtual screen", memory.settled(now: 24) == nil)
+    expect("close on the virtual screen", WindowPlaces(computer, three).target == home)
+    expect("resize during the session", memory.save(moved))
+    memory.changed(three, now: 37)
+    expect("wait for the host", memory.settled(now: 40) == nil)
+    expect("back in full screen", memory.settled(now: 41) == home)
+    expect("already full on the left", home?.matches(left.bounds, screen: left.bounds, full: true, zoomed: false) == true)
+    expect("full on the wrong ASUS", home?.matches(right.bounds, screen: right.bounds, full: true, zoomed: false) == false)
+    memory.changed(other, now: 45)
+    var drag = moved
+    drag.zoomed = false
+    expect("drag while displays settle", memory.save(drag, personal: true))
+    expect("late system move ignored", !memory.save(moved) && memory.settled(now: 49) == drag)
+    let actual = NSRectFromString(drag.frame!)
+    expect("already in place", drag.matches(actual, screen: other[0].bounds, full: false, zoomed: false))
+    expect("displaced", !drag.matches(actual.offsetBy(dx: 50, dy: 0), screen: other[0].bounds, full: false, zoomed: false))
+    expect("already zoomed", moved.matches(other[0].bounds, screen: other[0].bounds, full: false, zoomed: true))
+    var missing = WindowPlaces(computer, other)
+    expect("missing at launch", missing.target == nil && missing.save(moved))
+    computer.windowPlaces = missing.entries
+    computer.frame = moved.frame
+    computer.fullScreen = nil
+    expect("the two places survive", WindowPlaces(computer, other).target == moved && WindowPlaces(computer, three).target?.frame == frame)
+    for n in 1...9 {
+      var next = moved
+      next.screens[0].bounds.size.width += CGFloat(n)
+      missing.changed(next.screens, now: Double(n))
+      _ = missing.settled(now: Double(n) + 4)
+      _ = missing.save(next)
+    }
+    expect("last eight arrangements", missing.entries.count == 8 && missing.entries.first?.screens.first?.bounds.width == 2562)
+  }
+
   static func finish() -> Never { say(failed == 0 ? "ALL PASSED" : "\(failed) FAILED"); exit(failed == 0 ? 0 : 1) }
 
   static func run() async {
@@ -333,8 +561,10 @@ import SwiftUI
       expect("kept the style after quitting", kind == initial)
       connect(); await check("the app started anew", full: true); finish()
     case "computers": await computers()
-    case "jump": await jump()
+    case "jump": await jump(); finish()
     case "displays": await displays()
+    case "placement": await placement()
+    case "deadline": await deadline()
     case "keys": await keys()
     case "changes": await changes()
     case "kinds": await kinds()

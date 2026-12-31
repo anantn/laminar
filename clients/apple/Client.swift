@@ -351,6 +351,7 @@ final class Link: ObservableObject, @unchecked Sendable {
   @MainActor var fills: Bool { surface?.window?.isFull == true }
   /// The points of the picture beside the camera while it has the whole display (FullPanel), else 0.
   @Published var strip: CGFloat = 0
+  var waitingForPlace = false
   /// Keep the current desktop while the window moves between kinds of full screen.
   var changingKind = false { didSet { if changingKind { pendingResize?.cancel() } } }
   #endif
@@ -962,14 +963,14 @@ final class Link: ObservableObject, @unchecked Sendable {
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
       guard let self, !apply.isCancelled else { return }
       #if os(macOS)
-      if self.surface?.window?.inLiveResize == true { return self.settle(apply, after: 0.3) }
+      if self.waitingForPlace || self.surface?.window?.inLiveResize == true { return self.settle(apply, after: 0.3) }
       #endif
       apply.perform()
     }
   }
   #if os(macOS)
   @MainActor static func streamScreen(_ c: Computer?) -> NSScreen? {
-    if let frame = c?.frame {
+    if let frame = c?.opening.frame {
       let rect = NSRectFromString(frame)
       if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: rect.midX, y: rect.midY)) }) { return screen }
     }
@@ -982,18 +983,17 @@ final class Link: ObservableObject, @unchecked Sendable {
   @MainActor static func streamSize(_ c: Computer?) -> CGSize {
     let standard = standardInside(NSScreen.main?.visibleFrame)
     guard let c else { return standard }
-    if c.fullScreen == true, let screen = streamScreen(c) {
+    let opening = c.opening
+    if opening.full, let screen = streamScreen(c) {
       var size = screen.frame.size
       // On a MacBook the menu bar can be a point taller than the camera strip.
       let strip = FullPanel.strip(screen)
       if c.fullScreenStyle == .macOS && strip > 0 { size.height -= max(strip, screen.frame.maxY - screen.visibleFrame.maxY) }
       return size
     }
-    if let frame = c.frame {
-      let r = NSRectFromString(frame)
-      if r.width >= 680, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(r) }) {
-        return NSWindow.contentRect(forFrameRect: r, styleMask: [.titled, .closable, .miniaturizable, .resizable]).size
-      }
+    let frame = opening.zoomed ? streamScreen(c)?.visibleFrame : opening.frame.map(NSRectFromString)
+    if let frame, frame.width >= 680, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+      return NSWindow.contentRect(forFrameRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable]).size
     }
     return standard
   }

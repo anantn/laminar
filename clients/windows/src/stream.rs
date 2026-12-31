@@ -300,7 +300,9 @@ impl App {
             }
             let (x, y) = self.canvas.window().size();
             #[cfg(windows)]
-            if !waiting && !fixed && !self.canvas.window().is_minimized() && !viewer.mirrored() {
+            if self.placement.as_ref().is_some_and(|m| m.defer_resize) {
+                resize = None;
+            } else if !waiting && !fixed && !self.canvas.window().is_minimized() && !viewer.mirrored() {
                 let current = super::placement::display(self.canvas.window(), None)?;
                 if current == requested {
                     resize = None;
@@ -695,6 +697,9 @@ impl App {
                             let window = self.canvas.window_mut();
                             window
                                 .set_fullscreen(window.fullscreen_state() == FullscreenType::Off)?;
+                            window.sync();
+                            self.moved(true);
+                            self.placed();
                             continue;
                         }
                         // Dictate is always in the menu; a computer without it says so.

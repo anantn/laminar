@@ -73,6 +73,8 @@ pub struct Settings {
     /// The viewer's monitor and window, beside the full screen choice above.
     #[serde(default)]
     pub places: std::collections::BTreeMap<String, super::placement::Place>,
+    #[serde(default)]
+    pub arrangements: std::collections::BTreeMap<String, Vec<super::placement::Saved>>,
     /// The quick menu as arranged here (Edit quick menu), its spots and the person's
     /// shortcuts, by `bar_of`'s name for the computer.
     #[serde(default)]
@@ -597,6 +599,9 @@ pub fn forget_access(address: &str) {
         set.set_system(address, System::Other);
         set.nicknames.remove(address);
         set.last_connected.remove(address);
+        set.arrangements.remove(address);
+        set.places.remove(address);
+        set.full_screen.remove(address);
     });
 }
 

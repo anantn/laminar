@@ -73,6 +73,11 @@ do not measure physical scanout.
 
 ## Linux
 
+The viewer remembers a window for each monitor arrangement. On X11 it can put
+the window back at its saved position. On Wayland the compositor chooses the
+position. The viewer can restore size, maximisation and full screen, and suggest
+which output to use for full screen.
+
 [Get the source and Rust](../../docs/build.md) first, and run everything from the top folder. The packages for Ubuntu or Debian:
 
 ```sh

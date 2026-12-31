@@ -1,3 +1,4 @@
+use super::placement::Rect;
 use anyhow::{Context, Result};
 use laminar_live::{Sample, viewer::Viewer};
 use sdl3::video::Window;
@@ -7,7 +8,8 @@ use std::{
     path::PathBuf,
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LocalFree},
+    Foundation::{HWND, LocalFree, POINT, RECT},
+    Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow},
     Security::Cryptography::*,
     UI::{Shell::{DefSubclassProc, SetWindowSubclass}, WindowsAndMessaging::*},
 };
@@ -161,6 +163,76 @@ pub fn switch_keys() -> (sdl3::keyboard::Mod, bool) {
     (mods, down(VK_TAB))
 }
 
+fn bounds(r: RECT) -> Rect {
+    (r.left, r.top, (r.right - r.left) as u32, (r.bottom - r.top) as u32)
+}
+
+fn monitor(h: HMONITOR) -> Option<MONITORINFO> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    (unsafe { GetMonitorInfoW(h, &mut info) } != 0).then_some(info)
+}
+
+// SDL can still list a monitor Windows just removed. Check the actual
+// handles and rectangles before writing, even on a close before DISPLAYCHANGE.
+pub fn still_here(display: sdl3::video::Display, rect: Rect) -> bool {
+    use sdl3::sys::{properties::SDL_GetPointerProperty, video::*};
+    let h = unsafe {
+        SDL_GetPointerProperty(SDL_GetDisplayProperties(display.to_ll()),
+            SDL_PROP_DISPLAY_WINDOWS_HMONITOR_POINTER, std::ptr::null_mut())
+    };
+    monitor(h).is_some_and(|m| bounds(m.rcMonitor) == rect)
+}
+
+// SDL can keep reporting full screen after Windows shrank the borderless window.
+pub fn geometry(window: &Window) -> Option<(Rect, Rect, bool)> {
+    let hwnd = handle(window);
+    let mut origin = POINT::default();
+    let mut client = RECT::default();
+    unsafe {
+        let screen = monitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL))?;
+        if GetClientRect(hwnd, &mut client) == 0 || ClientToScreen(hwnd, &mut origin) == 0 { return None; }
+        let rect = (origin.x, origin.y, client.right as u32, client.bottom as u32);
+        Some((bounds(screen.rcMonitor), rect, IsZoomed(hwnd) != 0))
+    }
+}
+
+// One stream window per UI thread. A drag runs in a Windows modal loop,
+// so the SDL moves can all arrive together after WM_EXITSIZEMOVE.
+thread_local! {
+    pub static DISPLAY_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DRAGGING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub static DRAGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+unsafe extern "system" fn placement(hwnd: HWND, msg: u32, w: usize, l: isize, _: usize, _: usize) -> isize {
+    placement_event(msg);
+    unsafe { DefSubclassProc(hwnd, msg, w, l) }
+}
+
+fn placement_event(msg: u32) {
+    match msg {
+        WM_DISPLAYCHANGE => {
+            DRAGGED.set(false);
+            DISPLAY_CHANGED.set(true);
+        }
+        WM_ENTERSIZEMOVE => DRAGGING.set(Some(false)),
+        WM_MOVE | WM_SIZE if DRAGGING.get().is_some() => DRAGGING.set(Some(true)),
+        WM_EXITSIZEMOVE if DRAGGING.take() == Some(true) => DRAGGED.set(true),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_display_change_cancels_only_an_earlier_drag() {
+    let drag = || [WM_ENTERSIZEMOVE, WM_MOVE, WM_EXITSIZEMOVE].map(placement_event);
+    drag();
+    placement_event(WM_DISPLAYCHANGE);
+    assert!(!DRAGGED.take());
+    drag();
+    assert!(DRAGGED.take());
+    assert!(DISPLAY_CHANGED.take());
+}
+
 /// UI v1: a dark caption bar in Abyss, so no grey band sits above our surfaces.
 pub fn dark_caption(window: &Window) {
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -172,6 +244,7 @@ pub fn dark_caption(window: &Window) {
     let abyss: u32 = 0x0026_0E05; // COLORREF 0x00BBGGRR for #050E26
     let mist: u32 = 0x00F7_EEE6;
     unsafe {
+        SetWindowSubclass(hwnd, Some(placement), 1, 0);
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&dark as *const i32).cast(), 4);
         DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR as u32, (&abyss as *const u32).cast(), 4);
         DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR as u32, (&mist as *const u32).cast(), 4);

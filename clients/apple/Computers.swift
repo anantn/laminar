@@ -145,6 +145,17 @@ struct Computer: Codable, Identifiable {
   var fullScreen: Bool?
   var fullScreenStyle: FullScreenStyle?
   var frame: String?
+  struct WindowScreen: Codable, Equatable {
+    var name: String
+    var bounds: CGRect
+  }
+  struct WindowPlace: Codable, Equatable {
+    var screens: [WindowScreen]
+    var frame: String?
+    var full: Bool
+    var zoomed = false
+  }
+  var windowPlaces: [WindowPlace]?
   var defaults: ConnectionChoice {
     get {
       let saved: ConnectionChoice.Screen = pcScreen == true ? .host : onlyPhone == true ? .viewerOnly
@@ -1260,7 +1271,9 @@ struct ComputerList: View {
     ) { result in
       var result = result
       // The sheet may be older than what a session kept about its window.
-      if let now = computers.saved.first(where: { $0.id == result.id }) { (result.fullScreen, result.frame) = (now.fullScreen, now.frame) }
+      if let now = computers.saved.first(where: { $0.id == result.id }) {
+        (result.fullScreen, result.frame, result.windowPlaces) = (now.fullScreen, now.frame, now.windowPlaces)
+      }
       #if os(macOS)
       if !item.computer.id.isEmpty { sessions.edited(item.computer, to: result) }
       #endif

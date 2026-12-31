@@ -977,7 +977,9 @@ extension NSWindow {
   /// Over the whole display (FullPanel), or in macOS's own full screen.
   var isFull: Bool { styleMask.contains(.fullScreen) || FullPanel.has(self) }
   /// In and out of full screen. The green button and macOS's menu come through FullPanel.take.
-  func turnFullScreen() {
+  func turnFullScreen(automatic: Bool = false) {
+    if !automatic { FullPanel.command = self }
+    defer { FullPanel.command = nil }
     collectionBehavior.insert(.fullScreenPrimary)
     toggleFullScreen(nil)
   }
@@ -986,6 +988,8 @@ extension NSWindow {
 /// A stream fills the whole display on its desktop by default. In a separate
 /// Space macOS fits it below the camera and leaves the strip beside it black.
 @MainActor final class FullPanel {
+  // Native Spaces announce the turn synchronously but finish it later.
+  static weak var command: NSWindow?
   /// The window went over the whole display, or came back.
   static let turned = Notification.Name("laminar.fullPanel")
   /// macOS takes the content out of the window for a moment then. To SwiftUI it
@@ -1093,7 +1097,7 @@ extension NSWindow {
     }
     guard link.changingKind else { return }
     let wasFull = window.isFull
-    window.turnFullScreen()
+    window.turnFullScreen(automatic: true)
     // AppKit can ignore a turn just after another Space went away.
     if !changing.contains(window), window.isFull == wasFull {
       guard attempts < 20 else { link.changingKind = false; return }
@@ -1136,12 +1140,7 @@ extension NSWindow {
   private func leave() {
     guard let window else { return }
     Self.all[ObjectIdentifier(window)] = nil
-    var frame = before.frame
-    if let screen = window.screen, !screen.frame.intersects(frame) {  // Its display is gone.
-      let room = screen.visibleFrame
-      frame.size = CGSize(width: min(frame.width, room.width), height: min(frame.height, room.height))
-      frame.origin = CGPoint(x: room.midX - frame.width / 2, y: room.midY - frame.height / 2)
-    }
+    let frame = window.screen.map { WindowPlaces.onScreen(before.frame, $0.frame, $0.visibleFrame) } ?? before.frame
     restyle(window, before.style, frame)
     window.hasShadow = before.shadow
     window.backgroundColor = before.colour
@@ -1162,11 +1161,11 @@ extension NSWindow {
     if keys { window.makeKey() }
     if let first, first !== window { window.makeFirstResponder(first) }
   }
-  private func tell(_ window: NSWindow) {
+  private func tell(_ window: NSWindow, turned: Bool = true) {
     let link = Self.links.object(forKey: window)
     link?.strip = Self.has(window) ? Self.strip(window.screen) : 0
     Self.bars()
-    NotificationCenter.default.post(name: Self.turned, object: window)
+    if turned { NotificationCenter.default.post(name: Self.turned, object: window) }
     if link?.changingKind == true { DispatchQueue.main.async { Self.choose(window) } }
   }
 
@@ -1293,7 +1292,7 @@ extension NSWindow {
       guard let window = panel.window, let screen = window.screen ?? NSScreen.main else { continue }
       panel.covered = screen.frame
       if window.frame != screen.frame { window.setFrame(screen.frame, display: true) }
-      panel.tell(window)
+      panel.tell(window, turned: false)
     }
   }
 }
@@ -1321,6 +1320,87 @@ extension NSWindow {
   }
 }
 
+/// A frame from before arrangements were saved may belong to a missing display.
+/// Keep it without an arrangement until we can match it, even after a move.
+struct WindowPlaces {
+  typealias Place = Computer.WindowPlace
+  typealias Screen = Computer.WindowScreen
+  @MainActor static var screens: [Screen] {
+    NSScreen.screens.map { Screen(name: $0.localizedName, bounds: $0.frame) }.sorted {
+      ($0.name, $0.bounds.minX, $0.bounds.minY) < ($1.name, $1.bounds.minX, $1.bounds.minY)
+    }
+  }
+  // A full panel can move to a smaller screen. Its normal frame identifies
+  // the display at the next launch, even when part of it overlaps a neighbour.
+  static func onScreen(_ frame: CGRect, _ screen: CGRect, _ room: CGRect) -> CGRect {
+    if screen.contains(CGPoint(x: frame.midX, y: frame.midY)) { return frame }
+    let w = min(frame.width, room.width), h = min(frame.height, room.height)
+    return CGRect(x: room.midX - w / 2, y: room.midY - h / 2, width: w, height: h)
+  }
+  private(set) var entries: [Place]
+  private(set) var arrangement: [Screen]
+  private(set) var until: TimeInterval?
+  var exitPlace: Place?
+  init(_ computer: Computer, _ screens: [Screen]) {
+    arrangement = screens
+    entries = computer.windowPlaces ?? []
+    if entries.isEmpty, computer.frame != nil || computer.fullScreen == true {
+      var old = Place(screens: [], frame: computer.frame, full: computer.fullScreen == true)
+      if old.frame == nil || Self.fits(old, screens) { old.screens = screens }
+      entries.append(old)
+    }
+  }
+  private static func fits(_ place: Place, _ screens: [Screen]) -> Bool {
+    guard let frame = place.frame else { return false }
+    let r = NSRectFromString(frame)
+    return screens.contains { $0.bounds.contains(NSPoint(x: r.midX, y: r.midY)) }
+  }
+  var target: Place? {
+    entries.last { $0.screens == arrangement || ($0.screens.isEmpty && Self.fits($0, arrangement)) }
+  }
+  mutating func changed(_ screens: [Screen], now: TimeInterval) {
+    guard screens != arrangement else { return }
+    arrangement = screens
+    exitPlace = nil
+    until = now + 4  // The host can put its windows back as late as three seconds afterwards.
+  }
+  // A native Space may finish leaving after the return timer has fired.
+  mutating func beginExit() {
+    if until != nil { exitPlace = target }
+  }
+  mutating func settled(now: TimeInterval) -> Place? {
+    guard let until, now >= until else { return nil }
+    self.until = nil
+    return target
+  }
+  mutating func save(_ place: Place, personal: Bool = false) -> Bool {
+    guard until == nil || personal, place.screens == arrangement, place != target else { return false }
+    let screens = arrangement
+    entries.removeAll { $0.screens == screens || ($0.screens.isEmpty && Self.fits($0, screens)) }
+    entries.append(place)
+    entries = Array(entries.suffix(8))
+    return true
+  }
+}
+
+extension Computer.WindowPlace {
+  func matches(_ actual: CGRect, screen: CGRect?, full: Bool, zoomed: Bool) -> Bool {
+    guard self.full == full, full || self.zoomed == zoomed else { return false }
+    guard let frame else { return true }
+    let r = NSRectFromString(frame)
+    if !full && !zoomed { return actual == r }
+    // A zoomed or full window stores its normal frame, which identifies the display.
+    return screen?.contains(NSPoint(x: r.midX, y: r.midY)) == true
+  }
+}
+
+extension Computer {
+  @MainActor var opening: WindowPlace {
+    let memory = WindowPlaces(self, WindowPlaces.screens)
+    return memory.target ?? WindowPlace(screens: memory.arrangement, frame: frame, full: fullScreen == true)
+  }
+}
+
 /// The stream window comes back as it was last left for this computer: full
 /// screen, or the same size and place. Every setting is the last one used.
 /// FullScreenTests.swift goes through the ways in and out of it.
@@ -1334,11 +1414,17 @@ private struct WindowMemory: NSViewRepresentable {
     private var sessions: AnyCancellable?
     /// The window isn't as it was left yet, so how it is now is nobody's choice.
     private var restoring = false
+    private var places: WindowPlaces?
+    private var normal: String?
+    private var zoomed = false
+    private var returnWork: DispatchWorkItem?
     /// Counts the sessions: what was still waiting for an earlier one stops.
     private var session = 0
     /// Between will and did: macOS ignores toggleFullScreen, and the frame is on its way.
     /// No did comes when macOS gives up, as while the last session's Space still goes.
     private var began: Date?
+    private var personalTurn = false
+    private var personalResize = false
     private var changing: Bool { began.map { Date().timeIntervalSince($0) < 1.5 } ?? false }
     /// The window closes, which also ends full screen. Nobody chose that.
     private var closing = false
@@ -1361,27 +1447,46 @@ private struct WindowMemory: NSViewRepresentable {
       watching = []
       began = nil
       guard let window else { return }
-      on(NSWindow.willCloseNotification, window) { $0.closing = true }
-      on(NSWindow.willEnterFullScreenNotification, window) { $0.began = Date() }
-      on(NSWindow.willExitFullScreenNotification, window) { $0.began = Date() }
+      on(NSWindow.willCloseNotification, window) { $0.closing = true; $0.returnWork?.cancel() }
+      on(NSApplication.didChangeScreenParametersNotification, NSApp) { $0.screensChanged() }
+      for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
+        on(name, window) { w in
+          w.began = Date()
+          w.personalTurn = FullPanel.command === w.window
+          if name == NSWindow.willExitFullScreenNotification && w.personalTurn { w.beginExit() }
+        }
+      }
       on(NSWindow.didEnterFullScreenNotification, window) { w in
         w.began = nil
         // The last session's Space, on its way out, gives the keyboard to the list.
         if w.restoring, NSApp.isActive, let list = NSApp.keyWindow, list.attachedSheet == nil,
            list.identifier?.rawValue.hasPrefix("viewer") == true { w.window?.makeKey() }
+        w.remember(turn: true, personal: w.personalTurn)
         w.restoring = false
-        w.remember()
       }
-      on(NSWindow.didExitFullScreenNotification, window) { $0.began = nil; $0.remember(left: true) }
+      on(NSWindow.didExitFullScreenNotification, window) { $0.began = nil; $0.remember(turn: true, personal: $0.personalTurn) }
       on(FullPanel.turned, window) { w in
+        let personal = FullPanel.command === w.window
+        if personal && w.window?.isFull == false { w.beginExit() }
+        w.remember(turn: true, personal: personal)
         if w.window?.isFull == true { w.restoring = false }
-        w.remember(left: w.window?.isFull == false)
       }
-      on(NSWindow.didEndLiveResizeNotification, window) { $0.remember() }
-      on(NSWindow.didMoveNotification, window) { $0.remember() }
+      // AppKit also sends didEndLiveResize while it fits a smaller screen.
+      on(NSWindow.willStartLiveResizeNotification, window) { $0.personalResize = NSEvent.pressedMouseButtons & 1 != 0 }
+      on(NSWindow.didEndLiveResizeNotification, window) { w in
+        w.remember(personal: w.personalResize)
+        w.personalResize = false
+      }
+      on(NSWindow.didResizeNotification, window) { w in
+        if let window = w.window, !window.inLiveResize, window.isZoomed != w.zoomed { w.remember() }
+      }
+      on(NSWindow.didChangeScreenNotification, window) { w in
+        if FullPanel.has(w.window) { w.remember(turn: true) }
+      }
+      on(NSWindow.didMoveNotification, window) { $0.remember(personal: NSEvent.pressedMouseButtons & 1 != 0) }
       restore()
     }
-    private func on(_ name: Notification.Name, _ window: NSWindow, _ act: @escaping @MainActor (Watcher) -> Void) {
+    private func on(_ name: Notification.Name, _ window: AnyObject, _ act: @escaping @MainActor (Watcher) -> Void) {
       watching.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
           guard let self else { return }
@@ -1393,16 +1498,67 @@ private struct WindowMemory: NSViewRepresentable {
     private func restore() {
       guard let window, link.active, let computer = link.selected else { return }
       if FullPanel.link(window) !== link { FullPanel.take(window, link) }
+      closing = false
+      returnWork?.cancel()
+      link.waitingForPlace = false
+      places = WindowPlaces(computer, WindowPlaces.screens)
+      apply(computer.opening)
+    }
+    private func screensChanged() {
+      guard link.active, !closing, places != nil else { return }
+      let screens = WindowPlaces.screens
+      guard places?.arrangement != screens else { return }
+      session += 1
+      restoring = false
+      places?.changed(screens, now: ProcessInfo.processInfo.systemUptime)
+      link.waitingForPlace = places?.target != nil
+      returnWork?.cancel()
+      let work = DispatchWorkItem { [weak self] in
+        guard let self, self.link.active, !self.closing,
+          let target = self.places?.settled(now: ProcessInfo.processInfo.systemUptime) else { return }
+        self.link.waitingForPlace = false
+        if self.personalResize || (self.changing && self.personalTurn) { return }
+        self.apply(target, returning: true)
+      }
+      returnWork = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+    }
+    private func apply(_ place: Computer.WindowPlace, returning: Bool = false, attempt: Int = 0) {
+      guard let window, link.active else { return }
       session += 1
       restoring = true
-      if let frame = computer.frame, !window.isFull {
-        let r = NSRectFromString(frame)
-        // Only onto a screen that is still there.
-        if r.width >= 680, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(r) }) {
+      normal = place.frame
+      zoomed = place.zoomed
+      // FullPanel.follow already refits the panel on its current screen.
+      if !changing && (returning || window.isFull) && place.matches(window.frame, screen: window.screen?.frame,
+          full: window.isFull, zoomed: window.isZoomed) {
+        places?.exitPlace = place.full ? place : nil
+        restoring = false
+        return
+      }
+      if window.isFull || changing {
+        // Leaving a native Space is asynchronous. Wait for its didExit before
+        // positioning the normal window and, if needed, entering on another display.
+        guard attempt < 50 else { restoring = false; return }
+        let current = session
+        if !changing && attempt.isMultiple(of: 5) { window.turnFullScreen(automatic: true) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+          guard let self, self.session == current, !self.closing else { return }
+          self.apply(place, attempt: attempt + 1)
+        }
+        return
+      }
+      position(window)
+      settle(window, full: place.full, session: session, asked: 0, since: nil)
+    }
+    private func position(_ window: NSWindow) {
+      if let normal, !window.isFull {
+        let r = NSRectFromString(normal)
+        if r.width >= 680, r != window.frame, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(r) }) {
           window.setFrame(r, display: true)
         }
       }
-      settle(window, full: computer.fullScreen == true, session: session, asked: 0, since: nil)
+      if zoomed && !window.isZoomed { window.zoom(nil) }
     }
     /// macOS ignores toggleFullScreen on a window that isn't on screen yet, as
     /// when the app has just started, and while another change runs: look
@@ -1417,11 +1573,17 @@ private struct WindowMemory: NSViewRepresentable {
         let shown = Date().timeIntervalSince(since!)
         if !full {
           // Where it opens is still SwiftUI's for a moment.
-          if shown > 1 { restoring = false; return }
+          if shown > 0.5 {
+            if !zoomed || !window.isZoomed { position(window) }
+            if !zoomed { normal = NSStringFromRect(window.frame) }
+            restoring = false
+            return
+          }
         } else if window.isFull || asked == 20 {
           restoring = false; return
         } else if window.occlusionState.contains(.visible) && window.isOnActiveSpace || shown > 2 {
-          window.turnFullScreen()
+          if !zoomed { position(window); normal = NSStringFromRect(window.frame) }
+          window.turnFullScreen(automatic: true)
           asked += 1
           // willEnter came already when macOS took it.
           pause = changing ? 0.05 : 0.5
@@ -1431,17 +1593,38 @@ private struct WindowMemory: NSViewRepresentable {
         if let window { self?.settle(window, full: full, session: session, asked: asked, since: since) }
       }
     }
-    /// Full screen is forgotten only when someone left it: not when the window
-    /// moved or closes, when the session ended or when the app quits.
-    private func remember(left: Bool = false) {
-      guard let window, window.isVisible, !restoring, !changing, !closing,
+    private func beginExit() {
+      screensChanged()
+      places?.beginExit()
+    }
+    private func remember(turn: Bool = false, personal: Bool = false) {
+      guard let window, window.isVisible, !changing, !closing,
         link.active, link.desired, !link.changingKind, var computer = link.selected else { return }
+      if personal && restoring { session += 1; restoring = false }
+      guard !restoring else { return }
+      screensChanged()
+      guard let screens = places?.arrangement, places?.until == nil || personal, turn || (!window.isFull && !FullPanel.restyling(link)) else { return }
+      if personal { link.waitingForPlace = false }
       let full = window.isFull
-      if full { computer.fullScreen = true } else {
-        if left { computer.fullScreen = nil }
-        computer.frame = NSStringFromRect(window.frame)
+      if turn && !full, let target = places?.exitPlace {
+        places?.exitPlace = nil
+        normal = target.frame
+        zoomed = target.zoomed
+        restoring = true
+        position(window)
+        restoring = false
       }
-      guard computer.fullScreen != link.selected?.fullScreen || computer.frame != link.selected?.frame else { return }
+      if full, let frame = normal, let screen = window.screen {
+        normal = NSStringFromRect(WindowPlaces.onScreen(NSRectFromString(frame), screen.frame, screen.visibleFrame))
+      } else if !full {
+        zoomed = window.isZoomed
+        if !zoomed { normal = NSStringFromRect(window.frame) }
+      }
+      let place = Computer.WindowPlace(screens: screens, frame: normal, full: full, zoomed: zoomed)
+      guard places?.save(place, personal: personal) == true else { return }
+      computer.frame = place.frame
+      computer.fullScreen = full ? true : nil
+      computer.windowPlaces = places?.entries
       link.selected = computer
       link.saveComputer?(computer)
     }
