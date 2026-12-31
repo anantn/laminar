@@ -3,6 +3,7 @@
 #include "Live.h"
 #include "notice.h"
 #include "renew.h"
+#include "tray.h"
 #include "vault.h"
 #include <arpa/inet.h>
 #include <atomic>
@@ -187,14 +188,16 @@ struct Reach {
       Vault::replace(file->file + ".seen", times.data(), times.size());
     }
     const bool limited = watchOnly;
+    const bool controlling = !watching.empty() && file->control && !limited;
     auto json = "{\"name\":" + quote(computer()) + ",\"allow_pairing\":" + (allow ? "true" : "false") +
                 ",\"login_possible\":" + (file->control ? "true" : "false") +
-                ",\"controlling\":" + (!watching.empty() && file->control && !limited ? "true" : "false") +
+                ",\"controlling\":" + (controlling ? "true" : "false") +
                 (limited ? ",\"watch_only\":true" : "") +
                 ",\"audio\":" + (audio ? "true" : "false") + (noAudio ? ",\"no_audio\":true" : "") + ",\"dictation\":" + model +
                 ",\"devices\":[" + devices + "],\"state\":" +
                 (watching.empty() ? "\"ready\"" : "\"streaming\",\"stats\":" + quote(stats) + ",\"viewer\":" + quote(watching)) + "}";
     live_share_publish(server, json.c_str());
+    Tray::show(watching, controlling);
   } catch (const std::exception &e) { fprintf(stderr, "Pairings unchanged: %s\n", e.what()); }
   // The core has already read the command and written it back as compact JSON.
   static void command(std::string_view c) try {
