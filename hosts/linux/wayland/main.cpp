@@ -398,8 +398,12 @@ int main(int argc, char **argv) try {
       Vaapi(256, 256);
     } catch (const std::exception &e) {
       fprintf(stderr, "%s\n", e.what());
-      OpenH264(256, 256);
-      Video::processor = true;
+      // Intel with the driver that Ubuntu and Debian install: no HEVC, but H.264.
+      if (!getenv("LAMINAR_NO_HARDWARE")) try {
+        Video::chip();
+        Video::h264 = true;
+      } catch (const std::exception &e) { fprintf(stderr, "%s\n", e.what()); }
+      if (!Video::h264) OpenH264(256, 256), Video::processor = true;
       live_processor();
     }
   }
