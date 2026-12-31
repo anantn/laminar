@@ -771,8 +771,7 @@ pub fn run(
         ui.borrow_mut().streams.preview(hosts, example.as_deref().unwrap_or_default());
     }
     let mut this_computer = request.this_computer;
-    // Without computers, the list opens on This computer if that is shared.
-    let mut opening = desktop && !preview;
+    let mut used = Instant::now();
     let mut launch = if desktop {
         ui.borrow_mut().launch(hosts, &mut selected, request);
         None
@@ -894,9 +893,8 @@ pub fn run(
         {
             let mut a = ui.borrow_mut();
             a.share.poll(matches!(screen, Screen::Share));
-            opening &= hosts.is_empty() && matches!(screen, Screen::Computers);
-            if opening && a.share.on() { screen = Screen::Share; }
             while let Some(e) = a.event() {
+                used = Instant::now();
                 #[cfg(target_os = "linux")]
                 if let Event::Window { win_event, .. } = e {
                     use sdl3::event::WindowEvent::*;
@@ -1093,7 +1091,13 @@ pub fn run(
                 return Ok(());
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        // A second without anything: wait for the next event, and look for news four times a second.
+        if desktop && !preview && used.elapsed().as_secs() > 0 && !matches!(screen, Screen::Sessions(_)) && !ui.borrow().pads.any() {
+            // Without a place for the event, it stays in the queue.
+            unsafe { sdl3::sys::events::SDL_WaitEventTimeout(std::ptr::null_mut(), 250) };
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
     }
 }
 
@@ -1876,8 +1880,9 @@ fn draw(
     }
     reader.begin();
     // On a handheld, sessions take the whole screen.
+    // On a desktop the sidebar is there without a computer too, as on the Mac and Windows.
     // The sidebar narrows in a small window or at a large text size.
-    let side = if hosts.is_empty() || !sidebar(screen, pad.is_some()) { 0. } else { (w * 0.36).clamp(150., 240.) };
+    let side = if hosts.is_empty() && !a.share.desktop || !sidebar(screen, pad.is_some()) { 0. } else { (w * 0.36).clamp(150., 240.) };
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
     let seen = |host: &Computer| set.last_connected.get(&host.address).map(|&t| now.saturating_sub(t));
     let pane_x = side;
@@ -1906,44 +1911,60 @@ fn draw(
         c.set_viewport(sdl3::rect::Rect::new(0, -shift, pw, ph + shift as u32));
     }
     match screen {
-        Screen::Computers | Screen::Forget | Screen::Rename { .. } if hosts.is_empty() && a.share.desktop => {
-            let mid = w / 2.;
-            let top = ((h - 272.) / 2. - h * 0.06).max(8.);
-            p.mark(c, mid - 32., top, 48., State::Ready)?;
-            p.center_text(c, tr!("What would you like to do?"), mid, top + 62., Font::Semi(26), MIST)?;
-            let width = ((w - 60.) / 2.).min(264.);
-            for (x, title, line, hit) in [
-                (mid - width - 6., tr!("Use another computer"), tr!("See and use it from here. Laminar must be open on that computer."), Hit::PairNew),
-                (mid + 6., tr!("Share this computer"), tr!("See and use it from your other devices."), Hit::Share),
-            ] {
-                let r = FRect::new(x, top + 114., width, 116.);
+        Screen::Computers | Screen::Forget | Screen::Rename { .. } if hosts.is_empty() && a.share.desktop && !a.share.on() => {
+            let mid = pane_x + pane_w / 2.;
+            // In a narrow window the choices are below each other, in a low one without the mark.
+            let narrow = pane_w < 460.;
+            let (width, high) = if narrow { (pane_w - 32., 84.) } else { (((pane_w - 60.) / 2.).min(264.), 116.) };
+            let all = 52. + if narrow { 2. * high + 8. } else { high } + 48.;
+            let mark = if h < all + 78. { 0. } else { 62. };
+            let mut y = ((h - all - mark) / 2. - h * 0.06).max(8.);
+            if mark > 0. { p.mark(c, mid - 32., y, 48., State::Ready)?; }
+            y += mark;
+            let font = Font::Semi(if narrow { 20 } else { 26 });
+            let title = fit(p, tr!("What would you like to do?"), font, pane_w - 32.)?;
+            p.center_text(c, &title, mid, y, font, MIST)?;
+            y += 52.;
+            for (i, (title, line, hit)) in [
+                (tr!("Use another computer"), tr!("See and use it from here. Laminar must be open on that computer."), Hit::PairNew),
+                (tr!("Share this computer"), tr!("See and use it from your other devices."), Hit::Share),
+            ].into_iter().enumerate() {
+                let i = i as f32;
+                let r = if narrow { FRect::new(pane_x + 16., y + i * (high + 8.), width, high) }
+                    else { FRect::new(mid - width - 6. + i * (width + 12.), y, width, high) };
                 p.card(c, r, 12., SURFACE, LINE)?;
                 let title = fit(p, title, Font::Semi(16), width - 32.)?;
-                p.text(c, &title, x + 16., r.y + 16., Font::Semi(16), MIST)?;
-                for (i, line) in super::hud::wrap(p, line, Font::Ui(14), width - 32., 3)?.iter().enumerate() {
-                    p.text(c, line, x + 16., r.y + 46. + i as f32 * 19., Font::Ui(14), HAZE)?;
+                let pad = if narrow { 10. } else { 16. };
+                p.text(c, &title, r.x + 16., r.y + pad, Font::Semi(16), MIST)?;
+                for (n, line) in super::hud::wrap(p, line, Font::Ui(14), width - 32., if narrow { 2 } else { 3 })?.iter().enumerate() {
+                    p.text(c, line, r.x + 16., r.y + pad + if narrow { 24. } else { 30. } + n as f32 * 19., Font::Ui(14), HAZE)?;
                 }
                 hits.push((r, hit));
             }
-            let r = FRect::new(16., h - 52., 100., 36.);
-            button(p, c, r, tr!("Settings"), Btn::Text)?;
-            hits.push((r, Hit::Settings));
+            let r = FRect::new(mid - 100., y + all - 52. - 36., 200., 36.);
+            button(p, c, r, tr!("Pair with your phone"), Btn::Text)?;
+            hits.push((r, Hit::Invite));
         }
         Screen::Computers | Screen::Forget | Screen::Rename { .. } if hosts.is_empty() => {
-            let top = (h - 210.) / 2. - h * 0.08;
-            let mid = w / 2.;
+            let mut top = (h - 210.) / 2. - h * 0.08;
+            let mid = pane_x + pane_w / 2.;
             p.mark(c, mid - 32., top, 48., State::Ready)?;
             p.center_text(c, tr!("No computers yet"), mid, top + 68., Font::Semi(28), MIST)?;
-            p.center_text(c, tr!("Open Laminar on a computer, then add it here by its address."), mid, top + 110., Font::Ui(14), HAZE)?;
+            for (i, line) in super::hud::wrap(p, tr!("Open Laminar on a computer, then add it here by its address."), Font::Ui(14), pane_w - 32., 3)?.iter().enumerate() {
+                if i > 0 { top += 19.; }
+                p.center_text(c, line, mid, top + 110., Font::Ui(14), HAZE)?;
+            }
             let r = FRect::new(mid - 100., top + 150., 200., 36.);
             button(p, c, r, tr!("Add computer"), Btn::Primary)?;
             hits.push((r, Hit::PairNew));
             let r = FRect::new(mid - 100., top + 198., 200., 36.);
             button(p, c, r, tr!("Pair with your phone"), Btn::Secondary)?;
             hits.push((r, Hit::Invite));
-            let r = FRect::new(16., h - 52., 100., 36.);
-            button(p, c, r, tr!("Settings"), Btn::Text)?;
-            hits.push((r, Hit::Settings));
+            if side == 0. {
+                let r = FRect::new(16., h - 52., 100., 36.);
+                button(p, c, r, tr!("Settings"), Btn::Text)?;
+                hits.push((r, Hit::Settings));
+            }
         }
         Screen::Computers | Screen::Forget | Screen::Rename { .. } => {
             let host = &hosts[selected.min(hosts.len() - 1)];
@@ -2182,7 +2203,7 @@ fn draw(
             // The same rows and words as the Mac viewer's Settings; each
             // computer's own choices are on its page.
             let mut y = 32.;
-            if hosts.is_empty() {
+            if side == 0. {
                 let r = FRect::new(16., 12., 80., 32.);
                 button(p, c, r, &format!("‹ {}", tr!("Back")), Btn::Text)?;
                 hits.push((r, Hit::Cancel));
@@ -2238,6 +2259,8 @@ fn draw(
         p.rrect(c, FRect::new(side - 1., 0., 1., h), 0., LINE)?;
         let title = fit(p, tr!("Computers"), Font::Semi(20), side - 32.)?;
         p.text(c, &title, 20., 24., Font::Semi(20), MIST)?;
+        // Without a computer to click, this leads back to the first page.
+        if hosts.is_empty() { hits.push((FRect::new(8., 16., side - 16., 40.), Hit::Cancel)); }
         // Leave the footer clear in a short desktop window.
         let footer = if a.share.desktop { 104. } else if super::deck() { 88. } else { 48. };
         let compact = 112. + footer + hosts.len() as f32 * 56. > h;
@@ -2280,7 +2303,7 @@ fn draw(
             let title = fit(p, tr!("This computer"), Font::Semi(14), side - 68.)?;
             let state = fit(p, &a.share.summary(), Font::Ui(12), side - 68.)?;
             p.text(c, &title, 56., r.y + 8., Font::Semi(14), MIST)?;
-            p.text(c, &state, 56., r.y + 28., Font::Ui(12), HAZE)?;
+            p.text(c, &state, 56., r.y + 28., Font::Ui(12), if a.share.status.is_some() { FLOW } else { HAZE })?;
             reader::live();
             hits.push((r, Hit::Share));
         }

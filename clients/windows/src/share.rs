@@ -137,7 +137,7 @@ fn value<'a>(properties: &'a str, key: &str) -> &'a str {
     properties.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap_or_default()
 }
 
-/// The service, its run, and why that run is quiet. `silent`: the page is open and the host doesn't answer.
+/// The service, its run, and why that run is quiet. `silent`: the host doesn't answer.
 type Checked = (Service, String, Quiet, Option<Choices>);
 fn service(turn: Option<bool>, silent: bool, page: bool, previous: Option<String>) -> Option<Checked> {
     if let Some(on) = turn {
@@ -217,8 +217,8 @@ pub struct Share {
     pub code: Option<(u32, String)>,
     pub copied: Option<(String, Instant)>,
     preview: bool,
+    open: bool,
     service: Service,
-    starting: Option<Instant>,
     run: String,
     pub quiet: Quiet,
     check: Option<thread::JoinHandle<Option<Checked>>>,
@@ -253,12 +253,18 @@ impl Share {
         let now = Instant::now();
         let mut page = Self {
             update: None, updates,
-            desktop, full, preview, status: None, received: now, error: "", changing: None,
+            desktop, full, preview, open: false, status: None, received: now, error: "", changing: None,
             choices: None, applying: None, disconnecting: None, restarting: None,
-            code: None, copied: None, service: Service::Off, starting: None,
+            code: None, copied: None, service: Service::Off,
             run: String::new(), quiet: Quiet::Starting, check: None, check_failed: false, look: now, retry: now, link: None,
         };
         if desktop && preview { page.example(&screen); }
+        // The first page depends on whether this computer is shared: a few milliseconds, or go on without.
+        if full && !preview && !cfg!(test) {
+            let first = thread::spawn(|| service(None, false, false, None));
+            while !first.is_finished() && now.elapsed().as_millis() < 300 { thread::sleep(Duration::from_millis(1)); }
+            page.check = Some(first);
+        }
         page
     }
 
@@ -273,7 +279,6 @@ impl Share {
             Some(_) => tr!("Sharing").into(),
             None if self.tailscale_wait() => tr!("Unreachable").into(),
             None if self.on() && matches!(self.quiet, Quiet::Refused | Quiet::Failed(_)) => tr!("Couldn’t start").into(),
-            None if self.service == Service::Running && self.starting.is_none() => tr!("Sharing").into(),
             None if self.on() => tr!("Starting…").into(),
             None => tr!("Not sharing").into(),
         }
@@ -323,7 +328,6 @@ impl Share {
         self.error = "";
         self.check_failed = false;
         self.changing = Some(on);
-        self.starting = on.then(Instant::now);
         self.quiet = Quiet::Starting;
         self.check = Some(thread::spawn(move || service(Some(on), false, false, None)));
     }
@@ -448,15 +452,17 @@ impl Share {
         if !self.full || self.preview { return; }
         if let Ok(version) = self.updates.try_recv() { self.update = version; }
         let now = Instant::now();
+        // Each visit asks for this computer's choices anew.
+        if page && !self.open { self.look = now; }
+        self.open = page;
         if !page {
-            self.link = None;
             self.restarting = None;
             self.choices = None;
             self.disconnecting = None;
-            self.status = None;
             self.code = None;
-            self.retry = now;
-        } else if self.link.is_none() && now >= self.retry {
+        }
+        // On every page: the sidebar says who uses this computer.
+        if self.link.is_none() && now >= self.retry && (page || self.service != Service::Off) {
             self.link = Some(Link::dial());
             self.look = now;
             self.retry = now + Duration::from_secs(2);
@@ -464,7 +470,6 @@ impl Share {
         while let Some(link) = &self.link {
             match link.read.try_recv() {
                 Ok(Some(st)) => {
-                    self.starting = None;
                     self.quiet = Quiet::Starting;
                     self.received = now;
                     if settles(&st) && !st.allow_pairing || self.code.as_ref().is_some_and(|(id, _)| !st.requests.iter().any(|r| r.id == *id)) {
@@ -477,7 +482,7 @@ impl Share {
                 _ if matches!(self.applying, Some((Change::Ask, _))) => break,
                 _ => {
                     self.link = None;
-                    self.status = None;
+                    if self.status.take().is_some() { self.look = now; }
                     self.code = None;
                 }
             }
@@ -492,12 +497,10 @@ impl Share {
                 let again = run != self.run && matches!(self.quiet, Quiet::Refused | Quiet::Failed(_));
                 if self.status.is_none() && (quiet != Quiet::Starting || !again) { self.quiet = quiet; }
                 self.run = run;
-                if self.service == Service::Off { self.starting = None; }
                 if self.check_failed { self.error = ""; }
                 self.check_failed = false;
                 if turn.is_some() { self.retry = now; }
             } else {
-                self.starting = None;
                 self.check_failed = turn.is_none();
                 self.error = match turn {
                     Some(true) => tr!("Couldn’t start sharing."),
@@ -508,20 +511,22 @@ impl Share {
             self.look = now + Duration::from_secs(if page { 2 } else { 15 });
         }
         if self.check.is_none() && now >= self.look {
-            let silent = page && self.status.is_none();
+            let silent = self.status.is_none();
             let previous = self.choices.map(|_| self.run.clone());
             self.check = Some(thread::spawn(move || service(None, silent, page, previous)));
         }
     }
 
     fn example(&mut self, screen: &str) {
+        // The same states beside the first page.
+        let screen = &screen.replace("empty-", "share-")[..];
         self.choices = (screen != "share-old").then_some(Choices {
             lan: screen != "share-waiting", browser: screen == "share-browser", login: Some(false),
         });
         match screen {
             "settings-update" => { self.update = Some("0.11".into()); return; }
             "share-waiting" => { self.service = Service::Running; self.quiet = Quiet::Tailscale; return; }
-            "share-trying" => { self.service = Service::Enabled; self.starting = Some(Instant::now()); self.quiet = Quiet::Asking; return; }
+            "share-trying" => { self.service = Service::Enabled; self.quiet = Quiet::Asking; return; }
             "share-stopped" => {
                 self.service = Service::Enabled;
                 self.quiet = Quiet::Failed("The NVIDIA driver isn’t responding. Restart this computer. If that doesn’t help, update the driver.".into()); // English
