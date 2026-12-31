@@ -214,7 +214,9 @@ private:
     _mm_sfence(); // before anybody hears that the row is done
   }
 #endif
+#ifdef __x86_64__
   [[gnu::target_clones("avx2", "default")]]
+#endif
   static void line(const uint32_t *from, uint32_t *now, const uint32_t *published, const uint32_t *owned, unsigned w,
                    uint32_t *last, uint32_t *front) {
     for (unsigned x = 0; x < w; x += 64, ++last, ++front) {
