@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "opus",
 ]
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-android"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "cc",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-code"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "aes-gcm",
  "hkdf 0.12.4",
@@ -1521,7 +1521,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-desktop"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-harness"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "audio",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-keeper"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "if-addrs",
  "jpeg-decoder",
@@ -1578,7 +1578,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-laminar"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "crc32fast",
  "serde",
@@ -1587,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-linux-login"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "cc",
  "laminar-keeper",
@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-live"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1642,7 +1642,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-locked"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64ct",
  "p256",
@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-login"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "laminar-keeper",
  "laminar-locked",
@@ -1666,7 +1666,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-net"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "str0m",
@@ -1675,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-perf"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-rendezvous"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "base64ct",
@@ -1701,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-trace"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "laminar-web"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "base64ct",

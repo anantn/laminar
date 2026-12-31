@@ -17,7 +17,7 @@
     <SelfContained>true</SelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.15</Version>
+    <Version>0.16</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- For `dotnet publish`, which makes what people get: without the parts of .NET and WinUI that nothing here uses, and the rest
          compiled ahead. That is 85 MB less, and opens faster. Our own code stays whole, as JSON finds its classes by name. -->

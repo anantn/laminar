@@ -14,7 +14,7 @@ From 0.14 on, [each release](https://github.com/anantn/laminar/releases/latest) 
 
 ### Ubuntu 24.04, Debian 13 and newer
 
-In the folder with the download, run:
+Double-click the download and choose *Install*, or run this in its folder:
 
 ```sh
 sudo apt install ./laminar-desktop_*_amd64.deb
@@ -40,7 +40,7 @@ sudo ufw allow 8789/tcp
 
 ### Open another computer or share this one
 
-Open **Laminar** or run `laminar-viewer` to use another computer. To share this one, choose **Share this computer with Laminar** or run `laminar` in a terminal on its desktop. Say yes to share now and after every sign-in. On Hyprland the host shares directly. On GNOME and KDE it asks through the desktop portal.
+Open **Laminar** to use another computer or share this one. To share from a terminal, run `laminar` and say yes. On Hyprland the host shares directly. On GNOME and KDE it asks through the desktop portal.
 
 `laminar` lists this computer's addresses and takes the four digits of a new device. It uses Tailscale's address too if Tailscale runs. The package lets the person at the computer make the controllers that a viewer sends. `laminar --help` has the rest.
 

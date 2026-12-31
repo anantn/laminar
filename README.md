@@ -6,8 +6,8 @@
 
 <p align="center">
   <a href="https://laminardesktop.org"><b>laminardesktop.org</b></a> | Downloads:
-  <a href="https://github.com/anantn/laminar/releases/download/v0.15/Laminar-0.15.dmg">Mac</a>,
-  <a href="https://github.com/anantn/laminar/releases/download/v0.15/Laminar-0.15-Setup.exe">Windows</a>,
+  <a href="https://github.com/anantn/laminar/releases/download/v0.16/Laminar-0.16.dmg">Mac</a>,
+  <a href="https://github.com/anantn/laminar/releases/download/v0.16/Laminar-0.16-Setup.exe">Windows</a>,
   <a href="https://laminardesktop.org/#linux">Linux</a>,
   <a href="https://apps.apple.com/app/id6852198796">iPhone and iPad</a>,
   <a href="https://laminardesktop.org/#android">Android</a>,
@@ -63,10 +63,10 @@ See more at [laminardesktop.org](https://laminardesktop.org).
 
 | Platform | Host | Viewer | Get it |
 |---|:---:|:---:|---|
-| Mac with Apple silicon, macOS 26 or later | ✓ | ✓ | [Download for Mac](https://github.com/anantn/laminar/releases/download/v0.15/Laminar-0.15.dmg) |
-| Windows 11 | ✓ | ✓ | [Download for Windows](https://github.com/anantn/laminar/releases/download/v0.15/Laminar-0.15-Setup.exe) |
-| Linux with X11 or Wayland | ✓ | ✓ | [Host and viewer (.deb)](https://github.com/anantn/laminar/releases/download/v0.15/laminar-desktop_0.15_amd64.deb) or [viewer only (Flatpak)](https://laminardesktop.org/flatpak/Laminar.flatpakref) |
-| Arch and Omarchy | ✓ | ✓ | [Host and viewer](https://github.com/anantn/laminar/releases/download/v0.15/laminar-desktop-0.15-1-x86_64.pkg.tar.zst) |
+| Mac with Apple silicon, macOS 26 or later | ✓ | ✓ | [Download for Mac](https://github.com/anantn/laminar/releases/download/v0.16/Laminar-0.16.dmg) |
+| Windows 11 | ✓ | ✓ | [Download for Windows](https://github.com/anantn/laminar/releases/download/v0.16/Laminar-0.16-Setup.exe) |
+| Linux with X11 or Wayland | ✓ | ✓ | [Host and viewer (.deb)](https://github.com/anantn/laminar/releases/download/v0.16/laminar-desktop_0.16_amd64.deb) or [viewer only (Flatpak)](https://laminardesktop.org/flatpak/Laminar.flatpakref) |
+| Arch and Omarchy | ✓ | ✓ | [Host and viewer](https://github.com/anantn/laminar/releases/download/v0.16/laminar-desktop-0.16-1-x86_64.pkg.tar.zst) |
 | iPhone and iPad with iOS or iPadOS 26 or later | | ✓ | [Get it on the App Store](https://apps.apple.com/app/id6852198796). Or [build it yourself](docs/build.md) |
 | Android 11 or later | | ✓ | Use your Play Store Google account in both steps:<br>1. [Join the testers' group](https://groups.google.com/g/laminar-testers/about)<br>2. [Open the test page](https://play.google.com/apps/testing/com.dreambard.laminar), tap "Become a tester", then install Laminar from the Google Play link<br><br>Not found, or can't download? Check the account, then try again later. Google can take several hours. |
 | Apple TV with tvOS 26 or later | | ✓ | Join TestFlight on your iPhone or iPad first, then [get it on TestFlight](https://testflight.apple.com/join/gZu9yyCe). Or [build it yourself](docs/build.md) |
@@ -77,18 +77,25 @@ See more at [laminardesktop.org](https://laminardesktop.org).
 
    - On a Mac, drag it to Applications.
    - On Windows, run the installer (note: the installer isn't signed yet; choose *More info* and then *Run anyway*).
-   - On Linux, use a terminal:
+   - On Ubuntu and Debian, double-click the .deb file and choose *Install* (Ubuntu shows a *Potentially unsafe* note for apps from outside its store and asks once more), or install from the terminal:
 
      ```sh
-     # Host and viewer on Ubuntu 24.04, Debian 13, or later
      sudo apt install ./laminar-desktop_*_amd64.deb
-     # Host and viewer on Arch and Omarchy. Answer y to replace the old packages
+     ```
+
+   - On Arch and Omarchy, install from the terminal. Answer y to replace the old packages:
+
+     ```sh
      sudo pacman -U ./laminar-desktop-*-x86_64.pkg.tar.zst
-     # Viewer only, also on a Steam Deck
+     ```
+
+   - For the viewer only, also on a Steam Deck:
+
+     ```sh
      flatpak install --user https://laminardesktop.org/flatpak/Laminar.flatpakref
      ```
 
-2. **Turn on sharing on the host.** Open Laminar and choose *This Mac* or *This PC*. macOS asks for a few permissions, and Laminar lists them on that page. On Linux, choose *Share this computer with Laminar* or run `laminar` in a terminal, and say yes.
+2. **Turn on sharing on the host.** Open Laminar and choose *This Mac*, *This PC*, or *This computer*. macOS asks for a few permissions, and Laminar lists them on that page.
 3. **Open Laminar on the viewer** and pick the host, or type its address. Type the pairing code shown by the viewer on the host machine.
 
 <p align="center">
