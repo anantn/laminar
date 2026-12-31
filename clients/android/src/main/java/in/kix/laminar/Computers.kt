@@ -45,9 +45,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 
 /** A question for `android_ask` in lib.rs. The reply holds `error` if it failed. */
 suspend fun ask(vararg about: Pair<String, Any>): JSONObject =
@@ -70,12 +72,16 @@ private class Saved(private val dir: File) {
     val all = mutableStateListOf<JSONObject>()
     init {
         val file = File(dir, "computers.json")
-        // A phone that lost power may leave half a file. Without its pairings the app still has to open.
-        val list = runCatching { JSONArray(file.readText()) }.getOrElse {
-            file.renameTo(File(dir, "computers.bad"))
-            JSONArray()
+        try {
+            val list = JSONArray(file.readText())
+            all += List(list.length(), list::getJSONObject)
+        } catch (_: JSONException) {
+            // A phone that lost power may leave half a file. The app still has to open and pair, so
+            // that file is put aside, and none before it is written over.
+            file.renameTo(generateSequence(0) { it + 1 }.map { File(dir, if (it == 0) "computers.bad" else "computers.bad$it") }.first { !it.exists() })
+        } catch (_: IOException) {
+            // None yet, or it can't be read now. It stays, and lib.rs doesn't write over it either.
         }
-        for (i in 0 until list.length()) all += list.getJSONObject(i)
     }
     private fun store() {
         val new = File(dir, "computers.new")
@@ -133,7 +139,11 @@ fun Computers(pages: MutableList<Page>, failure: String, open: (Target, String) 
         return (near.filter { it.id == ids.optString(own) }.map { it.address } + own + List(worked.length(), worked::getString)).distinct()
     }
     val known = ids.keys().asSequence().map(ids::getString).toSet()
-    val page = pages.lastOrNull()
+    // The list could be read when this page was opened, and can't be now: the page has no computer.
+    val page = pages.lastOrNull()?.takeIf { p ->
+        val of = when (p) { is Page.Computer -> p.address; is Page.Sessions -> p.address; is Page.One -> p.address; else -> null }
+        of == null || saved.all.any { it.getString("address") == of }
+    }
     places.SaveableStateProvider("$page") {
         when (page) {
             null -> List(saved.all, near.filter { it.id !in known }, ::addresses, failure, open) { pages += it }

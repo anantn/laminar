@@ -181,10 +181,10 @@ struct Computer: Codable, Identifiable {
       return live_find(typed, &text, text.count) > 0 ? String(cString: text) : endpoint(typed)
     }.value
   }
-  /// The saved computers. An earlier version had fields for a meeting and a STUN
-  /// server: such a computer is reached by its address again.
-  static func kept(_ data: Data) -> [Computer] {
-    ((try? JSONDecoder().decode([Computer].self, from: data)) ?? []).map {
+  /// The saved computers, nil if they can't be read. An earlier version had fields for a
+  /// meeting and a STUN server: such a computer is reached by its address again.
+  static func kept(_ data: Data) -> [Computer]? {
+    (try? JSONDecoder().decode([Computer].self, from: data))?.map {
       var computer = $0
       (computer.stun, computer.rendezvous) = ("", "")
       return computer
@@ -359,7 +359,9 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
     }
     #endif
     if let data = defaults.data(forKey: "computers") {
-      saved = Computer.kept(data)
+      let list = Computer.kept(data)
+      if list == nil { Self.putAside(data, in: defaults) }
+      saved = list ?? []
     } else if let address = defaults.string(forKey: "address"), !address.isEmpty {
       let old = Computer(id: Computer.endpoint(address), address: address)
       saved = [old]
@@ -406,6 +408,14 @@ final class Computers: NSObject, ObservableObject, NetServiceDelegate {
     persist()
   }
 
+  /// A list that can't be read. The Keychain brings its pairings back, without names and
+  /// choices, and that list is saved in its place. So the old one is kept beside it, and
+  /// none kept before is written over.
+  static func putAside(_ data: Data, in defaults: UserDefaults) {
+    let keys = (0...).lazy.map { $0 == 0 ? "computers.bad" : "computers.bad\($0)" }
+    let free = keys.first { [nil, data].contains(defaults.data(forKey: $0)) }!
+    defaults.set(data, forKey: free)
+  }
   private func persist() {
     defaults.set(try? JSONEncoder().encode(saved), forKey: "computers")
   }

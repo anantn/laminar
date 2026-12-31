@@ -1752,7 +1752,14 @@ private final class OffscreenWindow: NSWindow {
     let legacy = Data(#"{"id":"pc","address":"pc","name":"","nickname":"","route":"","stun":"","rendezvous":"","windows":true,"pcScreen":true}"#.utf8)
     let old = try JSONDecoder().decode(Computer.self, from: legacy)
     precondition(old.defaults == ConnectionChoice(shown: .init(screen: .host), mute: true))
-    let met = Computer.kept(Data(#"[{"id":"pc","address":"192.168.1.20:49790","name":"","nickname":"","route":"","stun":"192.0.2.1:3478","rendezvous":"192.0.2.1:7000"},{"id":"mac","address":"mac","name":"","nickname":"","route":"","stun":"","rendezvous":""}]"#.utf8))
+    let met = Computer.kept(Data(#"[{"id":"pc","address":"192.168.1.20:49790","name":"","nickname":"","route":"","stun":"192.0.2.1:3478","rendezvous":"192.0.2.1:7000"},{"id":"mac","address":"mac","name":"","nickname":"","route":"","stun":"","rendezvous":""}]"#.utf8))!
+    precondition(Computer.kept(Data(#"[{"id":"pc""#.utf8)) == nil && Computer.kept(Data("[]".utf8))?.isEmpty == true)
+    let store = UserDefaults(suiteName: "laminar.test.aside")!
+    store.removePersistentDomain(forName: "laminar.test.aside")
+    for each in ["[{", "[{", "{}"] { Computers.putAside(Data(each.utf8), in: store) }
+    precondition(store.data(forKey: "computers.bad") == Data("[{".utf8) && store.data(forKey: "computers.bad1") == Data("{}".utf8))
+    precondition(store.data(forKey: "computers.bad2") == nil)
+    store.removePersistentDomain(forName: "laminar.test.aside")
     precondition(met.map(\.id) == ["pc", "mac"] && met.allSatisfy { $0.stun.isEmpty && $0.rendezvous.isEmpty })
     precondition(met[0].destination == "192.168.1.20:49790")
     // A separate display saved before separateScreen was the old default and

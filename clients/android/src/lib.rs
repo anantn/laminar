@@ -8,7 +8,7 @@ use laminar_live::{
     clip::{Copied, News},
     gestures::TouchPoint,
     locked::{self, Locked, live_locked_control},
-    monitors::{self, Monitor},
+    monitors,
     ring::{self, Ring, Step},
     touch::{Pulse, Touch},
     tr,
@@ -23,7 +23,6 @@ use std::{
     collections::VecDeque,
     ffi::{CStr, CString, c_char, c_void},
     fs,
-    io::Write,
     path::{Path, PathBuf},
     ptr::null,
     rc::Rc,
@@ -40,6 +39,8 @@ mod coverage;
 mod flowmark;
 #[path = "../../windows/src/past.rs"]
 mod past;
+mod computers;
+use computers::{Computer, load, store};
 mod retry;
 
 unsafe extern "C" {
@@ -128,42 +129,6 @@ impl VideoDecoder for Decoder {
     }
 }
 
-/// A computer this phone has paired with, newest first in computers.json.
-#[derive(Serialize, Deserialize, Clone, Default)]
-#[serde(default)]
-struct Computer {
-    address: String,
-    name: String,
-    /// What the person calls it, if not that.
-    nickname: String,
-    saved: Vec<u8>,
-    /// What its page in Kotlin sets. No screen chosen is the shared default.
-    screen: Option<u32>,
-    speakers: bool,
-    /// Its sound doesn't play here. It does unless turned off.
-    quiet: bool,
-    /// Mb/s, 0 for automatic.
-    limit: u32,
-    /// The screens it offered when last connected, as bits, 0 for not known.
-    screens: u32,
-    /// Its own monitors then, and the id of the one to show, empty for the main one.
-    monitors: Vec<Monitor>,
-    monitor: String,
-    /// The launchers it had then or when last asked, as id and name, and the id of the one to
-    /// start in, empty for the desktop.
-    launchers: Vec<(String, String)>,
-    start: String,
-    /// Up to four other addresses it has answered at, newest last. `address`
-    /// stays the one it was paired at.
-    worked: Vec<String>,
-    /// A Mac, where a hardware keyboard's Ctrl is Command unless `control`.
-    mac: bool,
-    control: bool,
-    /// Windows, whose lock screen this phone can be let into (Locked.kt).
-    windows: bool,
-    /// Its apps may open this microphone while they listen.
-    microphone: bool,
-}
 impl Computer {
     fn greeter_only(&self) -> bool {
         self.mac || !self.windows && laminar_live::locked::greeter_only(&self.saved)
@@ -206,12 +171,6 @@ impl Computer {
         self.launchers.iter().find(|l| l.0 == self.start).map_or("", |l| &l.0)
     }
 }
-fn load(dir: &Path) -> Vec<Computer> {
-    fs::read(dir.join("computers.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
-}
 // Only the native caller receives the temporary credential. Never put it in a page's JSON.
 #[unsafe(no_mangle)]
 extern "C" fn android_login(dir: *const c_char, address: *const c_char, prompt: bool, out: *mut c_char, room: usize) -> i32 {
@@ -220,14 +179,6 @@ extern "C" fn android_login(dir: *const c_char, address: *const c_char, prompt: 
     use laminar_live::locked::{live_locked_mac, live_locked_prompt};
     let get = if prompt { live_locked_prompt } else { live_locked_mac };
     unsafe { get(c.saved.as_ptr(), c.saved.len(), out, room) }
-}
-
-fn store(dir: &Path, list: &[Computer]) -> Result<()> {
-    let new = dir.join("computers.new");
-    let mut file = fs::File::create(&new)?;
-    file.write_all(&serde_json::to_vec(list)?)?;
-    file.sync_all()?; // or the new name may stand on an empty file after a crash
-    Ok(fs::rename(new, dir.join("computers.json"))?)
 }
 
 /// What Kotlin shows: `connecting`, `words`, `streaming`, `reconnecting`,
@@ -473,13 +424,7 @@ fn reason(cause: &str, streamed: bool) -> &'static str {
     }
 }
 fn session(r: Request, events: mpsc::Receiver<Event>, state: &Shared) -> Result<()> {
-    let mut computers = load(&r.dir);
-    let mut computer = computers
-        .iter()
-        .position(|c| c.address == r.address)
-        .map_or(Computer { address: r.address.clone(), ..Default::default() }, |i| {
-            computers.remove(i)
-        });
+    let (mut computer, computers) = computers::take(&r.dir, &r.address)?;
     if !r.code.is_empty() {
         computer.saved.clear(); // A typed code pairs again.
     }

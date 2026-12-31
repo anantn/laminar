@@ -56,13 +56,21 @@ public sealed class Store
     public static Store Load()
     {
         try { return Read(); }
-        catch (Exception e) when (Held(e)) { return new(); }
+        catch (Exception e) when (Held(e) || e is JsonException) { return new(); }
     }
 
     static Store Read()
     {
-        try { return JsonSerializer.Deserialize<Store>(Soon(() => File.ReadAllText(FilePath)), Json) ?? new(); }
-        catch (Exception e) when (e is FileNotFoundException or JsonException) { return new(); }
+        try { return JsonSerializer.Deserialize<Store>(Soon(() => File.ReadAllText(FilePath)), Json) ?? throw new JsonException(); }
+        catch (FileNotFoundException) { return new(); }
+    }
+
+    /// A file that is no longer JSON is never written over, nor is one put aside before it.
+    static Store Aside()
+    {
+        var free = Enumerable.Range(0, int.MaxValue).Select(i => Path.Combine(Folder, i == 0 ? "app.bad" : $"app.bad{i}")).First(f => !File.Exists(f));
+        Soon(() => { File.Move(FilePath, free); return true; });
+        return new();
     }
 
     /// Another program, such as a virus scanner or a backup, may hold a file for a moment.
@@ -91,7 +99,8 @@ public sealed class Store
         Store? current = null;
         try
         {
-            current = Read();
+            try { current = Read(); }
+            catch (JsonException) { current = Aside(); }
             edit(current);
             (Computers, Preferences) = (current.Computers, current.Preferences);
             var temp = FilePath + ".tmp";
