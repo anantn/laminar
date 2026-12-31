@@ -1136,6 +1136,15 @@ fn type_text(text: &str, screen: &mut Screen) {
     }
 }
 
+// When there's no next control, only a picker's vertical walk goes round.
+// Its hits include off-screen choices in list order.
+fn pad_wrap(hits: &[(FRect, Hit)], dy: f32, picker: bool) -> Option<FRect> {
+    if !picker || dy == 0. { return None; }
+    let mut rows = hits.iter().filter(|(_, h)| !matches!(h, Hit::Close));
+    let (r, _) = if dy < 0. { rows.next_back() } else { rows.next() }?;
+    Some(*r)
+}
+
 /// Controller-first navigation (Steam Deck): D-pad moves, A acts, B goes back,
 /// X pairs a new computer, Y opens settings. View+Menu opens the stream menu.
 #[allow(clippy::too_many_arguments)]
@@ -1229,6 +1238,8 @@ fn pad_down(
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((_, c)) = next {
                 FOCUS.set(Some(c));
+            } else if let Some(r) = pad_wrap(&hits, dy, PICKER.with_borrow(|pk| pk.is_some())) {
+                FOCUS.set(Some(centre(&r)));
             }
             return Ok(Flow::Go);
         }
@@ -3125,6 +3136,19 @@ fn start_in_follows_what_the_computer_has() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_pickers_wrap_vertically_even_with_choices_off_screen() {
+        let hits = [
+            (FRect::new(0., 10., 100., 40.), Hit::Rate(30)),
+            (FRect::new(0., 1010., 100., 40.), Hit::Rate(120)),
+            (FRect::new(0., 0., 1280., 800.), Hit::Close),
+        ];
+        assert_eq!(pad_wrap(&hits, -1., true).unwrap().y, 1010.);
+        assert_eq!(pad_wrap(&hits, 1., true).unwrap().y, 10.);
+        assert!(pad_wrap(&hits, 0., true).is_none());
+        assert!(pad_wrap(&hits, -1., false).is_none());
+    }
 
     #[test]
     fn frame_rate_defaults_to_automatic_and_the_command_line_wins() {

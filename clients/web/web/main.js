@@ -570,6 +570,8 @@ function pressed(e) {
   session.input(11, typed, 0, 0, key, mods(e));
 }
 function lifted(e) {
+  // No paste event arrived. Send V while its modifier is still down.
+  if (pasting?.timer && (e.key === 'Meta' || e.key === 'Control')) asKey();
   resting.delete(e.code);
   if (pasting && e.code === pasting.e.code) pasting.up = true;
   const key = held.get(e.code);
@@ -739,12 +741,12 @@ function listen(canvas) {
   });
   if (raw !== 'pointermove') on(raw, moving);
   on('pointerdown', (e) => {
-    canvas.focus();
     if (controls.open) {
       controls.show(false);
       spoken = true;
       return;
     }
+    canvas.focus();
     if (!captured()) canvas.setPointerCapture(e.pointerId); // A locked mouse can't leave, and this would throw.
     follow();
     moved();
@@ -993,6 +995,7 @@ function act(id) {
   if (own) return press(own.keys);
   if (id === shortcuts.STAYS) {
     // Round the ring's middle, whole on the screen.
+    if (document.activeElement !== typing) $('screen').focus();
     controls.show();
     const { style, offsetWidth: w, offsetHeight: h } = $('more'), [x, y] = menu.middle;
     const keep = (v, size, all) => `${Math.max(size / 2 + 8, Math.min(all - size / 2 - 8, v))}px`;
@@ -1062,7 +1065,8 @@ function rows() {
     !beside && screens.length > 1 && {
       id: 'screen', title: T`Screen`, chosen: shown, more: further.filter(([id]) => open(id)).length,
       // Then those that another window can show beside this one, each switched on and off.
-      options: [...screens, ...(touch ? [] : further).map(([id, title]) => [title, id, , T`Also show in another window`, open(id)])], act: (value) => {
+      // Monitor values are positions. Keep the host's ID across a reorder.
+      options: [...screens.map((s) => s[1] > 15 ? [...s, , monitors[s[1] - 16]] : s), ...(touch ? [] : further).map(([id, title]) => [title, id, , T`Also show in another window`, open(id)])], act: (value) => {
         if (typeof value === 'string') return turn(value);
         if (value > 15) choose(name, { monitor: monitors[value - 16] });
         set('screen')(value > 15 ? 1 : value);
@@ -1146,12 +1150,16 @@ addEventListener('keydown', (e) => {
     if (edit.key(e)) e.preventDefault();
     return e.stopPropagation();
   }
-  if (menu.waiting) {
-    if (!menu.key(e)) {
-      menu.close();
-      if (!controls.key(e)) return;
-    }
-  } else if (!controls.key(e)) return;
+  if (e.repeat && (e.key === 'Enter' || e.key === ' ')) { // English
+    e.preventDefault();
+    return e.stopPropagation();
+  }
+  if (menu.waiting && menu.key(e)) {
+    if (controls.open) controls.light($('row-end'));
+  } else {
+    if (menu.waiting) menu.close();
+    if (!controls.key(e)) return;
+  }
   e.preventDefault();
   e.stopPropagation();
   if (!controls.open && !edit.open && document.activeElement !== typing) $('screen').focus();

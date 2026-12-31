@@ -26,6 +26,29 @@ fn the_switch_hint_stays_out_of_games() {
     }
 }
 
+// A fresh push steps in a list. The push that chose More belongs to the ring.
+fn menu_step(new: u32, (x, y): (f32, f32), was: &mut (i32, i32), ring: bool) -> (i32, i32) {
+    use super::input::{PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_UP};
+    let sign = |v: f32| i32::from(v > 0.5) - i32::from(v < -0.5);
+    let lean = if x.abs() > y.abs() { (sign(x), 0) } else { (0, sign(-y)) };
+    let push = if ring || lean == *was { (0, 0) } else { lean };
+    *was = lean;
+    let button = |b: u32| i32::from(new & b != 0);
+    ((button(PAD_RIGHT) - button(PAD_LEFT) + push.0).signum(), (button(PAD_DOWN) - button(PAD_UP) + push.1).signum())
+}
+
+#[test]
+fn one_step_per_push() {
+    let mut was = (0, 0);
+    let mut push = |y, ring| menu_step(0, (0., y), &mut was, ring);
+    assert_eq!(push(-1., true), (0, 0));
+    assert_eq!(push(-1., false), (0, 0));
+    assert_eq!(push(0., false), (0, 0));
+    assert_eq!(push(-1., false), (0, 1));
+    assert_eq!(push(-1., false), (0, 0));
+    assert_eq!(push(1., false), (0, -1));
+}
+
 /// The bytes of sound to keep waiting: 20 ms, or twice what the device takes at a time,
 /// as it can come twice between two passes. With less it plays a hole each time. On 23 Dec
 /// 2026 the Deck took 21.3 ms at a time from our 20. Headphones can change it at any moment.
@@ -327,7 +350,7 @@ impl App {
             // (the pad's two Ctrl taps). While it is open the host sees the
             // controller at rest.
             if !waiting && (super::deck() || self.parent.front && input.focused) {
-                use super::input::{PAD_A, PAD_B, PAD_DOWN, PAD_LEFT, PAD_MENU, PAD_RIGHT, PAD_UP, PAD_VIEW};
+                use super::input::{PAD_A, PAD_B, PAD_MENU, PAD_VIEW};
                 let (new, held) = self.pads.pressed();
                 const BOTH: u32 = PAD_VIEW | PAD_MENU;
                 #[cfg(target_os = "linux")]
@@ -343,21 +366,10 @@ impl App {
                     }
                 } else if hud.open() && hud.pad {
                     let (sx, sy) = self.pads.stick();
-                    let sign = |v: f32| i32::from(v > 0.5) - i32::from(v < -0.5);
-                    // The stick points round the ring; in a list it steps, but
-                    // not with the push that chose More.
-                    let lean = if sx.abs() > sy.abs() { (sign(sx), 0) } else { (0, sign(-sy)) };
                     if hud.round() {
                         input.dirty |= hud.stick(sx, -sy, now);
-                        stick_was = lean;
                     }
-                    let pushed = |now: i32, was: i32| if now != was { now } else { 0 };
-                    let button = |b: u32| i32::from(new & b != 0);
-                    let step = (
-                        (button(PAD_RIGHT) - button(PAD_LEFT) + pushed(lean.0, stick_was.0)).signum(),
-                        (button(PAD_DOWN) - button(PAD_UP) + pushed(lean.1, stick_was.1)).signum(),
-                    );
-                    stick_was = lean;
+                    let step = menu_step(new, (sx, sy), &mut stick_was, hud.round());
                     let action = if back == Some(false) {
                         hud.let_go(now)
                     } else {

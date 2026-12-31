@@ -145,7 +145,7 @@ pub struct Hud {
     pub pad: bool,
     /// The arrow keys walk More: it has a focus too.
     keyed: bool,
-    row: usize,
+    row: usize, // usize::MAX follows End session as rows come and go.
     /// The last press on the controller.
     pressed_at: f64,
     /// A choice open from the panel: which (0 screen, 1 bandwidth), its
@@ -371,7 +371,7 @@ impl Hud {
         self.ring.phase = ring::Phase::Closed;
         match id {
             STAYS => {
-                (self.more, self.more_at, self.row, self.sub, self.edit) = (true, self.t_now, 0, None, None);
+                (self.more, self.more_at, self.row, self.sub, self.edit) = (true, self.t_now, usize::MAX, None, None);
                 Action::Consumed
             }
             "dictate" => Action::Command(Key::D),
@@ -487,6 +487,9 @@ impl Hud {
     /// `k` scales window points to logical pixels; (w, h) is logical.
     pub fn event(&mut self, e: &Event, k: f32, w: f32, h: f32) -> Action {
         let now = self.t_now;
+        if matches!(e, Event::MouseButtonDown { .. } | Event::FingerDown { .. }) {
+            self.keyed = false;
+        }
         match e {
             Event::Window { win_event: sdl3::event::WindowEvent::FocusLost, .. } if !(super::deck() && self.pad) => {
                 self.close();
@@ -618,27 +621,33 @@ impl Hud {
         let way = match key {
             Key::Up => (0, -1),
             Key::Down => (0, 1),
+            Key::Tab if mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) => (0, -1),
+            Key::Tab => (0, 1),
             Key::Left => (-1, 0),
             Key::Right => (1, 0),
             _ => (0, 0),
         };
         match key {
             Key::Escape => self.back(),
-            Key::Up | Key::Down | Key::Left | Key::Right => {
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Tab => {
+                let first = !self.keyed && !self.pad && self.more && self.sub.is_none() && self.edit.is_none();
                 self.keyed = true;
-                self.walk(way)
-            }
-            Key::Tab => {
-                let by = if mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) { -1 } else { 1 };
-                self.keyed = true;
-                if self.ring.shown() {
-                    self.ring.turn(by, now);
+                if first && way.1 != 0 {
+                    self.row = if way.1 > 0 { 0 } else { usize::MAX };
                     return Action::Consumed;
                 }
-                self.walk((0, by))
+                if key == Key::Tab && self.ring.shown() {
+                    self.ring.turn(way.1, now);
+                    return Action::Consumed;
+                }
+                self.walk(way)
             }
             Key::Return | Key::KpEnter | Key::Space => {
+                if repeat {
+                    return Action::Consumed;
+                }
                 if self.ring.shown() {
+                    self.keyed = true;
                     let step = self.ring.choose();
                     return self.told(step);
                 }
@@ -658,7 +667,10 @@ impl Hud {
     fn back(&mut self) -> Action {
         if self.recording().is_some() {
             self.edit.as_mut().unwrap().recording = None;
-        } else if self.sub.take().is_none() && self.edit.take().is_none() {
+        } else if self.edit.take().is_some() {
+            // Editing the ring may have added or removed rows above this one.
+            self.row = self.rows().iter().position(|r| r.does == Do::Edit).unwrap_or(0);
+        } else if self.sub.take().is_none() {
             self.close();
         }
         Action::Consumed
@@ -1006,7 +1018,7 @@ impl Hud {
         match (&self.sub, &self.edit) {
             (Some(s), _) => s.2,
             (_, Some(e)) => e.focus,
-            _ => self.row,
+            _ => self.row.min(self.rows().len().saturating_sub(1)),
         }
     }
     /// Row `i` of what stands in More's place, clicked or chosen.
@@ -1033,10 +1045,12 @@ impl Hud {
         }
         match self.rows().into_iter().nth(i).map(|r| r.does) {
             Some(Do::Key(key @ (Key::B | Key::V))) => {
+                self.row = i;
                 self.open_sub(key);
                 Action::Consumed
             }
             Some(Do::Edit) => {
+                self.row = i;
                 self.edit = Some(Edit::default());
                 Action::Consumed
             }
@@ -1058,7 +1072,7 @@ impl Hud {
             self.ring.arrow(across, down, self.t_now);
             return Action::Consumed;
         }
-        let to = |at: usize, n: usize| (at.min(n.max(1) - 1) as i32 + down).clamp(0, n.max(1) as i32 - 1) as usize;
+        let to = |at: usize, n: usize| (at.min(n.max(1) - 1) as i32 + down).rem_euclid(n.max(1) as i32) as usize;
         if let Some((_, list, focus)) = &mut self.sub {
             *focus = to(*focus, list.len());
             return if across < 0 { self.back() } else { Action::Consumed };
@@ -1077,9 +1091,12 @@ impl Hud {
             return Action::Consumed;
         }
         let rows = self.rows();
-        self.row = to(self.row, rows.len());
+        let row = to(self.row, rows.len());
+        if down != 0 {
+            self.row = row;
+        }
         match across {
-            1 if rows.get(self.row).is_some_and(Row::list) => self.choose_row(self.row),
+            1 if rows.get(row).is_some_and(Row::list) => self.choose_row(row),
             -1 => self.back(),
             _ => Action::Consumed,
         }
@@ -1122,7 +1139,6 @@ impl Hud {
         let pad = self.pad;
         let focused = pad || self.keyed;
         let rows = self.rows();
-        self.row = self.row.min(rows.len().saturating_sub(1));
         let dim = alpha(MIST, 0.62);
         // A list of choices has its row's name over it, which goes back.
         let mut back = None;
@@ -1172,7 +1188,7 @@ impl Hud {
                     (panel::keyed(&r.title, Some(&r.letter).filter(|_| !pad).map(|l| l.as_str())), value, if r.does == Do::Key(Key::Q) { CORAL } else { MIST })
                 })
                 .collect();
-            (lines, self.row)
+            (lines, self.row.min(rows.len().saturating_sub(1)))
         };
         let note_ink = if health == 2 { dim } else { state_ink(health) };
         let cap = (rh - 2. * (rh * 0.2).round()).round();
@@ -1258,7 +1274,7 @@ impl Hud {
             if chosen.get(i) == Some(&true) {
                 p.tick(c, right - rh * 0.4, y + rh / 2., rh * 0.4, alpha(FLOW, fade))?;
             }
-            // Only the controller moves a focus; a mouse lights the row under it.
+            // Keys and the controller move focus; a mouse lights the row under it.
             if focused && i == focus {
                 p.ring(c, FRect::new(row.x - 3., row.y - 3., row.w + 6., row.h + 6.), round + 3., 3., alpha(MIST, 0.18))?;
                 p.ring(c, row, round, 2.5, MIST)?;
@@ -1934,9 +1950,11 @@ mod busy_tests {
         hud.light(i);
         hud.pad_press(2., (0, 0), true, false);
         assert!(hud.more);
-        for _ in 0..20 {
-            hud.pad_press(3., (0, 1), false, false);
-        }
+        assert_eq!(hud.focus(), hud.rows().len() - 1);
+        hud.pad_press(3., (0, 1), false, false);
+        assert_eq!(hud.focus(), 0);
+        hud.pad_press(3., (0, -1), false, false);
+        assert_eq!(hud.focus(), hud.rows().len() - 1);
         assert!(matches!(hud.pad_press(3., (0, 0), true, false), Action::Command(Key::Q)));
         hud.call(None, ROOM, true, 4.);
         hud.open_more(None);
@@ -1957,6 +1975,120 @@ mod busy_tests {
         assert!(matches!(hud.let_go(6.2), Action::None) && hud.open());
         assert!(matches!(hud.let_go(6.4), Action::Shortcut(_)) && !hud.open());
     }
+    #[test]
+    fn end_stays_last_as_rows_change() {
+        let mut h = hud();
+        h.open_more(None);
+        let n = h.rows().len();
+        h.mac_keys = Some(false);
+        assert_eq!(h.rows().len(), n + 1);
+        assert_eq!(h.focus(), n);
+        h.mac_keys = None;
+        assert_eq!(h.focus(), n - 1);
+    }
+
+    #[test]
+    fn lists_and_editor_wrap() {
+        let mut h = hud();
+        for page in ["bandwidth", "screen", "edit"] {
+            h.open_more(Some(page));
+            let n = if let Some((_, list, at)) = &mut h.sub {
+                *at = 0;
+                list.len()
+            } else {
+                h.editable().0.len() + usize::from(!crate::deck())
+            };
+            h.walk((0, -1));
+            assert_eq!(h.focus(), n - 1, "{page}");
+            h.walk((0, 1));
+            assert_eq!(h.focus(), 0, "{page}");
+        }
+    }
+
+    #[test]
+    fn first_key_in_more() {
+        let mut h = hud();
+        h.open_more(None);
+        let end = h.rows().len() - 1;
+        for (key, mods, at) in [(Key::Up, M::NOMOD, end), (Key::Down, M::NOMOD, 0), (Key::Tab, M::LSHIFTMOD, end), (Key::Tab, M::NOMOD, 0)] {
+            h.keyed = false;
+            h.row = 1;
+            h.key(key, None, mods, false);
+            assert!(h.keyed);
+            assert_eq!(h.focus(), at);
+        }
+    }
+
+    #[test]
+    fn a_click_after_an_arrow_leaves_nothing_lit() {
+        let mut h = hud();
+        h.call(None, ROOM, false, 1.);
+        h.key(Key::Down, None, M::NOMOD, false);
+        let (x, y) = spot(&h, STAYS);
+        click(&mut h, x, y);
+        assert!(h.more && !h.keyed);
+        assert!(matches!(h.key(Key::Return, None, M::NOMOD, false), Action::Consumed));
+        assert!(h.more);
+    }
+
+    #[test]
+    fn a_finger_also_clears_keyboard_focus() {
+        let mut h = hud();
+        h.call(None, ROOM, false, 1.);
+        h.key(Key::Down, None, M::NOMOD, false);
+        let down = Event::FingerDown { timestamp: 0, touch_id: 1, finger_id: 1, x: 0.5, y: 0.6, dx: 0., dy: 0., pressure: 1., window_id: 1 };
+        h.event(&down, 1., ROOM.0, ROOM.1);
+        assert!(!h.keyed);
+    }
+
+    #[test]
+    fn back_after_a_click_lights_the_row_that_opened_the_list() {
+        for action in [Do::Key(Key::B), Do::Edit] {
+            let mut h = hud();
+            h.open_more(None);
+            let i = h.rows().iter().position(|r| r.does == action).unwrap();
+            h.choose_row(i);
+            h.key(Key::Down, None, M::NOMOD, false);
+            h.key(Key::Escape, None, M::NOMOD, false);
+            assert!(h.keyed);
+            assert_eq!(h.focus(), i);
+        }
+    }
+
+    #[test]
+    fn back_from_the_editor_finds_its_row_again() {
+        let mut h = hud();
+        h.call(None, ROOM, false, 1.);
+        h.key(Key::Down, None, M::NOMOD, false);
+        h.key(Key::Return, None, M::NOMOD, false);
+        h.bar.menu = Some(vec![]);
+        for menu in [None, Some(vec![])] {
+            h.key(Key::Up, None, M::NOMOD, false);
+            h.key(Key::Return, None, M::NOMOD, false);
+            assert!(h.edit.is_some());
+            h.bar.menu = menu;
+            h.key(Key::Escape, None, M::NOMOD, false);
+            assert_eq!(h.rows()[h.focus()].does, Do::Edit);
+            h.key(Key::Down, None, M::NOMOD, false);
+        }
+    }
+
+    #[test]
+    fn holding_a_key_cannot_end_a_session() {
+        for key in [Key::Return, Key::KpEnter, Key::Space] {
+            let mut h = hud();
+            h.call(None, ROOM, false, 1.);
+            h.key(Key::Down, None, M::NOMOD, false);
+            h.key(key, None, M::NOMOD, true);
+            assert!(h.round());
+            h.key(key, None, M::NOMOD, false);
+            assert!(h.more && h.keyed);
+            assert!(matches!(h.key(key, None, M::NOMOD, true), Action::Consumed));
+            assert!(h.more);
+            assert!(matches!(h.key(key, None, M::NOMOD, false), Action::Command(Key::Q)));
+        }
+    }
+
     // The person's own shortcut goes in before Laminar and sends its keys.
     #[test]
     fn a_shortcut_takes_its_place() {

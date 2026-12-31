@@ -1079,6 +1079,8 @@ mod tests {
         }
         let p = pads.sample(0).unwrap();
         assert_eq!((p.caps, p.buttons, p.ly, p.rt), (7, 1, i16::MAX, 255));
+        assert_eq!(pads.pressed(), (PAD_A, PAD_A));
+        assert_eq!(pads.pressed(), (0, PAD_A), "holding A is not a second press");
         pads.7 = true;
         pads.rumble(0, 128, 60);
         assert_eq!(POWER.load(Relaxed), 0);

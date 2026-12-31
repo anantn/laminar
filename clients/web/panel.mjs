@@ -28,9 +28,12 @@ try {
   })));
   const state = () => page.evaluate(() => laminar.session?.state);
   const more = () => page.locator('#more').isVisible();
-  const taps = async (key = process.platform === 'darwin' ? 'Meta' : 'Control') => {
+  const openRing = async (key = process.platform === 'darwin' ? 'Meta' : 'Control') => {
     for (let i = 0; i < 2; i++) await page.keyboard.press(key, { delay: 30 });
     await pause(80);
+  };
+  const taps = async (key) => {
+    await openRing(key);
     // The ring's lowest spot is Laminar, which opens More.
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
@@ -45,9 +48,57 @@ try {
   await wait('control', async () => (await state())?.controlling);
   await pause(4200);
 
+  // Same name, same value, and a new choice in the old place.
+  const redraw = await page.evaluate(async () => {
+    const { panel } = await import('./panel.js');
+    const row = { id: 'test', title: 'Test', chosen: 0, options: [['Current', 0], ['A', 1], ['B', 1], ['B', 2]] };
+    const rows = [row];
+    const menu = panel(() => rows, () => [], () => []);
+    menu.show();
+    menu.key({ key: 'ArrowDown' });
+    menu.key({ key: 'Enter' });
+    menu.key({ key: 'ArrowDown' });
+    menu.key({ key: 'ArrowDown' });
+    row.options.splice(1, 1);
+    menu.draw();
+    const kept = document.querySelector('#rows .lit') === document.querySelectorAll('#rows button')[2];
+    row.options.splice(1, 1, ['C', 1]);
+    menu.draw();
+    const current = !!document.querySelector('#rows .lit[aria-current="true"]');
+    menu.key({ key: 'Escape' });
+    rows.pop();
+    menu.draw();
+    const silent = document.getElementById('more-speech')?.textContent === '';
+    menu.show(false);
+    return { kept, current, silent };
+  });
+  expect('redraw keeps the choice or falls back to current', redraw.kept && redraw.current, redraw);
+  expect('losing the lit row clears the status', redraw.silent);
+
   // Two taps open the ring and Laminar More, and their keys stay here.
-  await taps();
-  expect('two taps open More', await more());
+  const speech = () => page.evaluate(() => document.querySelector('#more-speech[role=status]')?.textContent);
+  const end = () => page.locator('#row-end.lit').count();
+  for (const key of ['Enter', 'Space']) {
+    await openRing();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.down(key);
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    expect(`holding ${key} leaves End session lit`, await more() && await end());
+    await page.keyboard.press('ArrowDown');
+    expect('status says the lit row', await speech() === (await page.locator('#rows .lit').innerText()).trim().replace(/\s+/g, ' '));
+    expect('Down wraps to the first row', await page.locator('#rows button:first-child.lit').count());
+    await page.keyboard.press('ArrowUp');
+    expect('Up wraps to End session', await end());
+    await page.keyboard.press('Escape');
+    expect('closing More clears the status', await speech() === '');
+  }
+  await openRing();
+  await page.locator('#menu [data-spot="laminar"]').click({ force: true }); // The ring handles the pointer over its spots.
+  expect('mouse opening is silent', await speech() === '');
+  expect('a click opens More without focus', await more() && !await page.locator('#rows .lit').count());
+  await page.keyboard.press('ArrowUp');
+  expect('first Up lights End session', await end());
   await page.screenshot({ path: join(out, 'more.png') });
   const panel = JSON.parse(await readFile('clients/icons/icons.json', 'utf8')).panel;
   const ring = JSON.parse(await readFile('clients/icons/icons.json', 'utf8')).ring;
@@ -62,10 +113,15 @@ try {
   const numbers = await page.evaluate(async (s) => (await import('./panel.js')).numbers(s.rtt, s.fps, s.mbps), panel.header_sample);
   expect('its numbers', numbers === panel.header_sample.text && /^\d+ ms · (\d+|–) fps · [\d.]+ Mb\/s$/.test(await page.locator('#state').textContent()), numbers);
   const files = () => page.locator('#row-sendFiles').count();
+  await page.keyboard.press('Escape');
+  await taps();
+  expect('keyboard opens More on End session', await end());
   await writeFile(join(out, 'watch'), '');
   await wait('no Send photos or files for one who only watches', async () => !await files() && await more());
+  expect('End session stays lit when a row goes away', await end());
   await rm(join(out, 'watch'));
   await wait('Send photos or files by itself in the open menu, once control is back', async () => await files() && await more());
+  expect('End session stays lit when a row returns', await end());
   let from = desk.log.length;
   await page.keyboard.press('Escape');
   expect('Esc closes it, unheard there', !await more() && !since(from).includes('input 11'), since(from));
@@ -77,6 +133,58 @@ try {
   await page.keyboard.press('c');
   await page.keyboard.press('Control', { delay: 30 });
   expect('two Ctrl with a key between open nothing', !await more());
+
+  await taps();
+  await openRing();
+  expect('two more taps return keys to the picture', !await more() && await page.locator('#screen:focus').count());
+  await page.evaluate(() => laminar.act('keyboard'));
+  await taps();
+  expect('More leaves the typing field open', await more() && await end() && await page.locator('#typing:focus').count() && await page.locator('#keys').isVisible());
+  await page.keyboard.press('Escape');
+  expect('Escape leaves typing in the field', await page.locator('#typing:focus').count());
+  await taps();
+  await page.mouse.click(10, 10);
+  expect('a click outside leaves typing in the field', !await more() && await page.locator('#typing:focus').count());
+  await page.locator('#screen').focus();
+
+  // A shortcut and a paste of what the computer copied. Either key can come up first.
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+  const [modifier, mask] = (await state()).mac ? [227, 1] : [224, 4];
+  for (const [letter, code, empty] of [['x', 27], ['v', 25], ['v', 25, true]]) for (const first of [mod, letter]) {
+    await page.evaluate((empty) => { laminar.session.newest = !empty; }, empty);
+    await taps();
+    from = desk.log.length;
+    await page.keyboard.down(mod);
+    // No paste event from the browser. It has to send V before releasing the modifier.
+    if (empty) await page.evaluate((mod) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+      code: 'KeyV', key: 'v', metaKey: mod === 'Meta', ctrlKey: mod === 'Control', bubbles: true, cancelable: true,
+    })), mod);
+    else await page.keyboard.down(letter);
+    await page.keyboard.up(first);
+    await page.keyboard.up(first === mod ? letter : mod);
+    const keys = () => [...since(from).matchAll(/^input (11|12) \S+ 0 0 (\d+) (\d+)/gm)];
+    await wait('both keys up', () => keys().length >= 4, 1000).catch(() => {});
+    const events = keys(), up = events.slice(2).map((m) => +m[2]).sort();
+    expect(`${mod}+${letter}, ${first} up first${empty ? ', no paste event' : ''}`, !await more()
+      && events.map((m) => m[1]).join() === '11,11,12,12' && +events[0][2] === modifier
+      && +events[1][2] === code && +events[1][3] === mask && up.join() === [modifier, code].sort().join(), since(from));
+  }
+
+  for (const [id, key] of [['bandwidth', 'Enter'], ['screen', 'ArrowRight']]) {
+    await taps();
+    for (let i = 0; i <= shown.indexOf(id); i++) await page.keyboard.press('ArrowDown');
+    await page.keyboard.press(key);
+    const current = () => page.locator('#rows [aria-current="true"].lit').count();
+    expect(`${key} lights the current ${id}`, await current());
+    await page.keyboard.press('ArrowRight');
+    expect(`Right leaves ${id} alone`, await more() && await current());
+    await page.keyboard.press('Enter');
+    expect(`Enter chooses the current ${id} locally`, !await more() && await page.locator('#screen:focus').count());
+  }
+  await taps();
+  await page.keyboard.press('ArrowRight');
+  expect('Right cannot end the session', await more() && await end());
+  await page.keyboard.press('Escape');
 
   // A choice dials again, with the last picture left on screen.
   const choose = async (row, option) => {
@@ -137,6 +245,7 @@ try {
   const plays = async () => { const n = await played(); await pause(600); return await played() - n; };
   await taps();
   await page.locator('#row-sound').click();
+  expect('a click in More leaves keys with the picture', await page.locator('#screen:focus').count());
   await pause(300);
   const [quiet] = [await plays()];
   await taps();
@@ -249,7 +358,8 @@ try {
     await wait(what, () => new RegExp(`input 11 0 0 0 ${usage} [^]*input 11 0 0 0 27 `).test(since(from)));
     results[what] = 'ok';
   };
-  await chord('the shortcut key of the other system', there);
+  await taps(here);
+  await chord('the shortcut key of the other system closes More', there);
   await taps(here);
   await page.screenshot({ path: join(out, 'more-other.png') });
   await page.keyboard.press('m');
