@@ -75,13 +75,14 @@ def choice(key, name, icon, role, spec, link, label):
 
 def linux():
     """One package for each family, with host and viewer. The Flatpak is the viewer alone."""
-    kinds = [('Ubuntu 24.04 or Debian 13 or newer · 64-bit Intel or AMD<br>'
+    kinds = [('Ubuntu 24.04 or Debian 13 or newer · 64-bit Intel or AMD<br>Double-click the file to install it.<br>'
               'Or, <a href="{{file flatpak}}">get only the viewer</a>.', "{{file linux}}", "Download .deb", "Ubuntu and Debian"),
              ("Arch and Omarchy · 64-bit Intel or AMD<br>Install with <code>sudo pacman -U</code>.",
               "{{file arch}}", "Download .pkg", "Arch and Omarchy")]
     return (f'<li id="linux" class="many" data-for="linux">{icons.LINUX}<div><h3>Linux</h3><span class="role">Host and viewer</span></div>'
             + "".join(f'<p>{spec}</p><a class="choose" href="{link}" aria-label="{label}, Laminar for {who}">{DOWNLOAD}{label}</a>'
-                      for spec, link, label, who in kinds) + "</li>")
+                      for spec, link, label, who in kinds)
+            + "<p>To share the computer, open Laminar and turn on “Share this computer”.</p></li>")
 
 
 def android():

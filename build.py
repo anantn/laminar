@@ -15,7 +15,7 @@ BASE = "https://laminardesktop.org"  # the one place that knows the address
 REPO = "https://github.com/anantn/laminar"
 WHEN = os.environ.get("WHEN", "later")  # "later" shows the downloads. "now" is the page from before there were any
 PICTURES = [pathlib.Path(p) for p in os.environ.get("PICTURES", "").split(":") if p]  # more folders with pictures, for a private look at ones that nobody has approved yet
-VERSION = "0.15"  # the buttons lead to this version's files, so it changes with every release
+VERSION = "0.16"  # the buttons lead to this version's files, so it changes with every release
 FILES = {"mac": f"Laminar-{VERSION}.dmg", "windows": f"Laminar-{VERSION}-Setup.exe", "linux": f"laminar-desktop_{VERSION}_amd64.deb",
          "arch": f"laminar-desktop-{VERSION}-1-x86_64.pkg.tar.zst",
          "flatpak": "Laminar.flatpakref"}  # names the source that updates come from. Never link the github.io copy: it redirects over plain http, and this file carries the key

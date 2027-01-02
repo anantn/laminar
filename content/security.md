@@ -2,7 +2,7 @@
 title: How Laminar protects a session
 nav: Security
 description: Laminar encrypts every session end to end, pairs with a four-digit code instead of an account, and sends nothing to its makers. See what protects each part, which parts resist quantum computers, and what has not been checked.
-updated: 2026-12-28
+updated: 2026-12-30
 ---
 
 # How Laminar protects a session
@@ -14,7 +14,7 @@ A remote desktop can do everything you can do at your computer. This page explai
 - Every session is encrypted end to end, even on your local network and over Tailscale.
 - There are no accounts, no servers of ours, and no relays.
 - Unpaired devices can’t connect. A computer accepts one connection at a time and remembers up to 16 paired devices.
-- Laminar sends us nothing and never uploads its logs. If you allow update checks, it fetches a small file from GitHub once a day, and GitHub sees your internet address. On Linux, `laminar` checks whenever you run it, unless you turn that off.
+- Laminar sends us nothing and never uploads its logs. If you allow update checks, it fetches a small file from GitHub once a day, and GitHub sees your internet address. On Linux, the app checks when you open it and once a day, and so does `laminar` when you run it, unless you turn that off.
 - No outside party has audited Laminar. The code is open, so you can inspect it yourself.
 
 ## Pairing with four digits
@@ -40,8 +40,8 @@ A paired phone or iPad can also approve a new Mac, Apple TV, Linux computer, or 
 
 - **Mac:** Laminar can record the screen and control the computer. macOS asks your permission for both.
 - **Windows:** Laminar runs under your user account, without administrator rights.
-- **A locked Windows PC:** This is off by default. If you turn it on, a separate service with system rights shows the lock screen, sign-in screen, and administrator prompts. You must authorize each device for this at the PC as an administrator, using a separate code. This is a first version, tried only on a test machine. Leave it off if you don’t need it.
-- **A Mac where no one is signed in:** This is off by default. If you allow a device at the Mac, as an administrator and with a separate code, a small helper with system rights shows it the login window after a restart or after someone signs out. Signing in still takes the account’s password. An allowed device can restart or shut down the Mac without one, like anyone standing in front of it. This is a first version, tried mostly on a virtual Mac. Remove the allowed devices in Laminar before you delete it, or the helper stays on the Mac.
+- **Sign in remotely:** This is off by default. One switch on the computer, confirmed by an administrator, installs a small helper with system rights. Paired devices can then see the sign-in screen after a restart or after someone signs out, and unlock a locked Windows PC. Signing in still takes the account’s password. A paired device can see the names of the accounts and restart the computer without one, like anyone standing in front of it. Turn the switch off in every account that uses it before you delete Laminar, or the helper stays on the computer. This is a young feature, tried mostly on virtual computers.
+- **Administrator access on a Windows PC:** With “Sign in remotely” on, a device can also answer Windows permission prompts and control windows that run as administrator. The switch gives this to the devices already paired, so check that list first. You allow each later device on its own at the PC. Control of an administrator window ends with the session, when the PC locks, and after five minutes without use.
 - **Linux:** Laminar controls one X11 screen, or your Wayland desktop on Hyprland, KDE, and GNOME (KDE and GNOME prompt you first). Anyone you pair can use everything on it.
 
 ## Microphone, speech, and clipboard

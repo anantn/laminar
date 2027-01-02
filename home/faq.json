@@ -13,7 +13,7 @@
  },
  {
   "q": "What if my computer is asleep or locked?",
-  "a": "It has to be awake, so set it not to sleep while you’re out. You can unlock a Mac and most Linux desktops through Laminar, though not GNOME on Wayland. After a restart, someone has to sign in at a Mac or Linux computer first. For a locked Windows PC, there is a first version, but we have hardly tried it."
+  "a": "It has to be awake, so set it not to sleep while you’re out. You can unlock a Mac and most Linux desktops through Laminar, though not GNOME on Wayland. Turn on “Sign in remotely” on a Mac or Windows PC, and your paired devices can also sign in after a restart and unlock a locked PC. If your Mac uses FileVault, someone has to type the password at the Mac first after a restart. On Linux, remote sign-in works only on virtual computers with virtio graphics for now."
  },
  {
   "q": "Does dictation send my words on its own?",
